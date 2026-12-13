@@ -1,4 +1,4 @@
-# Claude Workbench
+# Pitwall
 
 A small, snappy, open-source desktop app for one workflow: browse a folder, preview files read-only, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
 

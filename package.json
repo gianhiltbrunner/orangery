@@ -1,8 +1,8 @@
 {
-  "name": "claude-workbench",
+  "name": "pitwall",
   "private": true,
   "version": "0.1.0",
-  "description": "Minimal, snappy desktop workbench for Claude Code: file tree, read-only preview, terminal.",
+  "description": "Watch your coding agents work: file tree, live read-only preview and parallel agent terminals.",
   "type": "module",
   "scripts": {
     "dev": "vite",
