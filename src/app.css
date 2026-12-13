@@ -72,6 +72,15 @@
   color: var(--shiki-dark) !important;
 }
 
+/* Interface font choice (Settings > Appearance); Geist is the default. */
+:root[data-font="system"] {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+:root[data-font="mono"] {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
 html,
 body,
 #app {

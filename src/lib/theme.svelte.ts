@@ -1,4 +1,4 @@
-import type { Theme } from "./settings.svelte";
+import type { Theme, UiFont } from "./settings.svelte";
 
 const media = matchMedia("(prefers-color-scheme: dark)");
 
@@ -10,6 +10,11 @@ class Appearance {
 
   constructor() {
     media.addEventListener("change", () => (this.osDark = media.matches));
+  }
+
+  setFont(font: UiFont) {
+    if (font === "geist") delete document.documentElement.dataset.font;
+    else document.documentElement.dataset.font = font;
   }
 
   set(theme: Theme) {

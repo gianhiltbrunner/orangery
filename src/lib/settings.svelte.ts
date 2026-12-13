@@ -13,6 +13,7 @@ export interface Profile {
 }
 
 export type Theme = "system" | "light" | "dark";
+export type UiFont = "geist" | "system" | "mono";
 
 export interface SettingsData {
   profiles: Profile[];
@@ -20,6 +21,7 @@ export interface SettingsData {
   startup: string | null;
   reopenLastFolder: boolean;
   theme: Theme;
+  uiFont: UiFont;
   terminalFontSize: number;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
@@ -87,6 +89,7 @@ export const DEFAULTS: SettingsData = {
   startup: null,
   reopenLastFolder: true,
   theme: "system",
+  uiFont: "geist",
   terminalFontSize: 13,
   notifications: true,
   builtins: BUILTIN_PROFILES.map((p) => p.id),
@@ -126,6 +129,7 @@ export function normalize(raw: unknown): SettingsData {
     reopenLastFolder:
       typeof data.reopenLastFolder === "boolean" ? data.reopenLastFolder : DEFAULTS.reopenLastFolder,
     theme: data.theme === "light" || data.theme === "dark" ? data.theme : "system",
+    uiFont: data.uiFont === "system" || data.uiFont === "mono" ? data.uiFont : "geist",
     terminalFontSize: Number.isFinite(size)
       ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size)))
       : DEFAULTS.terminalFontSize,
@@ -153,6 +157,7 @@ export class Settings {
   startup = $state<string | null>(DEFAULTS.startup);
   reopenLastFolder = $state(DEFAULTS.reopenLastFolder);
   theme = $state<Theme>(DEFAULTS.theme);
+  uiFont = $state<UiFont>(DEFAULTS.uiFont);
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
   notifications = $state(DEFAULTS.notifications);
   builtins: string[] = [...DEFAULTS.builtins];
@@ -179,6 +184,7 @@ export class Settings {
       startup: this.startup,
       reopenLastFolder: this.reopenLastFolder,
       theme: this.theme,
+      uiFont: this.uiFont,
       terminalFontSize: this.terminalFontSize,
       notifications: this.notifications,
       builtins: [...this.builtins],
@@ -205,6 +211,7 @@ export class Settings {
     this.startup = data.startup;
     this.reopenLastFolder = data.reopenLastFolder;
     this.theme = data.theme;
+    this.uiFont = data.uiFont;
     this.terminalFontSize = data.terminalFontSize;
     this.notifications = data.notifications;
     this.builtins = data.builtins;

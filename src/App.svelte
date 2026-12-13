@@ -177,6 +177,7 @@
   async function restore() {
     await settings.load();
     appearance.set(settings.theme);
+    appearance.setFont(settings.uiFont);
     let saved = null;
     try {
       saved = parseSaved(await loadState("sessions"));

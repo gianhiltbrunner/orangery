@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { FONT_SIZE, newId, type Settings, type SettingsData, type Theme } from "./settings.svelte";
+  import {
+    FONT_SIZE,
+    newId,
+    type Settings,
+    type SettingsData,
+    type Theme,
+    type UiFont,
+  } from "./settings.svelte";
   import { appearance } from "./theme.svelte";
 
   let {
@@ -14,6 +21,11 @@
     { id: "general", label: "General" },
     { id: "sessions", label: "Sessions" },
     { id: "appearance", label: "Appearance" },
+  ];
+  const FONTS: { id: UiFont; label: string }[] = [
+    { id: "geist", label: "Geist" },
+    { id: "system", label: "System" },
+    { id: "mono", label: "JetBrains Mono" },
   ];
   const THEMES: { id: Theme; label: string }[] = [
     { id: "system", label: "System" },
@@ -32,11 +44,13 @@
   const isMac = navigator.userAgent.includes("Mac");
   const mod = isMac ? "⌘" : "Ctrl+Shift+";
 
-  // Preview the theme live; Cancel restores the saved one.
+  // Preview theme and font live; Cancel restores the saved ones.
   $effect(() => appearance.set(draft.theme));
+  $effect(() => appearance.setFont(draft.uiFont));
 
   function cancel() {
     appearance.set(settings.theme);
+    appearance.setFont(settings.uiFont);
     onclose();
   }
 
@@ -187,6 +201,20 @@
                   aria-checked={draft.theme === t.id}
                   class:on={draft.theme === t.id}
                   onclick={() => (draft.theme = t.id)}>{t.label}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <div class="row">
+            <span>Interface font</span>
+            <div class="segmented" role="radiogroup" aria-label="Interface font">
+              {#each FONTS as f (f.id)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.uiFont === f.id}
+                  class:on={draft.uiFont === f.id}
+                  onclick={() => (draft.uiFont = f.id)}>{f.label}</button
                 >
               {/each}
             </div>
