@@ -65,18 +65,22 @@
   });
 
   // Re-list when the watcher reports a change directly inside this folder.
-  // A closed folder just drops its cache and re-lists on next open.
+  // A closed folder just drops its cache and re-lists on next open. Runs per
+  // change batch only, not again when the folder is toggled.
   $effect(() => {
     changes.tick;
     if (!changes.dirs.has(entry.path)) return;
-    if (open) load();
-    else children = null;
+    untrack(() => {
+      if (open) load();
+      else children = null;
+    });
   });
 </script>
 
 <button
   bind:this={row}
   class="row"
+  aria-expanded={entry.isDir ? open : undefined}
   class:selected={selected === entry.path}
   style:padding-left="{6 + depth * 14}px"
   onclick={toggle}

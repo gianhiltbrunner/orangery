@@ -15,7 +15,6 @@
   aria-label={icon.title}
   style:color={icon.color}
 >
-  <title>{icon.title}</title>
   <path d={icon.path} fill="currentColor" fill-rule="evenodd" />
 </svg>
 
