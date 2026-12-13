@@ -2,7 +2,13 @@
   /** Files larger than this are shown as plain text. */
   const MAX_HIGHLIGHT_BYTES = 300 * 1024;
 
-  let { path, text }: { path: string; text: string } = $props();
+  let {
+    path,
+    text,
+    lines = null,
+  }: { path: string; text: string; lines?: { start: number; end: number } | null } = $props();
+
+  let root: HTMLDivElement;
 
   // Plain text renders immediately; highlighted HTML replaces it when ready.
   let html = $state<string | null>(null);
@@ -31,20 +37,42 @@
       );
     return () => (stale = true);
   });
+
+  // Highlight and scroll to lines an agent pointed at; re-applied when the
+  // highlighted HTML replaces the plain text.
+  $effect(() => {
+    const [range, ready] = [lines, html];
+    root.querySelectorAll(".line.hl").forEach((el) => el.classList.remove("hl"));
+    if (!range) return;
+    const rows = root.querySelectorAll(".line");
+    if (ready && rows.length) {
+      for (let i = range.start - 1; i < Math.min(range.end, rows.length); i++) rows[i]?.classList.add("hl");
+      rows[range.start - 1]?.scrollIntoView({ block: "center" });
+    } else {
+      // Plain text has no per-line elements: scroll by line height.
+      const pre = root.querySelector("pre");
+      const lh = pre ? parseFloat(getComputedStyle(pre).lineHeight) || 19 : 19;
+      root.closest(".scroll-host")?.scrollTo({ top: (range.start - 5) * lh });
+    }
+  });
 </script>
 
-{#if html}
-  <div class="code">{@html html}</div>
-{:else}
-  <pre class="code plain">{text}</pre>
-{/if}
+<div bind:this={root} class="code">
+  {#if html}
+    {@html html}
+  {:else}
+    <pre class="plain">{text}</pre>
+  {/if}
+</div>
 
 <style>
-  .code :global(pre),
-  .plain {
+  .code :global(.line.hl) {
+    background: var(--selected);
+  }
+  .code :global(pre) {
     margin: 0;
     padding: 12px 16px;
-    font: 12.5px/1.5 Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font: 12.5px/1.5 var(--mono);
     tab-size: 4;
     background: transparent !important;
     min-height: 100%;

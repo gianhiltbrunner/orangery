@@ -42,6 +42,17 @@
   let host: HTMLDivElement;
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
+  let ptyId: number | null = null;
+
+  /** Types `text` at the prompt (no Enter) and focuses the terminal. */
+  export function type(text: string) {
+    if (ptyId === null) return false;
+    ptyWrite(ptyId, text);
+    term?.focus();
+    return true;
+  }
+
+  const FONT = '"JetBrains Mono Variable", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
   const darkTheme = {
     background: "#1e1e1e",
@@ -74,9 +85,26 @@
     }
   });
 
+  // xterm measures the font when it opens, so load JetBrains Mono first or
+  // the cells come out misaligned.
   onMount(() => {
+    let cleanup: (() => void) | undefined;
+    let gone = false;
+    document.fonts
+      .load(`${fontSize}px "JetBrains Mono Variable"`)
+      .catch(() => {})
+      .finally(() => {
+        if (!gone) cleanup = start();
+      });
+    return () => {
+      gone = true;
+      cleanup?.();
+    };
+  });
+
+  function start() {
     const t = new Terminal({
-      fontFamily: 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
+      fontFamily: FONT,
       fontSize,
       cursorBlink: true,
       allowProposedApi: true,
@@ -104,17 +132,18 @@
     let id: number | null = null;
     let disposed = false;
 
+
     ptySpawn(session, cwd, t.cols, t.rows, (bytes) => {
       t.write(bytes);
       onoutput?.();
     }).then(
-      (ptyId) => {
-        if (disposed) return void ptyKill(ptyId);
-        id = ptyId;
+      (spawned) => {
+        if (disposed) return void ptyKill(spawned);
+        id = ptyId = spawned;
         // Catch up if the size changed while spawning.
-        ptyResize(ptyId, t.cols, t.rows);
+        ptyResize(spawned, t.cols, t.rows);
         // The PTY buffers this until the shell reads its first line.
-        if (command) ptyWrite(ptyId, `${command}\r`);
+        if (command) ptyWrite(spawned, `${command}\r`);
       },
       (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
     );
@@ -158,8 +187,9 @@
       if (id !== null) ptyKill(id);
       t.dispose();
       term = fit = null;
+      ptyId = null;
     };
-  });
+  }
 </script>
 
 <div class="terminal" bind:this={host}></div>

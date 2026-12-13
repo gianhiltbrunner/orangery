@@ -10,12 +10,15 @@
     root,
     path,
     version,
+    lines = null,
     onopen,
     onclose,
   }: {
     root: string;
     path: string;
     version: number;
+    /** Lines to highlight (e.g. from an agent's open_file). */
+    lines?: { start: number; end: number } | null;
     onopen: (path: string) => void;
     onclose: () => void;
   } = $props();
@@ -79,7 +82,7 @@
     {:else if file && kind === "markdown"}
       <MarkdownView {path} text={file.text} {onopen} />
     {:else if file}
-      <CodeView {path} text={file.text} />
+      <CodeView {path} text={file.text} {lines} />
     {/if}
   </div>
 </div>

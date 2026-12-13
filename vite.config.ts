@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
@@ -12,7 +13,11 @@ export default defineConfig({
     strictPort: true,
     host: host || "127.0.0.1",
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
-    watch: { ignored: ["**/src-tauri/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/.claude/**"] },
+  },
+  test: {
+    // Agent worktrees live under .claude/; their copies aren't ours to run.
+    exclude: ["**/node_modules/**", "**/.claude/**"],
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {

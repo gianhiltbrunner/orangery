@@ -9,6 +9,7 @@
   --selected: rgba(9, 105, 218, 0.15);
   --term-bg: #ffffff;
   --link: #0969da;
+  --mono: "JetBrains Mono Variable", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;

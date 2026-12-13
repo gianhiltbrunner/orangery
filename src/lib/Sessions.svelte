@@ -19,6 +19,19 @@
   let editing = $state<number | null>(null);
   let draft = $state("");
   let tabs: HTMLDivElement;
+  const terminals: Record<number, Terminal> = {};
+
+  /** Types `text` into the current folder's active session; returns its label, or null. */
+  export function send(text: string) {
+    const s = store.active === null ? undefined : store.find(store.active);
+    if (!s || !s.started || s.status === "exited") return null;
+    return terminals[s.key]?.type(text) ? label(s) : null;
+  }
+
+  export function activeSession() {
+    const s = store.active === null ? undefined : store.find(store.active);
+    return s && s.started && s.status !== "exited" ? s : null;
+  }
 
   export function add(profile: Profile) {
     store.add(profile, store.current);
@@ -94,7 +107,7 @@
   export function isShortcut(e: KeyboardEvent) {
     if (e.type !== "keydown") return false;
     const m = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-    return m && (/^Key[TOB]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
+    return m && (/^Key[TOBL]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
   }
 
   export function onKey(e: KeyboardEvent) {
@@ -216,6 +229,7 @@
       {#if s.started}
         <div class="pane" class:hidden={s.folder !== store.current || s.key !== store.active}>
           <Terminal
+            bind:this={terminals[s.key]}
             active={s.folder === store.current && s.key === store.active}
             dark={appearance.dark}
             fontSize={settings.terminalFontSize}
@@ -404,7 +418,7 @@
   .menu .cmd {
     flex: 1;
     color: var(--muted);
-    font: 11px Menlo, "SF Mono", Consolas, monospace;
+    font: 11px var(--mono);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

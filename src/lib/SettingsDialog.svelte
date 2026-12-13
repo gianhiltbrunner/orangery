@@ -269,7 +269,7 @@
     margin-top: 22px;
   }
   code {
-    font: 0.92em Menlo, "SF Mono", Consolas, monospace;
+    font: 0.92em var(--mono);
   }
   .help {
     margin: 0 0 14px;
@@ -309,7 +309,7 @@
     min-width: 0;
   }
   .mono {
-    font-family: Menlo, "SF Mono", Consolas, monospace;
+    font-family: var(--mono);
     font-size: 12px;
   }
   .num {

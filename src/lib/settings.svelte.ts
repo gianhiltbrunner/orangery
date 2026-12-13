@@ -21,22 +21,59 @@ export interface SettingsData {
   terminalFontSize: number;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
+  /** Built-in profile ids already offered, so removed ones aren't re-added. */
+  builtins: string[];
 }
 
 export const newId = () => Math.random().toString(36).slice(2, 10);
 
 export const FONT_SIZE = { min: 9, max: 24 };
 
+const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+
+/** `$NAME` / `"$NAME"` for POSIX shells and fish; `$env:NAME` for PowerShell. */
+const v = (name: string) => (isWindows ? `$env:${name}` : `$${name}`);
+const q = (name: string) => `"${v(name)}"`;
+
+// Each built-in agent connects to Pitwall's MCP server through variables that
+// Pitwall sets in every session (see src-tauri/src/agents.rs). Codex parses
+// `-c` values as TOML and falls back to a plain string, so no quoting needed.
+const codexMcp = `-c mcp_servers.pitwall.url=${v("PITWALL_MCP_URL")} -c mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN`;
+const opencodeEnv = isWindows
+  ? `$env:OPENCODE_CONFIG_CONTENT=${v("PITWALL_OPENCODE_CONFIG")}; `
+  : `OPENCODE_CONFIG_CONTENT=${q("PITWALL_OPENCODE_CONFIG")} `;
+
+export const BUILTIN_PROFILES: Profile[] = [
+  {
+    id: "claude",
+    name: "Claude",
+    command: `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
+    resume: `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
+  },
+  { id: "codex", name: "Codex", command: `codex ${codexMcp}`, resume: `codex ${codexMcp} resume --last` },
+  { id: "opencode", name: "opencode", command: `${opencodeEnv}opencode`, resume: `${opencodeEnv}opencode --continue` },
+  {
+    id: "pi",
+    name: "pi",
+    command: `pi -e ${q("PITWALL_PI_EXTENSION")}`,
+    resume: `pi --continue -e ${q("PITWALL_PI_EXTENSION")}`,
+  },
+  { id: "shell", name: "Shell", command: "", resume: "" },
+];
+
+/** Earlier built-in commands, upgraded in place when the user never changed them. */
+const PREVIOUS_DEFAULTS: Record<string, { command: string; resume: string[] }> = {
+  claude: { command: "claude", resume: ["", "claude --continue"] },
+};
+
 export const DEFAULTS: SettingsData = {
-  profiles: [
-    { id: "claude", name: "Claude", command: "claude", resume: "claude --continue" },
-    { id: "shell", name: "Shell", command: "", resume: "" },
-  ],
+  profiles: structuredClone(BUILTIN_PROFILES),
   startup: "shell",
   reopenLastFolder: true,
   theme: "system",
   terminalFontSize: 13,
   notifications: true,
+  builtins: BUILTIN_PROFILES.map((p) => p.id),
 };
 
 /** Fills in defaults and drops anything malformed, so old files keep loading. */
@@ -49,11 +86,21 @@ export function normalize(raw: unknown): SettingsData {
           id: typeof p.id === "string" ? p.id : newId(),
           name: p.name,
           command: p.command,
-          // Files from before `resume` existed get the built-in profile's default.
-          resume:
-            typeof p.resume === "string" ? p.resume : (DEFAULTS.profiles.find((d) => d.id === p.id)?.resume ?? ""),
+          resume: typeof p.resume === "string" ? p.resume : undefined,
         }))
+        .map(upgradeBuiltin)
     : structuredClone(DEFAULTS.profiles);
+  // Offer built-ins added since the file was written; files from before this
+  // field existed had seen Claude and Shell.
+  const seen = Array.isArray(data.builtins) ? data.builtins.filter((b) => typeof b === "string") : ["claude", "shell"];
+  if (Array.isArray(data.profiles)) {
+    for (const b of BUILTIN_PROFILES) {
+      if (!seen.includes(b.id) && !profiles.some((p) => p.id === b.id)) {
+        const shell = profiles.findIndex((p) => p.id === "shell");
+        profiles.splice(shell < 0 ? profiles.length : shell, 0, structuredClone(b));
+      }
+    }
+  }
   const startup =
     data.startup === undefined
       ? DEFAULTS.startup
@@ -71,7 +118,21 @@ export function normalize(raw: unknown): SettingsData {
       ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size)))
       : DEFAULTS.terminalFontSize,
     notifications: typeof data.notifications === "boolean" ? data.notifications : DEFAULTS.notifications,
+    builtins: [...new Set([...BUILTIN_PROFILES.map((p) => p.id), ...seen])],
   };
+}
+
+/**
+ * Upgrades a built-in the user never changed to its current commands. A
+ * missing `resume` (files from before it existed) gets the built-in's default.
+ */
+function upgradeBuiltin(p: Omit<Profile, "resume"> & { resume?: string }): Profile {
+  const old = PREVIOUS_DEFAULTS[p.id];
+  const now = BUILTIN_PROFILES.find((b) => b.id === p.id);
+  if (old && now && p.command === old.command && old.resume.includes(p.resume ?? "")) {
+    return { ...p, command: now.command, resume: now.resume };
+  }
+  return { ...p, resume: p.resume ?? now?.resume ?? "" };
 }
 
 /** Settings shared through props; persisted to <app config>/settings.json. */
@@ -82,6 +143,7 @@ export class Settings {
   theme = $state<Theme>(DEFAULTS.theme);
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
   notifications = $state(DEFAULTS.notifications);
+  builtins: string[] = [...DEFAULTS.builtins];
   error = $state<string | null>(null);
 
   async load() {
@@ -107,6 +169,7 @@ export class Settings {
       theme: this.theme,
       terminalFontSize: this.terminalFontSize,
       notifications: this.notifications,
+      builtins: [...this.builtins],
     });
   }
 
@@ -121,5 +184,6 @@ export class Settings {
     this.theme = data.theme;
     this.terminalFontSize = data.terminalFontSize;
     this.notifications = data.notifications;
+    this.builtins = data.builtins;
   }
 }

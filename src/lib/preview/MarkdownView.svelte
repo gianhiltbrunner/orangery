@@ -73,7 +73,7 @@
     color: var(--link);
   }
   .markdown :global(code) {
-    font: 0.9em Menlo, "SF Mono", Consolas, monospace;
+    font: 0.9em var(--mono);
     background: var(--panel);
     padding: 0.15em 0.35em;
     border-radius: 4px;

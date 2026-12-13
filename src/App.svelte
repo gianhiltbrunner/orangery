@@ -10,10 +10,11 @@
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import Workspaces from "./lib/Workspaces.svelte";
   import { Settings } from "./lib/settings.svelte";
-  import { loadState, openRoot, saveState } from "./lib/ipc";
+  import { loadState, openRoot, saveState, setSelection, type Selection } from "./lib/ipc";
   import { notifyUser, setBadge } from "./lib/notify";
   import { basename } from "./lib/paths";
   import { Reveal } from "./lib/reveal.svelte";
+  import { mention, selectedLines } from "./lib/selection";
   import { parseSaved, sessionLabel, SessionStore } from "./lib/session-store.svelte";
   import { load, save } from "./lib/storage";
   import { appearance } from "./lib/theme.svelte";
@@ -37,6 +38,12 @@
   const settings = new Settings();
   const store = new SessionStore();
   let showSettings = $state(false);
+  /** Lines to highlight in the preview (from an agent's open_file). */
+  let highlight = $state<{ start: number; end: number } | null>(null);
+  /** Last selection made in the preview; kept when focus moves to a terminal. */
+  let picked = $state<Selection | null>(null);
+  let toast = $state<string | null>(null);
+  let menu = $state<{ x: number; y: number; path: string } | null>(null);
 
   store.onattention = (s, message) => {
     if (!settings.notifications) return;
@@ -66,9 +73,68 @@
     if (typeof path === "string") await setRoot(path);
   }
 
-  function openFile(path: string) {
+  function openFile(path: string, lines: { start: number; end: number } | null = null) {
     selected = path;
+    highlight = lines;
     reveal.show(path);
+  }
+
+  function flash(message: string) {
+    toast = message;
+    setTimeout(() => toast === message && (toast = null), 2500);
+  }
+
+  /** Types an @-mention of `path` (and lines) into the active session's prompt. */
+  function sendToSession(path: string, start?: number | null, end?: number | null) {
+    const s = sessions?.activeSession();
+    if (!s) return flash("No running session to send to");
+    const label = sessions?.send(`${mention(path, s.folder, start, end)} `);
+    if (label) flash(`Sent to ${label}`);
+  }
+
+  function sendCurrent() {
+    if (picked) sendToSession(picked.path, picked.start, picked.end);
+    else if (selected) sendToSession(selected);
+  }
+
+  // Track selections in the preview. Selections elsewhere (e.g. clicking into
+  // a terminal) keep the last one, so "explain this" still knows what "this" is.
+  function onSelectionChange() {
+    const host = document.querySelector(".preview .scroll-host");
+    const sel = getSelection();
+    if (!host || !selected || !sel || !sel.anchorNode || !host.contains(sel.anchorNode)) return;
+    if (sel.isCollapsed) {
+      picked = null;
+      return;
+    }
+    const code = host.querySelector(".code");
+    const lines = code ? selectedLines(code) : null;
+    picked = { path: selected, start: lines?.start ?? null, end: lines?.end ?? null, text: sel.toString() };
+  }
+
+  let selTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const value = picked ? $state.snapshot(picked) : null;
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => setSelection(value).catch(() => {}), 150);
+  });
+
+  // Opening a different file drops the old selection.
+  $effect(() => {
+    if (picked && picked.path !== selected) picked = null;
+  });
+
+  function onTreeMenu(e: MouseEvent) {
+    const row = (e.target as Element).closest<HTMLElement>("button.row");
+    if (!row?.title) return;
+    e.preventDefault();
+    menu = { x: e.clientX, y: e.clientY, path: row.title };
+  }
+
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text).catch(() => {});
+    menu = null;
+    flash("Copied");
   }
 
   function dragTree(dx: number) {
@@ -87,7 +153,10 @@
   function onKey(e: KeyboardEvent) {
     if (sessions?.onKey(e)) return;
     const mod = isMac ? e.metaKey : e.ctrlKey && e.shiftKey;
-    if (mod && e.code === "KeyO") {
+    if (mod && e.code === "KeyL") {
+      e.preventDefault();
+      sendCurrent();
+    } else if (mod && e.code === "KeyO") {
       e.preventDefault();
       pickFolder();
     } else if (mod && e.code === "KeyB") {
@@ -135,13 +204,35 @@
     });
     // The native macOS menu's "Settings…" item.
     const unlistenMenu = listen("open-settings", () => (showSettings = true));
+    // Agents reporting status (POST /status) and asking to show a file (open_file).
+    const unlistenStatus = listen<{ session: number; state: string; message: string | null }>(
+      "agent-status",
+      ({ payload: p }) => {
+        const now = performance.now();
+        if (p.state === "busy") store.progress(p.session, true, now);
+        else if (p.state === "idle") store.progress(p.session, false, now);
+        else store.notify(p.session, p.message ?? "", now);
+      },
+    );
+    const unlistenOpen = listen<{ session: number; path: string; line: number | null; endLine: number | null }>(
+      "agent-open-file",
+      ({ payload: p }) => {
+        const s = store.find(p.session);
+        if (!s) return;
+        // Don't yank the user to another folder; tell them instead.
+        if (s.folder !== root) {
+          store.notify(p.session, `Wants to show you ${basename(p.path)}`, performance.now());
+          return;
+        }
+        openFile(p.path, p.line ? { start: p.line, end: p.endLine ?? p.line } : null);
+      },
+    );
     const timer = setInterval(() => store.tick(performance.now()), 500);
     store.setWindowFocused(document.hasFocus());
     restore();
     return () => {
       clearInterval(timer);
-      unlisten.then((f) => f());
-      unlistenMenu.then((f) => f());
+      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen]) u.then((f) => f());
     };
   });
 
@@ -149,8 +240,11 @@
   const elsewhere = $derived(store.list.some((s) => s.folder !== store.current && s.status === "attention"));
 </script>
 
+<svelte:document onselectionchange={onSelectionChange} />
+
 <svelte:window
   onkeydown={onKey}
+  onclick={() => (menu = null)}
   onfocus={() => store.setWindowFocused(true)}
   onblur={() => store.setWindowFocused(false)}
 />
@@ -176,7 +270,7 @@
     </nav>
   {/if}
   <!-- Hidden rather than unmounted, so expanded folders survive a toggle. -->
-  <aside class="sidebar" class:hidden={treeHidden} style:width="{treeWidth}px">
+  <aside class="sidebar" class:hidden={treeHidden} style:width="{treeWidth}px" oncontextmenu={onTreeMenu}>
     <header class="bar">
       <Workspaces {store} {root} onswitch={setRoot} onopen={pickFolder} />
       <button class="icon" onclick={toggleTree} title="Hide files ({treeKey})">{@render sidebarIcon()}</button>
@@ -204,7 +298,20 @@
     {/if}
     {#if root && selected}
       <section class="preview">
-        <Preview {root} path={selected} {version} onopen={openFile} onclose={() => (selected = null)} />
+        <Preview
+          {root}
+          path={selected}
+          {version}
+          lines={highlight}
+          onopen={(p) => openFile(p)}
+          onclose={() => (selected = null)}
+        />
+        {#if picked}
+          <button class="chip" onclick={sendCurrent} title="Type an @-mention into the active session">
+            {picked.start ? `Lines ${picked.start}${picked.end !== picked.start ? `–${picked.end}` : ""}` : "Selection"}
+            → send to session <kbd>{isMac ? "⌘L" : "Ctrl+Shift+L"}</kbd>
+          </button>
+        {/if}
       </section>
 
       <Splitter axis="y" ondrag={dragTerm} ondone={() => save("termHeight", termHeight)} />
@@ -219,7 +326,79 @@
   </main>
 </div>
 
+{#if menu}
+  <div class="ctx" role="menu" style:left="{menu.x}px" style:top="{menu.y}px">
+    <button role="menuitem" onclick={() => (sendToSession(menu!.path), (menu = null))}>
+      Send to session <kbd>{isMac ? "⌘L" : ""}</kbd>
+    </button>
+    <button role="menuitem" onclick={() => copy(menu!.path)}>Copy path</button>
+    {#if root}
+      <button role="menuitem" onclick={() => copy(menu!.path.slice(root!.length + 1))}>Copy relative path</button>
+    {/if}
+  </div>
+{/if}
+
+{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+
 <style>
+  .preview {
+    position: relative;
+  }
+  .chip {
+    position: absolute;
+    right: 14px;
+    bottom: 12px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--bg);
+    color: var(--fg);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+    cursor: pointer;
+  }
+  .chip kbd,
+  .ctx kbd {
+    margin-left: 6px;
+    color: var(--muted);
+    font: inherit;
+    font-size: 11px;
+  }
+  .ctx {
+    position: fixed;
+    z-index: 30;
+    min-width: 190px;
+    padding: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  }
+  .ctx button {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    text-align: left;
+  }
+  .ctx button:hover {
+    background: var(--selected);
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 40;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: var(--fg);
+    color: var(--bg);
+    pointer-events: none;
+  }
   .app {
     display: flex;
     height: 100%;

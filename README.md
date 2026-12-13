@@ -10,7 +10,9 @@ A small, snappy, open-source desktop app for one workflow: browse a folder, prev
 - **Attention:** a tab turns amber when its program needs you (terminal notifications OSC 9/777/99, the bell, progress reports, or output going quiet after real work). If you can't see that tab, you also get a desktop notification and a Dock badge.
 - **Restart-safe:** tabs, names, order and folders are saved. Restored tabs start when you first open them, using the profile's *resume* command (e.g. `claude --continue`) if set.
 
-Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **B** show/hide files, **T** new session from the first profile, **1–9** switch session, **,** settings. **Esc** in the preview closes it.
+- **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Pitwall's small MCP server (via flags/env in their default command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
+
+Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **L** send selection to session, **B** show/hide files, **T** new session from the first profile, **1–9** switch session, **,** settings. **Esc** in the preview closes it.
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.
 

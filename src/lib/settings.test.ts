@@ -13,15 +13,33 @@ describe("settings", () => {
       theme: "neon",
       terminalFontSize: 99,
     });
-    expect(s.profiles).toEqual([{ id: "x", name: "Codex", command: "codex", resume: "" }]);
+    expect(s.profiles[0]).toEqual({ id: "x", name: "Codex", command: "codex", resume: "" });
+    // Built-ins added since: offered once. Claude and Shell were seen before, so not re-added.
+    expect(s.profiles.map((p) => p.id)).toEqual(["x", "codex", "opencode", "pi"]);
     expect(s.startup).toBeNull();
     expect(s.theme).toBe("system");
     expect(s.terminalFontSize).toBe(24);
     expect(s.notifications).toBe(true);
   });
 
-  it("gives built-in profiles saved before resume existed their default", () => {
-    const s = normalize({ profiles: [{ id: "claude", name: "Claude", command: "claude" }] });
-    expect(s.profiles[0].resume).toBe("claude --continue");
+  it("upgrades untouched built-ins and offers new ones once", () => {
+    const s = normalize({
+      profiles: [
+        { id: "claude", name: "Claude", command: "claude" },
+        { id: "shell", name: "Shell", command: "" },
+      ],
+    });
+    expect(s.profiles.map((p) => p.id)).toEqual(["claude", "codex", "opencode", "pi", "shell"]);
+    expect(s.profiles[0].command).toBe('claude --mcp-config "$PITWALL_MCP_CONFIG"');
+    expect(s.profiles[0].resume).toBe('claude --continue --mcp-config "$PITWALL_MCP_CONFIG"');
+
+    // Removing one later sticks.
+    const again = normalize({ ...s, profiles: s.profiles.filter((p) => p.id !== "codex") });
+    expect(again.profiles.map((p) => p.id)).not.toContain("codex");
+  });
+
+  it("leaves customised built-ins alone", () => {
+    const s = normalize({ profiles: [{ id: "claude", name: "Claude", command: "claude --model opus", resume: "" }] });
+    expect(s.profiles[0].command).toBe("claude --model opus");
   });
 });
