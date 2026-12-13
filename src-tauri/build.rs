@@ -8,6 +8,8 @@ const COMMANDS: &[&str] = &[
     "load_state",
     "save_state",
     "set_selection",
+    "resolve_folder",
+    "quit_app",
     "pty_spawn",
     "pty_write",
     "pty_resize",

@@ -75,19 +75,39 @@ pub struct TextFile {
     pub token: String,
 }
 
-/// Modification time (ns), size and a hash of the contents. Timestamps alone
-/// aren't enough: on coarse-grained filesystems a same-size rewrite within
-/// one tick keeps the mtime, and an agent's edit would be overwritten.
-pub fn version_token(meta: &std::fs::Metadata, contents: &[u8]) -> String {
+/// Files up to this size get a content hash in their token; larger ones (only
+/// ever shown truncated, never edited) use mtime and size alone.
+const HASH_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Modification time (ns), size and, for files up to [`HASH_LIMIT`], a hash of
+/// the whole contents. Timestamps alone aren't enough: on coarse-grained
+/// filesystems a same-size rewrite within one tick keeps the mtime, and an
+/// agent's edit would be overwritten. `contents` must be the whole file when
+/// it is within the limit, so reads and writes produce the same token.
+fn version_token(meta: &std::fs::Metadata, contents: Option<&[u8]>) -> String {
     use std::hash::{Hash, Hasher};
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    let mut h = std::hash::DefaultHasher::new();
-    contents.hash(&mut h);
-    format!("{mtime}-{}-{:016x}", meta.len(), h.finish())
+    match contents {
+        Some(bytes) if meta.len() <= HASH_LIMIT => {
+            let mut h = std::hash::DefaultHasher::new();
+            bytes.hash(&mut h);
+            format!("{mtime}-{}-{:016x}", meta.len(), h.finish())
+        }
+        _ => format!("{mtime}-{}", meta.len()),
+    }
+}
+
+/// The current token of the file at `path`, reading it if it is small enough.
+fn token_on_disk(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<String> {
+    if meta.len() <= HASH_LIMIT {
+        Ok(version_token(meta, Some(&std::fs::read(path)?)))
+    } else {
+        Ok(version_token(meta, None))
+    }
 }
 
 /// Reads at most `max_bytes` of `path` as text. Files with a NUL byte in the
@@ -104,7 +124,8 @@ pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextFile> {
         size,
         truncated: size > buf.len() as u64,
         binary,
-        token: version_token(&meta, &buf),
+        // A capped read still has to hash the whole file to match writes.
+        token: if size <= buf.len() as u64 { version_token(&meta, Some(&buf)) } else { token_on_disk(path, &meta)? },
     })
 }
 
@@ -128,7 +149,7 @@ pub fn write_text(path: &Path, contents: &str, expected: Option<&str>) -> std::i
     };
     if let Some(expected) = expected {
         let on_disk = match &current {
-            Some(m) => Some(version_token(m, &std::fs::read(path)?)),
+            Some(m) => Some(token_on_disk(path, m)?),
             None => None,
         };
         if on_disk.as_deref() != Some(expected) {
@@ -152,7 +173,7 @@ pub fn write_text(path: &Path, contents: &str, expected: Option<&str>) -> std::i
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    Ok(WriteResult::Saved { token: version_token(&std::fs::metadata(path)?, contents.as_bytes()) })
+    Ok(WriteResult::Saved { token: version_token(&std::fs::metadata(path)?, Some(contents.as_bytes())) })
 }
 
 /// A new hidden file next to the target, named so it can't collide.
@@ -361,6 +382,17 @@ mod tests {
         assert_ne!(read_text(&path, 1024).unwrap().token, loaded.token);
         assert_eq!(write_text(&path, "mine", Some(&loaded.token)).unwrap(), WriteResult::Conflict);
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+    }
+
+    #[test]
+    fn capped_reads_have_the_same_token_as_full_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        fs::write(&path, "hello world").unwrap();
+        let capped = read_text(&path, 3).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.token, read_text(&path, 1024).unwrap().token);
+        assert!(matches!(write_text(&path, "x", Some(&capped.token)).unwrap(), WriteResult::Saved { .. }));
     }
 
     #[test]

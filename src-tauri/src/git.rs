@@ -162,8 +162,11 @@ pub fn resolve_within(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
         return crate::fs::resolve_within(root, path);
     }
     let plain = path.is_absolute() && path.components().all(|c| !matches!(c, Component::ParentDir));
-    if plain && path.starts_with(root) {
-        Ok(path.to_path_buf())
+    // Rebuilding from components drops `.` and doubled separators, so the
+    // path matches the tree's and git's spelling of it.
+    let normal: PathBuf = path.components().filter(|c| !matches!(c, Component::CurDir)).collect();
+    if plain && normal.starts_with(root) {
+        Ok(normal)
     } else {
         Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "path outside opened folder"))
     }
@@ -354,6 +357,16 @@ mod tests {
         fs::write(tmp.path().join("a.txt"), "x").unwrap();
         assert!(status(tmp.path()).unwrap().is_empty());
         assert!(file_diff(tmp.path(), &tmp.path().join("a.txt"), 1024).unwrap().status.is_none());
+    }
+
+    #[test]
+    fn normalises_missing_paths_inside_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let weird = PathBuf::from(format!("{}/./src//gone.rs", root.display()));
+        assert_eq!(resolve_within(&root, &weird).unwrap(), root.join("src").join("gone.rs"));
+        assert!(resolve_within(&root, &root.join("../x.rs")).is_err());
+        assert!(resolve_within(&root, Path::new("relative/gone.rs")).is_err());
     }
 
     #[test]

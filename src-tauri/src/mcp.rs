@@ -8,15 +8,17 @@
 //! working/idle without involving the model.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use axum::extract::Request;
+use axum::http::{header, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const MAX_BODY: u64 = 1024 * 1024;
+const MAX_BODY: usize = 1024 * 1024;
 const MAX_SELECTION_CHARS: usize = 20_000;
 
 const INSTRUCTIONS: &str =
@@ -72,61 +74,71 @@ impl Registry {
     }
 }
 
-/// Starts the server on a random localhost port and returns the port.
+/// Starts the server on a random localhost port (on Tauri's tokio runtime)
+/// and returns the port.
 pub fn serve(registry: Arc<Registry>, host: Arc<dyn Host>) -> anyhow::Result<u16> {
-    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
-    let port = server.server_addr().to_ip().map(|a| a.port()).ok_or_else(|| anyhow::anyhow!("no port"))?;
-    std::thread::Builder::new().name("mcp".into()).spawn(move || {
-        for mut req in server.incoming_requests() {
-            let (status, body) = handle_http(&registry, host.as_ref(), &mut req);
-            let mut resp = tiny_http::Response::from_data(body).with_status_code(status);
-            if status == 200 {
-                resp.add_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    // One catch-all handler keeps the checks in a fixed order (origin, token,
+    // method, body, path) instead of spreading them over routes and layers.
+    let app = axum::Router::new().fallback(move |req: Request| {
+        let (registry, host) = (registry.clone(), host.clone());
+        async move { handle_http(&registry, host.as_ref(), req).await }
+    });
+    tauri::async_runtime::spawn(async move {
+        match tokio::net::TcpListener::from_std(listener) {
+            Ok(listener) => {
+                if let Err(e) = axum::serve(listener, app).await {
+                    eprintln!("pitwall: MCP server stopped: {e}");
+                }
             }
-            let _ = req.respond(resp);
+            Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
         }
-    })?;
+    });
     Ok(port)
 }
 
-fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str())
-}
-
-fn handle_http(registry: &Registry, host: &dyn Host, req: &mut tiny_http::Request) -> (u16, Vec<u8>) {
+async fn handle_http(registry: &Registry, host: &dyn Host, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let header = |name: header::HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
     // Browsers attach Origin; refuse cross-site pages (DNS rebinding).
-    if header(req, "Origin").is_some_and(|o| !o.starts_with("http://127.0.0.1") && !o.starts_with("http://localhost")) {
-        return (403, vec![]);
+    if header(header::ORIGIN).is_some_and(|o| !is_local_origin(o)) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-    let token = header(req, "Authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-    let Some(client) = registry.get(token) else { return (401, vec![]) };
-    if *req.method() != tiny_http::Method::Post {
+    let token = header(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let Some(client) = registry.get(token) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if parts.method != Method::POST {
         // No server-initiated stream: we never send requests to the client.
-        return (405, vec![]);
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let mut body = String::new();
-    if req.as_reader().take(MAX_BODY).read_to_string(&mut body).is_err() {
-        return (400, vec![]);
-    }
-    let Ok(msg) = serde_json::from_str::<Value>(&body) else { return (400, vec![]) };
-    match req.url() {
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else { return StatusCode::BAD_REQUEST.into_response() };
+    match parts.uri.path() {
         "/mcp" => match handle_rpc(&msg, &client, host) {
-            Some(reply) => (200, reply.to_string().into_bytes()),
-            None => (202, vec![]),
+            Some(reply) => ([(header::CONTENT_TYPE, "application/json")], reply.to_string()).into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
         },
         "/status" => {
             let state = msg["state"].as_str().unwrap_or("");
             if !matches!(state, "busy" | "idle" | "attention") {
-                return (400, vec![]);
+                return StatusCode::BAD_REQUEST.into_response();
             }
             host.status(&client, state, msg["message"].as_str());
-            (204, vec![])
+            StatusCode::NO_CONTENT.into_response()
         }
-        _ => (404, vec![]),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// `http://127.0.0.1[:port]` or `http://localhost[:port]` exactly; a prefix
+/// check would let `http://localhost.evil.example` through.
+fn is_local_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else { return false };
+    let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
+    matches!(host, "127.0.0.1" | "localhost") && port.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Answers one JSON-RPC message; `None` for notifications.
@@ -344,6 +356,67 @@ mod tests {
             *host.opened.lock().unwrap(),
             [(root.join("a.rs"), None, None, true), (root.join("gone.rs"), None, None, true)]
         );
+    }
+
+    /// Sends one raw HTTP/1.1 request and returns (status, body).
+    fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        let status = out[9..12].parse().unwrap();
+        let body = out.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+        (status, body)
+    }
+
+    #[test]
+    fn accepts_only_exact_local_origins() {
+        for ok in ["http://localhost", "http://127.0.0.1", "http://localhost:1420", "http://127.0.0.1:8080"] {
+            assert!(is_local_origin(ok), "{ok}");
+        }
+        for bad in [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://localhost:80@evil.example",
+            "http://localhost:1420/x",
+            "https://localhost",
+            "null",
+        ] {
+            assert!(!is_local_origin(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn serves_mcp_over_http_with_auth_and_origin_checks() {
+        let registry = Arc::new(Registry::default());
+        let token = registry.register(Client { session: 1, folder: "/".into() });
+        let port = serve(registry.clone(), Arc::new(FakeHost::default())).unwrap();
+        let auth = format!("Bearer {token}");
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+
+        let (status, body) = http(port, "POST", "/mcp", &[("Authorization", &auth)], init);
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["result"]["protocolVersion"], "2025-06-18");
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert_eq!(http(port, "POST", "/mcp", &[("Authorization", &auth)], note).0, 202);
+        assert_eq!(http(port, "POST", "/mcp", &[], init).0, 401);
+        assert_eq!(http(port, "POST", "/mcp", &[("Authorization", &auth), ("Origin", "https://evil.example")], init).0, 403);
+        assert_eq!(http(port, "GET", "/mcp", &[("Authorization", &auth)], "").0, 405);
+        assert_eq!(http(port, "POST", "/nope", &[("Authorization", &auth)], init).0, 404);
+        assert_eq!(http(port, "POST", "/mcp", &[("Authorization", &auth)], "{not json").0, 400);
+        assert_eq!(http(port, "POST", "/status", &[("Authorization", &auth)], r#"{"state":"busy"}"#).0, 204);
+        assert_eq!(http(port, "POST", "/status", &[("Authorization", &auth)], r#"{"state":"x"}"#).0, 400);
+        let big = format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_BODY + 1));
+        assert_eq!(http(port, "POST", "/mcp", &[("Authorization", &auth)], &big).0, 413);
+        registry.unregister(&token);
+        assert_eq!(http(port, "POST", "/mcp", &[("Authorization", &auth)], init).0, 401);
     }
 
     #[test]

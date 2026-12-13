@@ -11,7 +11,15 @@
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import Workspaces from "./lib/Workspaces.svelte";
   import { Settings } from "./lib/settings.svelte";
-  import { loadState, openRoot, saveState, setSelection, type Selection } from "./lib/ipc";
+  import {
+    loadState,
+    openRoot,
+    quitApp,
+    resolveFolder,
+    saveState,
+    setSelection,
+    type Selection,
+  } from "./lib/ipc";
   import { notifyUser, setBadge } from "./lib/notify";
   import { basename } from "./lib/paths";
   import { Reveal } from "./lib/reveal.svelte";
@@ -37,6 +45,8 @@
   let preview = $state<Preview>();
   /** "diff" when an agent asked to show a file's changes. */
   let previewMode = $state<"file" | "diff">("file");
+  /** Counts agent requests, so a repeat request for the shown file still applies. */
+  let previewRequest = $state(0);
   const changes = new Changes();
   const reveal = new Reveal();
   const settings = new Settings();
@@ -61,12 +71,26 @@
     notifyUser(`${sessionLabel(s)}${where}`, message);
   };
 
-  /** False if the preview has unsaved edits the user wants to keep. */
-  const canLeave = async () => !preview || (await preview.canLeave());
+  /**
+   * False if the preview has unsaved edits the user wants to keep. Every way
+   * of leaving the open file (closing it, switching folders, closing the
+   * window, quitting) goes through here; switching between files is handled
+   * by the preview itself. A failing dialog never traps the user.
+   */
+  async function canLeave() {
+    try {
+      return !preview || (await preview.canLeave());
+    } catch {
+      return true;
+    }
+  }
 
   /** Shows `path` in the tree and its sessions in the tab bar. */
   async function setRoot(path: string) {
-    if (path !== root && !(await canLeave())) return;
+    // The open folder picked again (possibly via a symlink): nothing to do.
+    const real = await resolveFolder(path).catch(() => path);
+    if (real === root) return;
+    if (!(await canLeave())) return;
     try {
       root = await openRoot(path);
       selected = null;
@@ -87,6 +111,14 @@
     if (typeof path === "string") await setRoot(path);
   }
 
+  /** Opens `path` from the tree: no reveal needed, the row is right there. */
+  function selectFile(path: string) {
+    selected = path;
+    highlight = null;
+    previewMode = "file";
+  }
+
+  /** Opens a file on request (agent, Markdown link) and reveals it in the tree. */
   function openFile(
     path: string,
     lines: { start: number; end: number } | null = null,
@@ -95,11 +127,8 @@
     selected = path;
     highlight = lines;
     previewMode = mode;
+    previewRequest++;
     reveal.show(path);
-  }
-
-  async function closePreview() {
-    if (await canLeave()) selected = null;
   }
 
   function flash(message: string) {
@@ -185,9 +214,6 @@
     } else if (mod && e.code === "KeyB") {
       e.preventDefault();
       toggleTree();
-    } else if (e.key === "Escape" && selected && (e.target as Element).closest?.(".preview")) {
-      // Only from the preview: Esc belongs to the terminal everywhere else.
-      closePreview();
     }
   }
 
@@ -259,13 +285,18 @@
     );
     const timer = setInterval(() => store.tick(performance.now()), 500);
     store.setWindowFocused(document.hasFocus());
-    // Closing the window with unsaved edits asks first.
+    // Closing the window or quitting (Cmd+Q, our own menu item) with unsaved
+    // edits asks first.
     const unlistenClose = getCurrentWindow().onCloseRequested(async (e) => {
       if (!(await canLeave())) e.preventDefault();
+    });
+    const unlistenQuit = listen("quit-requested", async () => {
+      if (await canLeave()) quitApp();
     });
     restore();
     return () => {
       unlistenClose.then((f) => f());
+      unlistenQuit.then((f) => f());
       clearInterval(timer);
       for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen]) u.then((f) => f());
     };
@@ -313,7 +344,7 @@
     <div class="scroll">
       {#if root}
         {#key root}
-          <FileTree {root} {selected} {changes} {reveal} onselect={(p) => openFile(p)} />
+          <FileTree {root} {selected} {changes} {reveal} onselect={selectFile} />
         {/key}
       {:else if ready}
         <div class="empty">
@@ -340,6 +371,7 @@
           {version}
           lines={highlight}
           mode={previewMode}
+          request={previewRequest}
           onopen={(p) => openFile(p)}
           onclose={() => (selected = null)}
         />

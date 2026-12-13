@@ -156,6 +156,19 @@ fn save_state(app: tauri::AppHandle, name: String, value: serde_json::Value) -> 
     settings::save(&app.path().app_config_dir().map_err(err)?, &name, &value).map_err(err)
 }
 
+/// The real location of a folder, so picking the open folder through a
+/// symlink or a different spelling isn't treated as switching folders.
+#[tauri::command]
+fn resolve_folder(path: String) -> Result<String, String> {
+    Ok(PathBuf::from(path).canonicalize().map_err(err)?.to_string_lossy().into_owned())
+}
+
+/// Quits after the frontend confirmed nothing unsaved is lost.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 /// The user's current preview selection, for the `get_selection` tool.
 #[tauri::command]
 fn set_selection(state: State<AppState>, selection: Option<mcp::Selection>) {
@@ -239,8 +252,9 @@ fn end_all(state: &AppState) {
     }
 }
 
-/// macOS app menu with "Settings…" (⌘,) after "About". Other platforms keep
-/// no menu bar and open settings from inside the app.
+/// macOS app menu with "Settings…" (⌘,) after "About", and a Quit that asks
+/// the frontend first (the built-in one quits even with unsaved edits). Other
+/// platforms keep no menu bar and open settings from inside the app.
 #[cfg(target_os = "macos")]
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
@@ -250,6 +264,12 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
         app_menu.insert(&settings, 2)?;
         app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+        let items = app_menu.items()?;
+        if let Some(MenuItemKind::Predefined(_)) = items.last() {
+            app_menu.remove_at(items.len() - 1)?;
+        }
+        let quit = MenuItem::with_id(app, "quit", format!("Quit {}", app.package_info().name), true, Some("CmdOrCtrl+Q"))?;
+        app_menu.append(&quit)?;
     }
     Ok(menu)
 }
@@ -259,8 +279,15 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu).on_menu_event(|app, event| {
-        if event.id() == "settings" {
-            let _ = app.emit("open-settings", ());
+        match event.id().as_ref() {
+            "settings" => {
+                let _ = app.emit("open-settings", ());
+            }
+            // The frontend checks for unsaved edits, then calls `quit_app`.
+            "quit" => {
+                let _ = app.emit("quit-requested", ());
+            }
+            _ => {}
         }
     });
     builder
@@ -308,6 +335,8 @@ pub fn run() {
             load_state,
             save_state,
             set_selection,
+            resolve_folder,
+            quit_app,
             pty_spawn,
             pty_write,
             pty_resize,

@@ -22,6 +22,8 @@
     "allow-load-state",
     "allow-save-state",
     "allow-set-selection",
+    "allow-resolve-folder",
+    "allow-quit-app",
     "allow-pty-spawn",
     "allow-pty-write",
     "allow-pty-resize",
