@@ -75,14 +75,19 @@ pub struct TextFile {
     pub token: String,
 }
 
-/// Modification time (ns) and size: changes whenever the file is rewritten.
-pub fn version_token(meta: &std::fs::Metadata) -> String {
+/// Modification time (ns), size and a hash of the contents. Timestamps alone
+/// aren't enough: on coarse-grained filesystems a same-size rewrite within
+/// one tick keeps the mtime, and an agent's edit would be overwritten.
+pub fn version_token(meta: &std::fs::Metadata, contents: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    format!("{mtime}-{}", meta.len())
+    let mut h = std::hash::DefaultHasher::new();
+    contents.hash(&mut h);
+    format!("{mtime}-{}-{:016x}", meta.len(), h.finish())
 }
 
 /// Reads at most `max_bytes` of `path` as text. Files with a NUL byte in the
@@ -99,7 +104,7 @@ pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextFile> {
         size,
         truncated: size > buf.len() as u64,
         binary,
-        token: version_token(&meta),
+        token: version_token(&meta, &buf),
     })
 }
 
@@ -122,7 +127,11 @@ pub fn write_text(path: &Path, contents: &str, expected: Option<&str>) -> std::i
         Err(e) => return Err(e),
     };
     if let Some(expected) = expected {
-        if current.as_ref().map(version_token).as_deref() != Some(expected) {
+        let on_disk = match &current {
+            Some(m) => Some(version_token(m, &std::fs::read(path)?)),
+            None => None,
+        };
+        if on_disk.as_deref() != Some(expected) {
             return Ok(WriteResult::Conflict);
         }
     }
@@ -143,7 +152,7 @@ pub fn write_text(path: &Path, contents: &str, expected: Option<&str>) -> std::i
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    Ok(WriteResult::Saved { token: version_token(&std::fs::metadata(path)?) })
+    Ok(WriteResult::Saved { token: version_token(&std::fs::metadata(path)?, contents.as_bytes()) })
 }
 
 /// A new hidden file next to the target, named so it can't collide.
@@ -339,6 +348,19 @@ mod tests {
         fs::write(&bin, [0x89, b'P', b'N', b'G', 0, 1, 2]).unwrap();
         let b = read_text(&bin, 1024).unwrap();
         assert!(b.binary && b.text.is_empty());
+    }
+
+    #[test]
+    fn detects_same_size_rewrites_within_one_timestamp_tick() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        fs::write(&path, "one").unwrap();
+        let loaded = read_text(&path, 1024).unwrap();
+        // No sleep: on coarse-mtime filesystems both writes share a timestamp.
+        fs::write(&path, "two").unwrap();
+        assert_ne!(read_text(&path, 1024).unwrap().token, loaded.token);
+        assert_eq!(write_text(&path, "mine", Some(&loaded.token)).unwrap(), WriteResult::Conflict);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
     }
 
     #[test]

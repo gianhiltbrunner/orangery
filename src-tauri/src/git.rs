@@ -328,7 +328,8 @@ mod tests {
         status(root)
             .unwrap()
             .into_iter()
-            .map(|c| (Path::new(&c.path).strip_prefix(root).unwrap().to_string_lossy().into_owned(), c.status))
+            // Forward slashes so expectations read the same on Windows.
+            .map(|c| (Path::new(&c.path).strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), c.status))
             .collect()
     }
 
