@@ -31,7 +31,9 @@ describe("settings", () => {
     });
     expect(s.profiles.map((p) => p.id)).toEqual(["claude", "codex", "opencode", "pi", "shell"]);
     expect(s.profiles[0].command).toBe('claude --mcp-config "$PITWALL_MCP_CONFIG"');
-    expect(s.profiles[0].resume).toBe('claude --continue --mcp-config "$PITWALL_MCP_CONFIG"');
+    expect(s.profiles[0].resume).toBe(
+      'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
+    );
 
     // Removing one later sticks.
     const again = normalize({ ...s, profiles: s.profiles.filter((p) => p.id !== "codex") });
@@ -44,6 +46,15 @@ describe("settings", () => {
     const s = normalize({ profiles: [{ id: "a", name: "A", command: "a", enabled: true }], startup: "a" });
     expect(s.profiles[0].enabled).toBe(true);
     expect(s.startup).toBe("a");
+  });
+
+  it("adds a fresh-start fallback to resume commands saved without one", () => {
+    const s = normalize({
+      profiles: [{ id: "pi", name: "pi", command: 'pi -e "$PITWALL_PI_EXTENSION"', resume: 'pi --continue -e "$PITWALL_PI_EXTENSION"', enabled: true }],
+      builtins: ["claude", "codex", "opencode", "pi", "shell"],
+    });
+    expect(s.profiles[0].resume).toBe('pi --continue -e "$PITWALL_PI_EXTENSION" || pi -e "$PITWALL_PI_EXTENSION"');
+    expect(s.profiles[0].enabled).toBe(true);
   });
 
   it("leaves customised built-ins alone", () => {

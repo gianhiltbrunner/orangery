@@ -40,3 +40,5 @@ npm run tauri build
 ## License
 
 MIT
+
+Agent icons for Claude Code, opencode, pi and Gemini come from [Simple Icons](https://simpleicons.org) (CC0); the logos are trademarks of their owners and only identify which tool a tab runs. Other agents get a generic icon.

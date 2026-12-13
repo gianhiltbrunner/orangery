@@ -8,6 +8,7 @@
     type Theme,
     type UiFont,
   } from "./settings.svelte";
+  import AgentIcon from "./AgentIcon.svelte";
   import { appearance } from "./theme.svelte";
 
   let {
@@ -151,12 +152,14 @@
           </p>
           <div class="grid">
             <span class="head" title="Shown in the + menu">On</span>
+            <span></span>
             <span class="head">Name</span>
             <span class="head">Command</span>
             <span class="head">Resume with</span>
             <span></span>
             {#each draft.profiles as p, i (p.id)}
               <input type="checkbox" bind:checked={p.enabled} aria-label="Enable {p.name || 'profile'}" />
+              <AgentIcon profile={p} size={16} />
               <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
               <input
                 class="mono"
@@ -330,7 +333,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: auto 110px 1fr 1fr auto;
+    grid-template-columns: auto auto 110px 1fr 1fr auto;
     gap: 6px 8px;
     align-items: center;
   }
