@@ -11,11 +11,55 @@ export interface TextFile {
   size: number;
   truncated: boolean;
   binary: boolean;
+  /** Version on disk (mtime + size), passed back to `writeText`. */
+  token: string;
+}
+
+export type WriteResult = { status: "saved"; token: string } | { status: "conflict" };
+
+export type GitStatus = "modified" | "added" | "deleted" | "untracked" | "renamed";
+
+export interface GitChange {
+  path: string;
+  status: GitStatus;
+  oldPath: string | null;
+}
+
+export interface DiffLine {
+  kind: "context" | "added" | "removed";
+  /** 1-based; null on the side the line doesn't exist. */
+  old: number | null;
+  new: number | null;
+  text: string;
+}
+
+export interface Hunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+
+export interface FileDiff {
+  /** null when the file has no uncommitted changes. */
+  status: GitStatus | null;
+  oldPath: string | null;
+  binary: boolean;
+  tooLarge: boolean;
+  added: number;
+  removed: number;
+  hunks: Hunk[];
 }
 
 export const openRoot = (path: string) => invoke<string>("open_root", { path });
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 export const readText = (path: string) => invoke<TextFile>("read_text", { path });
+/** `expected` null overwrites whatever is on disk. */
+export const writeText = (path: string, contents: string, expected: string | null) =>
+  invoke<WriteResult>("write_text", { path, contents, expected });
+export const gitStatus = () => invoke<GitChange[]>("git_status");
+export const fileDiff = (path: string) => invoke<FileDiff>("file_diff", { path });
 
 export function ptySpawn(
   session: number,

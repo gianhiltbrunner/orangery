@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Changes } from "./changes.svelte";
+  import { git, statusLetter } from "./git-status.svelte";
   import { isInside, type Reveal } from "./reveal.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
@@ -24,6 +25,8 @@
 
   let open = $state(false);
   let children = $state<Entry[] | null>(null);
+  const status = $derived(entry.isDir ? null : git.status(entry.path));
+  const hasChanges = $derived(entry.isDir && git.dirs.has(entry.path));
   let error = $state<string | null>(null);
 
   async function load() {
@@ -75,7 +78,12 @@
   title={entry.path}
 >
   <span class="twisty">{entry.isDir ? (open ? "▾" : "▸") : ""}</span>
-  <span class="name" class:dir={entry.isDir}>{entry.name}</span>
+  <span class="name {status ?? ""}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
+  {#if status}
+    <span class="git {status}" title={status}>{statusLetter[status]}</span>
+  {:else if hasChanges}
+    <span class="git dot" title="Contains changes">•</span>
+  {/if}
 </button>
 {#if open}
   {#if error}
@@ -120,6 +128,25 @@
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .git {
+    margin-left: auto;
+    padding-left: 8px;
+    font-size: 11px;
+    flex: none;
+  }
+  .modified,
+  .renamed,
+  .changed,
+  .dot {
+    color: var(--git-modified);
+  }
+  .added,
+  .untracked {
+    color: var(--git-added);
+  }
+  .deleted {
+    color: var(--git-deleted);
   }
   .note {
     color: var(--muted);
