@@ -15,7 +15,7 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 
 ## Rules
 - Snappiness first: lazy-load pdf.js and Shiki grammars; initial JS < ~300 KB gzipped.
-- Only permissive licenses (MIT/Apache/BSD/MPL; SIL OFL for bundled fonts: Inter and JetBrains Mono). No telemetry, no network calls.
+- Only permissive licenses (MIT/Apache/BSD/MPL; SIL OFL for bundled fonts: Geist and JetBrains Mono). No telemetry, no network calls.
 - Pin exact dependency versions in `package.json` and `Cargo.toml`.
 - Capabilities in `src-tauri/capabilities/` must allow only the commands and paths actually used.
 - Spawn processes with argv arrays, never shell strings.
