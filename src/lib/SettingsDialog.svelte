@@ -3,7 +3,11 @@
   import { FONT_SIZE, newId, type Settings, type SettingsData, type Theme } from "./settings.svelte";
   import { appearance } from "./theme.svelte";
 
-  let { settings, onclose }: { settings: Settings; onclose: () => void } = $props();
+  let {
+    settings,
+    initial = "general",
+    onclose,
+  }: { settings: Settings; initial?: "general" | "sessions" | "appearance"; onclose: () => void } = $props();
 
   type Section = "general" | "sessions" | "appearance";
   const SECTIONS: { id: Section; label: string }[] = [
@@ -19,7 +23,7 @@
 
   // Edit a copy taken on open; nothing is saved until Save.
   let draft = $state<SettingsData>(untrack(() => settings.snapshot()));
-  let section = $state<Section>("general");
+  let section = $state<Section>(untrack(() => initial));
   let error = $state<string | null>(null);
   let saving = $state(false);
   let dialog: HTMLDialogElement;
@@ -37,7 +41,7 @@
   }
 
   function addProfile() {
-    draft.profiles.push({ id: newId(), name: "", command: "", resume: "" });
+    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true });
   }
 
   function removeProfile(i: number) {
@@ -50,6 +54,11 @@
     if (j < 0 || j >= draft.profiles.length) return;
     [draft.profiles[i], draft.profiles[j]] = [draft.profiles[j], draft.profiles[i]];
   }
+
+  // A disabled profile can't open on start.
+  $effect(() => {
+    if (draft.startup && !draft.profiles.some((p) => p.id === draft.startup && p.enabled)) draft.startup = null;
+  });
 
   async function save() {
     saving = true;
@@ -91,7 +100,7 @@
             <span>Open on start</span>
             <select bind:value={draft.startup}>
               <option value={null}>Nothing</option>
-              {#each draft.profiles as p (p.id)}
+              {#each draft.profiles.filter((p) => p.enabled) as p (p.id)}
                 <option value={p.id}>{p.name || "(unnamed)"}</option>
               {/each}
             </select>
@@ -117,7 +126,8 @@
           <p class="help">
             Each profile opens a terminal tab and types its command into your login shell, so your
             PATH applies and you land back in the shell when it exits. Leave the command empty for a
-            plain shell. The first profile opens with {mod}T. Double-click a tab to rename it.
+            plain shell. Tick <em>On</em> to show a profile in the + menu; the first enabled one
+            opens with {mod}T. Double-click a tab to rename it.
           </p>
           <p class="help">
             Tabs come back after a restart. The <em>resume</em> command runs instead of the command
@@ -126,11 +136,13 @@
             command.
           </p>
           <div class="grid">
+            <span class="head" title="Shown in the + menu">On</span>
             <span class="head">Name</span>
             <span class="head">Command</span>
             <span class="head">Resume with</span>
             <span></span>
             {#each draft.profiles as p, i (p.id)}
+              <input type="checkbox" bind:checked={p.enabled} aria-label="Enable {p.name || 'profile'}" />
               <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
               <input
                 class="mono"
@@ -290,7 +302,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: 110px 1fr 1fr auto;
+    grid-template-columns: auto 110px 1fr 1fr auto;
     gap: 6px 8px;
     align-items: center;
   }

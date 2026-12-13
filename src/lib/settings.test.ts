@@ -13,7 +13,7 @@ describe("settings", () => {
       theme: "neon",
       terminalFontSize: 99,
     });
-    expect(s.profiles[0]).toEqual({ id: "x", name: "Codex", command: "codex", resume: "" });
+    expect(s.profiles[0]).toEqual({ id: "x", name: "Codex", command: "codex", resume: "", enabled: false });
     // Built-ins added since: offered once. Claude and Shell were seen before, so not re-added.
     expect(s.profiles.map((p) => p.id)).toEqual(["x", "codex", "opencode", "pi"]);
     expect(s.startup).toBeNull();
@@ -36,6 +36,14 @@ describe("settings", () => {
     // Removing one later sticks.
     const again = normalize({ ...s, profiles: s.profiles.filter((p) => p.id !== "codex") });
     expect(again.profiles.map((p) => p.id)).not.toContain("codex");
+  });
+
+  it("starts with every profile disabled and only enabled ones open on start", () => {
+    expect(DEFAULTS.profiles.every((p) => !p.enabled)).toBe(true);
+    expect(DEFAULTS.startup).toBeNull();
+    const s = normalize({ profiles: [{ id: "a", name: "A", command: "a", enabled: true }], startup: "a" });
+    expect(s.profiles[0].enabled).toBe(true);
+    expect(s.startup).toBe("a");
   });
 
   it("leaves customised built-ins alone", () => {

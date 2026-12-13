@@ -10,7 +10,12 @@
     store,
     settings,
     onsettings,
-  }: { store: SessionStore; settings: Settings; onsettings: () => void } = $props();
+  }: {
+    store: SessionStore;
+    settings: Settings;
+    /** Opens settings, optionally at a section. */
+    onsettings: (section?: "sessions") => void;
+  } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
   const mod = isMac ? "⌘" : "Ctrl+Shift+";
@@ -113,8 +118,9 @@
   export function onKey(e: KeyboardEvent) {
     if (!isShortcut(e)) return false;
     if (e.code === "KeyT") {
-      const first = settings.profiles[0];
+      const first = settings.enabled[0];
       if (first) add(first);
+      else menuOpen = true;
     } else if (e.code === "Comma") {
       onsettings();
     } else if (e.code.startsWith("Digit")) {
@@ -206,16 +212,21 @@
 
   {#if menuOpen}
     <div class="menu" role="menu">
-      {#each settings.profiles as p, i (p.id)}
+      {#each settings.enabled as p, i (p.id)}
         <button role="menuitem" onclick={() => add(p)}>
           <span class="badge">{badge(p)}</span>
           <span class="name">{p.name}</span>
           <span class="cmd">{p.command || "shell"}</span>
           {#if i === 0}<kbd>{mod}T</kbd>{/if}
         </button>
+      {:else}
+        <p class="none">No session profiles are enabled yet.</p>
+        <button role="menuitem" class="enable" onclick={() => ((menuOpen = false), onsettings("sessions"))}>
+          Enable profiles…
+        </button>
       {/each}
       <hr />
-      <button role="menuitem" onclick={onsettings}>
+      <button role="menuitem" onclick={() => ((menuOpen = false), onsettings())}>
         <span class="badge"></span><span class="name">Settings…</span>
         <kbd>{mod},</kbd>
       </button>
@@ -247,12 +258,12 @@
     {/each}
     {#if store.visible.length === 0}
       <div class="empty">
-        {#each settings.profiles as p (p.id)}
+        {#each settings.enabled as p (p.id)}
           <button onclick={() => add(p)}>New {p.name} session</button>
+        {:else}
+          <p class="none">Enable a session profile to start an agent or shell here.</p>
+          <button onclick={() => onsettings("sessions")}>Enable profiles…</button>
         {/each}
-        {#if settings.profiles.length === 0}
-          <button onclick={onsettings}>Add a session profile</button>
-        {/if}
       </div>
     {/if}
   </div>
@@ -427,6 +438,19 @@
     color: var(--muted);
     font: inherit;
     font-size: 11px;
+  }
+  .menu .none {
+    margin: 4px 8px 6px;
+    color: var(--muted);
+  }
+  .menu .enable {
+    color: var(--link);
+  }
+  .empty .none {
+    width: 100%;
+    margin: 0;
+    text-align: center;
+    color: var(--muted);
   }
   .menu hr {
     border: 0;

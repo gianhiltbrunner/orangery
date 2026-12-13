@@ -8,6 +8,8 @@ export interface Profile {
   command: string;
   /** Used instead of `command` when a tab is restored after a restart; empty = command. */
   resume: string;
+  /** Only enabled profiles appear in the + menu. All start disabled. */
+  enabled: boolean;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -49,16 +51,30 @@ export const BUILTIN_PROFILES: Profile[] = [
     name: "Claude",
     command: `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
     resume: `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
+    enabled: false,
   },
-  { id: "codex", name: "Codex", command: `codex ${codexMcp}`, resume: `codex ${codexMcp} resume --last` },
-  { id: "opencode", name: "opencode", command: `${opencodeEnv}opencode`, resume: `${opencodeEnv}opencode --continue` },
+  {
+    id: "codex",
+    name: "Codex",
+    command: `codex ${codexMcp}`,
+    resume: `codex ${codexMcp} resume --last`,
+    enabled: false,
+  },
+  {
+    id: "opencode",
+    name: "opencode",
+    command: `${opencodeEnv}opencode`,
+    resume: `${opencodeEnv}opencode --continue`,
+    enabled: false,
+  },
   {
     id: "pi",
     name: "pi",
     command: `pi -e ${q("PITWALL_PI_EXTENSION")}`,
     resume: `pi --continue -e ${q("PITWALL_PI_EXTENSION")}`,
+    enabled: false,
   },
-  { id: "shell", name: "Shell", command: "", resume: "" },
+  { id: "shell", name: "Shell", command: "", resume: "", enabled: false },
 ];
 
 /** Earlier built-in commands, upgraded in place when the user never changed them. */
@@ -68,7 +84,7 @@ const PREVIOUS_DEFAULTS: Record<string, { command: string; resume: string[] }> =
 
 export const DEFAULTS: SettingsData = {
   profiles: structuredClone(BUILTIN_PROFILES),
-  startup: "shell",
+  startup: null,
   reopenLastFolder: true,
   theme: "system",
   terminalFontSize: 13,
@@ -87,6 +103,7 @@ export function normalize(raw: unknown): SettingsData {
           name: p.name,
           command: p.command,
           resume: typeof p.resume === "string" ? p.resume : undefined,
+          enabled: p.enabled === true,
         }))
         .map(upgradeBuiltin)
     : structuredClone(DEFAULTS.profiles);
@@ -101,12 +118,7 @@ export function normalize(raw: unknown): SettingsData {
       }
     }
   }
-  const startup =
-    data.startup === undefined
-      ? DEFAULTS.startup
-      : profiles.some((p) => p.id === data.startup)
-        ? data.startup
-        : null;
+  const startup = profiles.some((p) => p.id === data.startup) ? data.startup! : null;
   const size = Number(data.terminalFontSize);
   return {
     profiles,
@@ -175,6 +187,17 @@ export class Settings {
 
   profile(id: string | null) {
     return this.profiles.find((p) => p.id === id) ?? null;
+  }
+
+  /** Profiles shown in the + menu, in order. */
+  get enabled() {
+    return this.profiles.filter((p) => p.enabled);
+  }
+
+  /** The profile to open on start, if it is enabled. */
+  startupProfile() {
+    const p = this.profile(this.startup);
+    return p?.enabled ? p : null;
   }
 
   private apply(data: SettingsData) {

@@ -2,10 +2,13 @@ import type { Profile } from "./settings.svelte";
 
 export type Status = "busy" | "idle" | "attention" | "exited";
 
+/** What a tab runs: a snapshot of its profile when it was opened. */
+export type SessionProfile = Pick<Profile, "name" | "command" | "resume">;
+
 export interface Session {
   key: number;
   /** Snapshot, so editing profiles never changes an open tab. */
-  profile: Omit<Profile, "id">;
+  profile: SessionProfile;
   /** Absolute folder the session runs in; null means the home folder. */
   folder: string | null;
   /** Set by the user; wins over the terminal title. */
@@ -25,7 +28,7 @@ export interface Session {
 }
 
 export interface SavedSession {
-  profile: Omit<Profile, "id">;
+  profile: SessionProfile;
   folder: string | null;
   name: string;
 }
@@ -79,7 +82,7 @@ export class SessionStore {
     return this.windowFocused && s.folder === this.current && this.active === s.key;
   }
 
-  add(profile: Omit<Profile, "id">, folder: string | null, opts: Partial<Session> = {}) {
+  add(profile: SessionProfile, folder: string | null, opts: Partial<Session> = {}) {
     const s: Session = {
       key: this.nextKey++,
       profile: { name: profile.name, command: profile.command, resume: profile.resume },

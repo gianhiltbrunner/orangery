@@ -38,6 +38,12 @@
   const settings = new Settings();
   const store = new SessionStore();
   let showSettings = $state(false);
+  let settingsSection = $state<"general" | "sessions">("general");
+
+  function openSettings(section: "general" | "sessions" = "general") {
+    settingsSection = section;
+    showSettings = true;
+  }
   /** Lines to highlight in the preview (from an agent's open_file). */
   let highlight = $state<{ start: number; end: number } | null>(null);
   /** Last selection made in the preview; kept when focus moves to a terminal. */
@@ -64,7 +70,7 @@
   }
 
   function openStartup() {
-    const p = settings.profile(settings.startup);
+    const p = settings.startupProfile();
     if (p) store.add(p, store.current);
   }
 
@@ -203,7 +209,7 @@
       if (selected && changes.paths.has(selected)) version++;
     });
     // The native macOS menu's "Settings…" item.
-    const unlistenMenu = listen("open-settings", () => (showSettings = true));
+    const unlistenMenu = listen("open-settings", () => openSettings());
     // Agents reporting status (POST /status) and asking to show a file (open_file).
     const unlistenStatus = listen<{ session: number; state: string; message: string | null }>(
       "agent-status",
@@ -250,7 +256,7 @@
 />
 
 {#if showSettings}
-  <SettingsDialog {settings} onclose={() => (showSettings = false)} />
+  <SettingsDialog {settings} initial={settingsSection} onclose={() => (showSettings = false)} />
 {/if}
 
 {#snippet sidebarIcon()}
@@ -320,7 +326,7 @@
     <!-- With no file open, the sessions take the whole column. -->
     <section class="term" class:full={!selected} style:height={selected ? `${termHeight}px` : null}>
       {#if ready}
-        <Sessions bind:this={sessions} {store} {settings} onsettings={() => (showSettings = true)} />
+        <Sessions bind:this={sessions} {store} {settings} onsettings={openSettings} />
       {/if}
     </section>
   </main>

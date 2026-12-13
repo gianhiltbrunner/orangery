@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { IDLE_MS, parseSaved, SessionStore, WORK_MS } from "./session-store.svelte";
 
-const claude = { name: "Claude", command: "claude", resume: "claude --continue" };
-const shell = { name: "Shell", command: "", resume: "" };
+const claude = { name: "Claude", command: "claude", resume: "claude --continue", enabled: true };
+const shell = { name: "Shell", command: "", resume: "", enabled: true };
 
 describe("SessionStore", () => {
   let store: SessionStore;
