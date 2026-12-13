@@ -11,8 +11,12 @@
   --link: #0969da;
   --mono: "JetBrains Mono Variable", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: light;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Inter: single-storey "a" (cv11), tabular digits for counts and sizes. */
+  font-feature-settings: "cv11", "tnum";
   font-size: 13px;
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
   color: var(--fg);
   background: var(--bg);
 }
@@ -62,6 +66,9 @@ body,
   overflow: hidden;
 }
 
-button {
+button,
+input,
+select {
   font: inherit;
+  letter-spacing: inherit;
 }

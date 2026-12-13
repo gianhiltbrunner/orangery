@@ -19,7 +19,7 @@
   let editing = $state<number | null>(null);
   let draft = $state("");
   let tabs: HTMLDivElement;
-  const terminals: Record<number, Terminal> = {};
+  const terminals: Record<number, Terminal> = $state({});
 
   /** Types `text` into the current folder's active session; returns its label, or null. */
   export function send(text: string) {
