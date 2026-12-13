@@ -15,6 +15,11 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - `cd src-tauri && cargo test` — Rust unit tests
 - Coverage (local only, not in CI): `cd src-tauri && cargo llvm-cov --summary-only` (`--html` for a report; needs `rustup component add llvm-tools-preview` and `cargo install cargo-llvm-cov`)
 
+## CI (limited budget)
+- CI is manual only. Verify locally instead: `npm run check`, `npm test` (or `npm run coverage`), `npm run build`, `cd src-tauri && cargo test`.
+- Never start a CI run (`gh workflow run CI`) without the maintainer's explicit approval for that run. `full: true` adds macOS (10x minutes) and Windows (2x).
+- Don't add triggers, jobs or platforms; keep perf/benchmark tests `#[ignore]`d.
+
 ## Rules
 - Snappiness first: lazy-load pdf.js and Shiki grammars; initial JS < ~300 KB gzipped.
 - Only permissive licenses (MIT/Apache/BSD/MPL; SIL OFL for bundled fonts: Geist and JetBrains Mono). No telemetry, no network calls.

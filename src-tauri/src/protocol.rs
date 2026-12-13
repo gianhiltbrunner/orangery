@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn serves_files_inside_root_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("open")).unwrap();
         std::fs::write(root.join("open/a b.png"), b"png").unwrap();
         std::fs::write(root.join("secret.txt"), b"no").unwrap();
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn sets_safety_headers() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("doc.PDF"), b"%PDF").unwrap();
         let r = serve(Some(&root), &url_path(&root.join("doc.PDF")));
         assert_eq!(r.headers()[header::CONTENT_TYPE], "application/pdf", "extensions are case-insensitive");
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn bad_percent_encoding_is_a_bad_request() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         // %FF decodes to a byte that isn't UTF-8.
         assert_eq!(serve(Some(&root), "/%FF%FE").status(), StatusCode::BAD_REQUEST);
         // A relative path never canonicalizes into the root.
@@ -140,7 +140,7 @@ mod tests {
     fn unreadable_file_is_not_found() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         let file = root.join("a.png");
         std::fs::write(&file, b"png").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();

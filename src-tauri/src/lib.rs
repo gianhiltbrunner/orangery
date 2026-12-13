@@ -106,7 +106,7 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// `path` canonicalized, if it is a directory.
 fn canonical_dir(path: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(path).canonicalize().map_err(err)?;
+    let root = dunce::canonicalize(PathBuf::from(path)).map_err(err)?;
     if !root.is_dir() {
         return Err("not a directory".into());
     }
@@ -115,7 +115,7 @@ fn canonical_dir(path: &str) -> Result<PathBuf, String> {
 
 /// Where a new shell starts: its session's folder if it still exists, else home.
 fn session_cwd(cwd: Option<&str>, home: Option<PathBuf>) -> PathBuf {
-    cwd.and_then(|c| PathBuf::from(c).canonicalize().ok())
+    cwd.and_then(|c| dunce::canonicalize(PathBuf::from(c)).ok())
         .filter(|c| c.is_dir())
         .or(home)
         .unwrap_or_else(|| PathBuf::from("/"))
@@ -219,7 +219,7 @@ fn perf_finish(app: tauri::AppHandle, report: serde_json::Value) -> Result<(), S
 /// symlink or a different spelling isn't treated as switching folders.
 #[tauri::command]
 fn resolve_folder(path: String) -> Result<String, String> {
-    Ok(PathBuf::from(path).canonicalize().map_err(err)?.to_string_lossy().into_owned())
+    Ok(dunce::canonicalize(PathBuf::from(path)).map_err(err)?.to_string_lossy().into_owned())
 }
 
 /// Quits after the frontend confirmed nothing unsaved is lost.
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn file_commands_stay_inside_the_open_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         let root = base.join("open");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("a.txt"), "hi").unwrap();
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn switching_folders_revokes_the_old_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         for d in ["one", "two"] {
             std::fs::create_dir(base.join(d)).unwrap();
             std::fs::write(base.join(d).join("f.txt"), d).unwrap();
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn opened_folders_must_be_existing_directories() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(base.join("f"), "").unwrap();
         std::fs::create_dir(base.join("d")).unwrap();
         assert_eq!(canonical_dir(&s(base.join("d/../d"))).unwrap(), base.join("d"));
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn shells_start_in_their_folder_or_fall_back_home() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(base.join("f"), "").unwrap();
         let home = Some(PathBuf::from("/home/me"));
         assert_eq!(session_cwd(Some(&s(base.clone())), home.clone()), base);

@@ -234,7 +234,7 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
 
 /// `raw` relative to `folder` (or absolute), if it stays inside `folder`.
 fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
-    let path = folder.join(raw).canonicalize().ok()?;
+    let path = dunce::canonicalize(folder.join(raw)).ok()?;
     path.starts_with(folder).then_some(path)
 }
 
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn opens_files_only_inside_the_session_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("repo")).unwrap();
         std::fs::write(root.join("repo/a.rs"), "x").unwrap();
         std::fs::write(root.join("secret"), "x").unwrap();
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn opens_diffs_including_deleted_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("a.rs"), "x").unwrap();
         let host = FakeHost::default();
         let c = client(&root);
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn tool_calls_reject_bad_arguments() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("dir")).unwrap();
         let host = FakeHost::default();
         let c = client(&root);
@@ -505,7 +505,7 @@ mod tests {
     #[test]
     fn open_file_takes_absolute_paths_and_line_ranges() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("a.rs"), "x").unwrap();
         let host = FakeHost::default();
         let c = client(&root);
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn open_file_refuses_symlinks_leaving_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("repo")).unwrap();
         std::fs::write(root.join("secret"), "x").unwrap();
         std::os::unix::fs::symlink(root.join("secret"), root.join("repo/link")).unwrap();
@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn http_full_session_and_token_revocation() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("a.rs"), "x").unwrap();
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn http_tokens_map_to_their_own_sessions() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         for d in ["a", "b"] {
             std::fs::create_dir(root.join(d)).unwrap();
             std::fs::write(root.join(d).join("f.txt"), d).unwrap();
