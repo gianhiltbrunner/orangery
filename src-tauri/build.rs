@@ -12,6 +12,8 @@ const COMMANDS: &[&str] = &[
     "pty_write",
     "pty_resize",
     "pty_kill",
+    "perf_checkpoint",
+    "perf_finish",
 ];
 
 fn main() {

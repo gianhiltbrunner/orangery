@@ -6,5 +6,11 @@ import "@fontsource-variable/geist/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght-italic.css";
 import "./app.css";
+import { mark, perfOn } from "./lib/perf";
+
+mark("js_start");
+// Perf runs only (PITWALL_PERF): the scenario that measures the real app.
+if (perfOn) import("./lib/perf-run");
 
 export default mount(App, { target: document.getElementById("app")! });
+mark("mounted");

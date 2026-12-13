@@ -219,15 +219,38 @@ fn work_side(path: &Path, max_bytes: u64) -> std::io::Result<Side> {
     Ok(classify(buf))
 }
 
+/// The uncommitted change to `rel` (relative to `top`), if any. Asks git about
+/// just that path, which is much faster than a full `git status` in a big
+/// repository. Entries that may be one side of a rename (added or deleted)
+/// fall back to the full status, since rename detection needs both paths.
+fn change_of(root: &Path, top: &Path, rel: &Path) -> anyhow::Result<Option<Change>> {
+    let spec = git_path(rel);
+    let out = git(
+        top,
+        &["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", &spec],
+    )?;
+    if !out.status.success() {
+        anyhow::bail!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let entry = out.stdout.split(|&b| b == 0).find(|f| f.len() > 3 && f[3..] == *spec.as_bytes());
+    let Some(entry) = entry else { return Ok(None) };
+    if entry[..2].iter().any(|c| b"ADRC".contains(c)) {
+        let shown = top.join(rel).to_string_lossy().into_owned();
+        return Ok(status(root)?.into_iter().find(|c| c.path == shown));
+    }
+    Ok(parse_porcelain(entry)
+        .into_iter()
+        .next()
+        .map(|(path, status, _)| Change { path: top.join(path).to_string_lossy().into_owned(), status, old_path: None }))
+}
+
 /// Line diff of `path` between HEAD and the working tree. Untracked files are
 /// all added, deleted files all removed. `path` must already be confined to
 /// `root` (see [`resolve_within`]).
 pub fn file_diff(root: &Path, path: &Path, max_bytes: u64) -> anyhow::Result<FileDiff> {
     let Some(top) = toplevel(root) else { return Ok(FileDiff::default()) };
     let rel = path.strip_prefix(&top).map_err(|_| anyhow::anyhow!("path outside repository"))?;
-    let shown = path.to_string_lossy();
-    let change = status(root)?.into_iter().find(|c| c.path == shown);
-    let Some(change) = change else { return Ok(FileDiff::default()) };
+    let Some(change) = change_of(root, &top, rel)? else { return Ok(FileDiff::default()) };
 
     let old_rel = match &change.old_path {
         Some(old) => git_path(Path::new(old).strip_prefix(&top).unwrap_or(Path::new(old))),

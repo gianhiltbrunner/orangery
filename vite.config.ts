@@ -20,6 +20,8 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/.claude/**"],
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
+  // The highlight worker lazy-loads grammars, which needs ES module output.
+  worker: { format: "es" },
   build: {
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari15",
     minify: !process.env.TAURI_ENV_DEBUG,

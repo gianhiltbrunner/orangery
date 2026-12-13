@@ -2,9 +2,13 @@ mod agents;
 mod fs;
 mod git;
 mod mcp;
+mod perf;
 mod protocol;
 mod pty;
 mod settings;
+
+#[cfg(test)]
+mod perf_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -146,14 +150,36 @@ async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::File
         .map_err(err)
 }
 
+/// Where settings live; a perf run uses its own folder instead.
+fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    match perf::get() {
+        Some(p) => Ok(p.dir.clone()),
+        None => app.path().app_config_dir().map_err(err),
+    }
+}
+
 #[tauri::command]
 fn load_state(app: tauri::AppHandle, name: String) -> Result<Option<serde_json::Value>, String> {
-    settings::load(&app.path().app_config_dir().map_err(err)?, &name).map_err(err)
+    settings::load(&config_dir(&app)?, &name).map_err(err)
 }
 
 #[tauri::command]
 fn save_state(app: tauri::AppHandle, name: String, value: serde_json::Value) -> Result<(), String> {
-    settings::save(&app.path().app_config_dir().map_err(err)?, &name, &value).map_err(err)
+    settings::save(&config_dir(&app)?, &name, &value).map_err(err)
+}
+
+/// Perf mode only: a named point an outside runner can sample at.
+#[tauri::command]
+fn perf_checkpoint(name: String) -> Result<(), String> {
+    perf::get().ok_or("perf mode is off")?.checkpoint(&name).map_err(err)
+}
+
+/// Perf mode only: writes the report and quits.
+#[tauri::command]
+fn perf_finish(app: tauri::AppHandle, report: serde_json::Value) -> Result<(), String> {
+    perf::get().ok_or("perf mode is off")?.finish(report).map_err(err)?;
+    app.exit(0);
+    Ok(())
 }
 
 /// The user's current preview selection, for the `get_selection` tool.
@@ -245,6 +271,7 @@ fn end_all(state: &AppState) {
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 
+    perf::mark("menu_start");
     let menu = Menu::default(app)?;
     if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
         let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
@@ -254,9 +281,37 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     Ok(menu)
 }
 
+/// The window from tauri.conf.json (created here rather than by Tauri, so a
+/// perf run can open it unfocused, off-screen and with its timing hook).
+fn main_window(app: &mut tauri::App) -> tauri::Result<()> {
+    // No Dock icon or menu bar for a perf run, so it can't be activated.
+    #[cfg(target_os = "macos")]
+    if perf::get().is_some() {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+    let config = app.config().app.windows.first().cloned().unwrap_or_default();
+    let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    let builder = match perf::get() {
+        None => builder,
+        Some(_) => {
+            builder
+                .focused(false)
+                .focusable(false)
+                .position(-20_000.0, -20_000.0)
+                .initialization_script(format!("window.__PITWALL_PERF__ = {};", perf::page_config()))
+        }
+    };
+    builder.build()?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    perf::mark("main");
     let builder = tauri::Builder::default();
+    // A perf run must never take focus from what the user is doing.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(perf::get().is_none());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu).on_menu_event(|app, event| {
         if event.id() == "settings" {
@@ -269,6 +324,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .setup(|app| {
+            perf::mark("setup_start");
+            main_window(app)?;
+            perf::mark("window_created");
             let state = app.state::<AppState>();
             let host = Arc::new(AppHost { app: app.handle().clone(), selection: state.selection.clone() });
             // Agents still work as plain terminals if the server can't start.
@@ -284,6 +342,7 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
             }
+            perf::mark("setup_done");
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, |ctx, request, responder| {
@@ -296,6 +355,8 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 end_all(&webview.state::<AppState>());
+            } else {
+                perf::mark("page_loaded");
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -311,7 +372,9 @@ pub fn run() {
             pty_spawn,
             pty_write,
             pty_resize,
-            pty_kill
+            pty_kill,
+            perf_checkpoint,
+            perf_finish
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

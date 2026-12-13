@@ -12,16 +12,20 @@
 
   const isExternal = (href: string) => /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//");
 
-  async function render(src: string, file: string) {
+  /**
+   * Renders `src`, calling `show` with plain code blocks first and again once
+   * they are highlighted (in a worker, so the text appears without waiting).
+   */
+  async function render(src: string, file: string, show: (html: string) => void) {
     const [{ default: MarkdownIt }, hl] = await Promise.all([
       import("markdown-it"),
-      import("../highlight"),
+      import("../highlighter"),
     ]);
     const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
     const tokens = md.parse(src, {});
-    const langs = tokens.filter((t) => t.type === "fence").map((t) => t.info.trim().split(/\s+/)[0]);
-    const highlighter = await hl.prepare(langs.filter(Boolean));
-    md.options.highlight = (code, lang) => (lang ? hl.toHtml(highlighter, code, lang) : "");
+    const blocks = tokens
+      .filter((t) => t.type === "fence")
+      .map((t) => ({ code: t.content, lang: t.info.trim().split(/\s+/)[0] }));
 
     const dir = dirname(file);
     const image = md.renderer.rules.image!;
@@ -32,12 +36,19 @@
       }
       return image(toks, idx, opts, env, self);
     };
-    return md.renderer.render(tokens, md.options, {});
+    show(md.renderer.render(tokens, md.options, {}));
+    if (!blocks.some((b) => b.lang)) return;
+    // markdown-it asks for each fence in document order.
+    const highlighted = await hl.highlightBlocks(blocks);
+    let i = 0;
+    md.options.highlight = () => highlighted[i++] ?? "";
+    show(md.renderer.render(tokens, md.options, {}));
   }
 
   $effect(() => {
     let stale = false;
-    render(text, path).then((h) => !stale && (html = h));
+    // If highlighting fails, the plain rendering stays.
+    render(text, path, (h) => !stale && (html = h)).catch(() => {});
     return () => (stale = true);
   });
 

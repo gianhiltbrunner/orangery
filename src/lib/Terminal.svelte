@@ -7,6 +7,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { ptyKill, ptyResize, ptySpawn, ptyWrite } from "./ipc";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
+  import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
   let {
     active,
@@ -133,13 +134,19 @@
     let disposed = false;
 
 
+    if (perfOn) {
+      perfTerminals.set(session, { term: t, ptyId: () => id });
+      mark("term_start");
+    }
     ptySpawn(session, cwd, t.cols, t.rows, (bytes) => {
       t.write(bytes);
       onoutput?.();
+      if (perfOn) for (const tap of outputTaps) tap(session, bytes);
     }).then(
       (spawned) => {
         if (disposed) return void ptyKill(spawned);
         id = ptyId = spawned;
+        mark("pty_spawned");
         // Catch up if the size changed while spawning.
         ptyResize(spawned, t.cols, t.rows);
         // The PTY buffers this until the shell reads its first line.
@@ -181,6 +188,7 @@
 
     return () => {
       disposed = true;
+      if (perfOn) perfTerminals.delete(session);
       observer.disconnect();
       cancelAnimationFrame(frame);
       unlistenExit.then((u) => u());

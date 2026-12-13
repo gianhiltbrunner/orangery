@@ -13,6 +13,7 @@
   import { Settings } from "./lib/settings.svelte";
   import { loadState, openRoot, saveState, setSelection, type Selection } from "./lib/ipc";
   import { notifyUser, setBadge } from "./lib/notify";
+  import { mark } from "./lib/perf";
   import { basename } from "./lib/paths";
   import { Reveal } from "./lib/reveal.svelte";
   import { mention, selectedLines } from "./lib/selection";
@@ -193,6 +194,7 @@
 
   async function restore() {
     await settings.load();
+    mark("settings_loaded");
     appearance.set(settings.theme);
     appearance.setFont(settings.uiFont);
     let saved = null;
@@ -205,6 +207,7 @@
     // Older builds kept the last folder in localStorage.
     const last = saved?.root ?? load<string | null>("lastRoot", null);
     if (last && settings.reopenLastFolder) await setRoot(last);
+    mark("root_opened");
     if (!root) store.setCurrent(null);
     if (store.visible.length === 0) openStartup();
     ready = true;

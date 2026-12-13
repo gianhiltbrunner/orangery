@@ -25,12 +25,10 @@
       return;
     }
     let stale = false;
-    // Shiki stays out of the startup bundle; it loads with the first code file.
-    import("../highlight")
-      .then((m) => {
-        const lang = m.langFor(p);
-        return lang ? m.highlight(t, lang) : null;
-      })
+    // Shiki stays out of the startup bundle; it loads with the first code file
+    // and runs in a worker, so the plain text paints right away.
+    import("../highlighter")
+      .then((m) => m.highlightFile(p, t))
       .then(
         (h) => !stale && (html = h),
         () => {},

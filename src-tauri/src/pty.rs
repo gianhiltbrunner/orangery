@@ -58,30 +58,36 @@ impl Batcher {
 }
 
 /// Reads chunks from `rx` and calls `emit` with batches until the sender hangs up.
+///
+/// Output after a quiet spell (nothing sent for a whole interval, e.g. the
+/// echo of a keystroke) goes out at once instead of waiting out the interval;
+/// only what follows it closely is batched.
 pub fn run_batcher(rx: mpsc::Receiver<Vec<u8>>, mut batcher: Batcher, mut emit: impl FnMut(Vec<u8>)) {
+    let mut last_emit: Option<Instant> = None;
     loop {
         let msg = match batcher.deadline() {
             Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        match msg {
+        let out = match msg {
             Ok(chunk) => {
-                if let Some(out) = batcher.push(&chunk, Instant::now()) {
-                    emit(out);
-                }
+                let now = Instant::now();
+                let quiet = batcher.deadline().is_none()
+                    && last_emit.is_none_or(|t| now.duration_since(t) >= batcher.interval);
+                if quiet && !chunk.is_empty() { Some(chunk) } else { batcher.push(&chunk, now) }
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 if let Some(out) = batcher.take() {
                     emit(out);
                 }
                 return;
             }
-        }
-        if batcher.deadline().is_some_and(|d| Instant::now() >= d) {
-            if let Some(out) = batcher.take() {
-                emit(out);
-            }
+        };
+        let out = out.or_else(|| batcher.deadline().is_some_and(|d| Instant::now() >= d).then(|| batcher.take()).flatten());
+        if let Some(out) = out {
+            last_emit = Some(Instant::now());
+            emit(out);
         }
     }
 }
@@ -278,6 +284,30 @@ mod tests {
         run_batcher(rx, Batcher::new(FLUSH_BYTES, FLUSH_INTERVAL), |b| batches.push(b));
         assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 10_000);
         assert!(batches.len() < 10, "expected coalescing, got {} batches", batches.len());
+    }
+
+    #[test]
+    fn run_batcher_sends_output_after_a_quiet_spell_at_once() {
+        let (tx, rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let interval = Duration::from_millis(200);
+        let worker = std::thread::spawn(move || {
+            run_batcher(rx, Batcher::new(FLUSH_BYTES, interval), |b| out_tx.send((Instant::now(), b)).unwrap())
+        });
+        // A keystroke echo after silence isn't held for the interval.
+        let sent = Instant::now();
+        tx.send(b"a".to_vec()).unwrap();
+        let (at, batch) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(batch, b"a");
+        assert!(at - sent < interval / 2, "echo waited {:?}", at - sent);
+        // Output right behind it is batched as before.
+        tx.send(b"b".to_vec()).unwrap();
+        tx.send(b"c".to_vec()).unwrap();
+        let (at, batch) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(batch, b"bc");
+        assert!(at - sent >= interval / 2);
+        drop(tx);
+        worker.join().unwrap();
     }
 
     #[cfg(unix)]

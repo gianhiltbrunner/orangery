@@ -10,7 +10,7 @@ use std::time::Duration;
 use ignore::gitignore::Gitignore;
 use ignore::WalkBuilder;
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
+use notify_debouncer_full::{new_debouncer_opt, Config, DebounceEventResult, Debouncer, NoCache};
 use serde::Serialize;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -172,7 +172,7 @@ pub fn resolve_writable(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub type Watcher = Debouncer<RecommendedWatcher, RecommendedCache>;
+pub type Watcher = Debouncer<RecommendedWatcher, NoCache>;
 
 /// How long changes are coalesced before the UI hears about them.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(75);
@@ -189,7 +189,12 @@ pub fn watch(
 ) -> anyhow::Result<Watcher> {
     let mut ignores = IgnoreStack::new(root);
     let git_dir = root.join(".git");
-    let mut debouncer = new_debouncer(WATCH_DEBOUNCE, None, move |res: DebounceEventResult| {
+    // No file-ID cache: on macOS and Windows the default one walks and stats
+    // the whole folder (node_modules, target/ and all) when watching starts,
+    // and every new folder later. It only pairs up renames, and both paths of
+    // a rename reach us without it.
+    let config = Config::default().with_timeout(WATCH_DEBOUNCE);
+    let mut debouncer = new_debouncer_opt(config, move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
         let changed: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
         if changed.iter().any(|p| is_git_state(&git_dir, p)) {
@@ -208,7 +213,7 @@ pub fn watch(
         if !paths.is_empty() {
             on_change(paths.into_iter().collect());
         }
-    })?;
+    }, NoCache)?;
     debouncer.watch(root, RecursiveMode::Recursive)?;
     Ok(debouncer)
 }
@@ -473,6 +478,29 @@ mod tests {
             if paths.iter().any(|p| p.ends_with("new.txt")) {
                 break;
             }
+        }
+    }
+
+    #[test]
+    fn watcher_reports_both_sides_of_a_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("old.txt"), "x").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _w = watch(
+            &root,
+            move |paths| {
+                let _ = tx.send(paths);
+            },
+            || {},
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        fs::rename(root.join("old.txt"), root.join("renamed.txt")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut seen = BTreeSet::new();
+        while !(seen.iter().any(|p: &String| p.ends_with("old.txt")) && seen.iter().any(|p| p.ends_with("renamed.txt"))) {
+            seen.extend(rx.recv_timeout(deadline - std::time::Instant::now()).expect("rename not reported"));
         }
     }
 }
