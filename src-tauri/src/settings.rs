@@ -68,4 +68,26 @@ mod tests {
         assert!(load(tmp.path(), "../etc/passwd").is_err());
         assert!(save(tmp.path(), "other", &json!({})).is_err());
     }
+
+    #[test]
+    fn both_allowed_files_are_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        save(tmp.path(), "settings", &json!({ "a": 1 })).unwrap();
+        save(tmp.path(), "sessions", &json!([1, 2])).unwrap();
+        save(tmp.path(), "settings", &json!({ "a": 2 })).unwrap();
+        assert_eq!(load(tmp.path(), "settings").unwrap(), Some(json!({ "a": 2 })));
+        assert_eq!(load(tmp.path(), "sessions").unwrap(), Some(json!([1, 2])));
+    }
+
+    #[test]
+    fn io_errors_other_than_missing_are_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A folder where the file should be can't be read or replaced.
+        std::fs::create_dir(tmp.path().join("settings.json")).unwrap();
+        assert!(load(tmp.path(), "settings").is_err());
+        // A file where the config folder should be.
+        let not_dir = tmp.path().join("file");
+        std::fs::write(&not_dir, "").unwrap();
+        assert!(save(&not_dir, "settings", &json!({})).is_err());
+    }
 }

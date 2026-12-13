@@ -12,6 +12,7 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - `npm run check` — svelte-check / TS
 - `npm test` — Vitest unit tests
 - `cd src-tauri && cargo test` — Rust unit tests
+- Coverage (local only, not in CI): `cd src-tauri && cargo llvm-cov --summary-only` (`--html` for a report; needs `rustup component add llvm-tools-preview` and `cargo install cargo-llvm-cov`)
 
 ## Rules
 - Snappiness first: lazy-load pdf.js and Shiki grammars; initial JS < ~300 KB gzipped.

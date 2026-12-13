@@ -105,4 +105,41 @@ mod tests {
         agents.end_session("abc");
         assert!(!Path::new(&env["PITWALL_MCP_CONFIG"]).exists());
     }
+
+    #[test]
+    fn sessions_get_separate_configs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents = Agents::new(1, tmp.path()).unwrap();
+        let config = |token| {
+            let env: std::collections::HashMap<_, _> = agents.session_env(token).unwrap().into_iter().collect();
+            (env["PITWALL_MCP_TOKEN"].clone(), env["PITWALL_MCP_CONFIG"].clone())
+        };
+        let (ta, a) = config("a");
+        let (tb, b) = config("b");
+        assert_eq!((ta.as_str(), tb.as_str()), ("a", "b"));
+        assert_ne!(a, b);
+        agents.end_session("a");
+        assert!(!Path::new(&a).exists() && Path::new(&b).exists());
+        agents.end_session("a"); // already gone: no error
+        agents.end_session("never-registered");
+    }
+
+    #[test]
+    fn pi_extension_matches_the_bundled_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Created even when the folder doesn't exist yet; rewritten on each start.
+        let dir = tmp.path().join("a/b");
+        Agents::new(1, &dir).unwrap();
+        std::fs::write(dir.join("pitwall-pi.ts"), "stale").unwrap();
+        Agents::new(1, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("pitwall-pi.ts")).unwrap(), PI_EXTENSION);
+    }
+
+    #[test]
+    fn unusable_folder_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(Agents::new(1, &file).is_err());
+    }
 }
