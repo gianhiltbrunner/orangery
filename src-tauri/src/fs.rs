@@ -475,4 +475,291 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn list_dir_rejects_files_and_missing_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("f.txt"), "").unwrap();
+        assert_eq!(list_dir(&tmp.path().join("f.txt")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(list_dir(&tmp.path().join("missing")).is_err());
+        assert!(list_dir(tmp.path()).unwrap().iter().all(|e| !e.is_dir));
+    }
+
+    #[test]
+    fn list_dir_reports_full_paths_and_hides_nested_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("sub/.git")).unwrap();
+        fs::write(root.join("sub/a.txt"), "").unwrap();
+        fs::write(root.join(".hidden"), "").unwrap();
+        let sub = list_dir(&root.join("sub")).unwrap();
+        assert_eq!(
+            sub,
+            [Entry { name: "a.txt".into(), path: root.join("sub/a.txt").to_string_lossy().into(), is_dir: false }]
+        );
+        assert_eq!(names(root), ["sub", ".hidden"], "dotfiles are listed");
+    }
+
+    #[test]
+    fn sort_breaks_case_ties_by_bytes() {
+        let e = |name: &str, is_dir| Entry { name: name.into(), path: String::new(), is_dir };
+        let mut v = vec![e("b", false), e("a", false), e("A", false), e("z", true), e("B", true)];
+        v.sort_by(compare);
+        let order: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(order, ["B", "z", "A", "a", "b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_dir_lists_as_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&dir).is_ok(); // root ignores permissions
+        let listed = list_dir(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            // The walker's read error is skipped: the tree shows an empty folder.
+            assert_eq!(listed.unwrap(), []);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_leaving_the_root_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(root.join("inner")).unwrap();
+        fs::write(base.join("secret.txt"), "s").unwrap();
+        fs::write(root.join("inner/ok.txt"), "o").unwrap();
+        symlink(base.join("secret.txt"), root.join("file-out")).unwrap();
+        symlink(&base, root.join("dir-out")).unwrap();
+        symlink(root.join("inner/ok.txt"), root.join("file-in")).unwrap();
+
+        for link in ["file-out", "dir-out", "dir-out/secret.txt"] {
+            let err = resolve_within(&root, &root.join(link)).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{link}");
+            assert!(resolve_writable(&root, &root.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(resolve_within(&root, &root.join("file-in")).unwrap(), root.join("inner/ok.txt"));
+        // A new file inside a symlinked folder that leaves the root.
+        assert!(resolve_writable(&root, &root.join("dir-out/new.txt")).is_err());
+        // A non-canonical root never matches canonical paths.
+        assert!(resolve_within(&root.join("inner/.."), &root.join("inner/ok.txt")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_dangling_symlink_replaces_the_link_not_its_target() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        fs::create_dir(&root).unwrap();
+        symlink(base.join("outside.txt"), root.join("link")).unwrap();
+        let file = resolve_writable(&root, &root.join("link")).unwrap();
+        assert_eq!(file, root.join("link"));
+        write_text(&file, "x", None).unwrap();
+        assert!(!base.join("outside.txt").exists(), "nothing written outside the root");
+        assert!(!fs::symlink_metadata(root.join("link")).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn resolve_writable_needs_a_file_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        assert!(resolve_writable(&root, &root.join("missing/..")).is_err());
+    }
+
+    #[test]
+    fn reads_edge_case_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+
+        fs::write(&p, "").unwrap();
+        let empty = read_text(&p, 1024).unwrap();
+        assert_eq!((empty.text.as_str(), empty.size, empty.truncated, empty.binary), ("", 0, false, false));
+        assert!(read_text(&p, 0).is_ok());
+
+        fs::write(&p, b"ok \xff\xfe end").unwrap();
+        let lossy = read_text(&p, 1024).unwrap();
+        assert!(!lossy.binary);
+        assert_eq!(lossy.text, "ok \u{fffd}\u{fffd} end");
+
+        fs::write(&p, "12345").unwrap();
+        assert!(!read_text(&p, 5).unwrap().truncated, "exactly at the cap");
+        let over = read_text(&p, 4).unwrap();
+        assert_eq!((over.text.as_str(), over.truncated, over.size), ("1234", true, 5));
+
+        // A NUL past the first 8 KB doesn't make a file binary.
+        let mut late = vec![b'a'; 8192];
+        late.push(0);
+        fs::write(&p, &late).unwrap();
+        assert!(!read_text(&p, 1 << 20).unwrap().binary);
+        late[8191] = 0;
+        fs::write(&p, &late).unwrap();
+        assert!(read_text(&p, 1 << 20).unwrap().binary);
+
+        assert_eq!(read_text(&tmp.path().join("missing"), 10).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn tokens_cover_the_whole_file_not_the_read_part() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+        fs::write(&p, "abc").unwrap();
+        let full = read_text(&p, 1024).unwrap().token;
+        assert_eq!(read_text(&p, 1).unwrap().token, full);
+        assert_eq!(read_text(&p, 1024).unwrap().token, full, "stable while unchanged");
+        fs::write(&p, "abcd").unwrap();
+        assert_ne!(read_text(&p, 1024).unwrap().token, full);
+    }
+
+    #[test]
+    fn writes_new_files_and_refuses_tokens_for_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("new.txt");
+        assert_eq!(write_text(&p, "x", Some("0-0")).unwrap(), WriteResult::Conflict);
+        assert!(!p.exists());
+        assert!(matches!(write_text(&p, "", None).unwrap(), WriteResult::Saved { .. }));
+        assert_eq!(fs::read(&p).unwrap(), b"");
+    }
+
+    #[test]
+    fn failed_writes_leave_no_temp_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("dir")).unwrap();
+        fs::write(tmp.path().join("dir/inner"), "").unwrap();
+        // Renaming a file over a non-empty directory fails after the temp file exists.
+        assert!(write_text(&tmp.path().join("dir"), "x", None).is_err());
+        assert_eq!(names(tmp.path()), ["dir"]);
+        // No parent folder to write into.
+        assert!(write_text(&tmp.path().join("missing/a.txt"), "x", None).is_err());
+        assert!(write_text(Path::new("/"), "x", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_into_a_read_only_folder_fails_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ro");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "old").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = fs::File::create(dir.join("probe")).is_ok(); // root ignores permissions
+        let result = write_text(&dir.join("a.txt"), "new", None);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if !writable {
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "old");
+            assert_eq!(names(&dir), ["a.txt"]);
+        }
+    }
+
+    #[test]
+    fn global_and_exclude_rules_apply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "secret/\nlocal.txt\n").unwrap();
+        fs::write(root.join(".gitignore"), "!local.txt\n").unwrap();
+        fs::create_dir(root.join("secret")).unwrap();
+        let mut ig = IgnoreStack::new(root);
+        assert!(!ig.is_relevant(&root.join("secret")), "excluded dir");
+        assert!(!ig.is_relevant(&root.join("secret/x.txt")), "inside an excluded dir");
+        assert!(ig.is_relevant(&root.join("local.txt")), ".gitignore negation beats exclude");
+        assert!(!ig.is_relevant(root), "the root itself is not a change");
+    }
+
+    /// Collects watcher batches until one contains `until`, then a little
+    /// longer so late events for earlier writes are caught too.
+    fn collect_until(rx: &std::sync::mpsc::Receiver<Vec<String>>, until: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut all = Vec::new();
+        while !all.iter().any(|p: &String| p.ends_with(until)) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            all.extend(rx.recv_timeout(left).unwrap_or_else(|_| panic!("no event for {until}; got {all:?}")));
+        }
+        while let Ok(more) = rx.recv_timeout(WATCH_DEBOUNCE * 4) {
+            all.extend(more);
+        }
+        all
+    }
+
+    fn watched(root: &Path) -> (Watcher, std::sync::mpsc::Receiver<Vec<String>>, std::sync::mpsc::Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (git_tx, git_rx) = std::sync::mpsc::channel();
+        let w = watch(
+            root,
+            move |paths| {
+                let _ = tx.send(paths);
+            },
+            move || {
+                let _ = git_tx.send(());
+            },
+        )
+        .unwrap();
+        // Let the backend settle so setup writes aren't reported.
+        std::thread::sleep(Duration::from_millis(200));
+        (w, rx, git_rx)
+    }
+
+    #[test]
+    fn watcher_skips_git_internals_and_ignored_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+        let (_w, rx, _git) = watched(&root);
+
+        fs::write(root.join(".git/objects/ab"), "x").unwrap();
+        fs::write(root.join("target/out.o"), "x").unwrap();
+        fs::write(root.join("debug.log"), "x").unwrap();
+        fs::write(root.join("seen.txt"), "x").unwrap();
+        let all = collect_until(&rx, "seen.txt");
+        for p in &all {
+            assert!(!p.contains(".git/") && !p.contains("target") && !p.ends_with(".log"), "{p} in {all:?}");
+        }
+    }
+
+    #[test]
+    fn watcher_reports_git_state_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+        let (_w, rx, git) = watched(&root);
+
+        fs::write(root.join(".git/refs/heads/main"), "abc\n").unwrap();
+        git.recv_timeout(Duration::from_secs(10)).expect("on_git for a ref");
+        // Git state alone is not a work tree change.
+        assert!(rx.recv_timeout(WATCH_DEBOUNCE * 4).is_err());
+        fs::write(root.join(".git/index"), "x").unwrap();
+        git.recv_timeout(Duration::from_secs(10)).expect("on_git for the index");
+    }
+
+    #[test]
+    fn watcher_applies_gitignore_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        let (_w, rx, _git) = watched(&root);
+
+        // Seen before the rule exists (and caches sub/'s empty ignore file).
+        fs::write(root.join("sub/a.bin"), "x").unwrap();
+        collect_until(&rx, "a.bin");
+
+        fs::write(root.join("sub/.gitignore"), "*.bin\n").unwrap();
+        collect_until(&rx, ".gitignore");
+        fs::write(root.join("sub/b.bin"), "x").unwrap();
+        fs::write(root.join("sub/seen.txt"), "x").unwrap();
+        let all = collect_until(&rx, "seen.txt");
+        assert!(!all.iter().any(|p| p.ends_with("b.bin")), "{all:?}");
+    }
 }

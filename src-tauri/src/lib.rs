@@ -29,6 +29,34 @@ struct AppState {
 }
 
 impl AppState {
+    /// The open folder; file commands fail until one is opened.
+    fn root(&self) -> Result<PathBuf, String> {
+        self.root.lock().unwrap().clone().ok_or_else(|| "no folder open".into())
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<fs::Entry>, String> {
+        let dir = fs::resolve_within(&self.root()?, Path::new(path)).map_err(err)?;
+        fs::list_dir(&dir).map_err(err)
+    }
+
+    fn read_text(&self, path: &str) -> Result<fs::TextFile, String> {
+        let file = fs::resolve_within(&self.root()?, Path::new(path)).map_err(err)?;
+        fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
+    }
+
+    fn write_text(&self, path: &str, contents: &str, expected: Option<&str>) -> Result<fs::WriteResult, String> {
+        let file = fs::resolve_writable(&self.root()?, Path::new(path)).map_err(err)?;
+        if file.is_dir() {
+            return Err("is a directory".into());
+        }
+        fs::write_text(&file, contents, expected).map_err(err)
+    }
+
+    /// Records the MCP token of PTY `id` so [`Self::end_pty`] can revoke it.
+    fn track_token(&self, id: u32, token: String) {
+        self.tokens.lock().unwrap().insert(id, token);
+    }
+
     fn end_pty(&self, id: u32) {
         if let Some(token) = self.tokens.lock().unwrap().remove(&id) {
             self.mcp.unregister(&token);
@@ -72,15 +100,29 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// `path` canonicalized, if it is a directory.
+fn canonical_dir(path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(path).canonicalize().map_err(err)?;
+    if !root.is_dir() {
+        return Err("not a directory".into());
+    }
+    Ok(root)
+}
+
+/// Where a new shell starts: its session's folder if it still exists, else home.
+fn session_cwd(cwd: Option<&str>, home: Option<PathBuf>) -> PathBuf {
+    cwd.and_then(|c| PathBuf::from(c).canonicalize().ok())
+        .filter(|c| c.is_dir())
+        .or(home)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
 /// Sets the opened folder: file commands and `pwfile://` are confined to it,
 /// and changes inside it are emitted as `fs-changed` (plus `git-changed` for
 /// commits, staging and checkouts).
 #[tauri::command]
 fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
-    let root = PathBuf::from(path).canonicalize().map_err(err)?;
-    if !root.is_dir() {
-        return Err("not a directory".into());
-    }
+    let root = canonical_dir(&path)?;
     let (emitter, git_emitter) = (app.clone(), app.clone());
     let watcher = fs::watch(
         &root,
@@ -100,16 +142,12 @@ fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Res
 
 #[tauri::command]
 fn list_dir(state: State<AppState>, path: String) -> Result<Vec<fs::Entry>, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    let dir = fs::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
-    fs::list_dir(&dir).map_err(err)
+    state.list_dir(&path)
 }
 
 #[tauri::command]
 fn read_text(state: State<AppState>, path: String) -> Result<fs::TextFile, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    let file = fs::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
-    fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
+    state.read_text(&path)
 }
 
 /// Saves an edit from the preview. `expected` is the token from `read_text`;
@@ -121,24 +159,19 @@ fn write_text(
     contents: String,
     expected: Option<String>,
 ) -> Result<fs::WriteResult, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    let file = fs::resolve_writable(&root, &PathBuf::from(path)).map_err(err)?;
-    if file.is_dir() {
-        return Err("is a directory".into());
-    }
-    fs::write_text(&file, &contents, expected.as_deref()).map_err(err)
+    state.write_text(&path, &contents, expected.as_deref())
 }
 
 /// Uncommitted changes in the open folder. Git runs off the main thread.
 #[tauri::command]
 async fn git_status(state: State<'_, AppState>) -> Result<Vec<git::Change>, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let root = state.root()?;
     tauri::async_runtime::spawn_blocking(move || git::status(&root)).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
 async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::FileDiff, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let root = state.root()?;
     let file = git::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || git::file_diff(&root, &file, MAX_TEXT_BYTES as u64))
         .await
@@ -174,11 +207,7 @@ fn pty_spawn(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let cwd = cwd
-        .and_then(|c| PathBuf::from(c).canonicalize().ok())
-        .filter(|c| c.is_dir())
-        .or_else(|| app.path().home_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("/"));
+    let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
     let token = state.mcp.register(mcp::Client { session, folder: cwd.clone() });
     let env = match state.agents.get() {
         Some(a) => a.session_env(&token).map_err(err)?,
@@ -209,7 +238,7 @@ fn pty_spawn(
             return Err(err(e));
         }
     };
-    state.tokens.lock().unwrap().insert(id, token);
+    state.track_token(id, token);
     let _ = id_cell.set(id);
     Ok(id)
 }
@@ -320,4 +349,142 @@ pub fn run() {
                 end_all(&app.state::<AppState>());
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened(root: &Path) -> AppState {
+        let state = AppState::default();
+        *state.root.lock().unwrap() = Some(canonical_dir(&root.to_string_lossy()).unwrap());
+        state
+    }
+
+    fn s(p: PathBuf) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn file_commands_need_an_open_folder() {
+        let state = AppState::default();
+        assert_eq!(state.list_dir("/").unwrap_err(), "no folder open");
+        assert_eq!(state.read_text("/x").unwrap_err(), "no folder open");
+        assert_eq!(state.write_text("/x", "", None).unwrap_err(), "no folder open");
+    }
+
+    #[test]
+    fn file_commands_stay_inside_the_open_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("open");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.txt"), "hi").unwrap();
+        std::fs::write(base.join("secret.txt"), "no").unwrap();
+        let state = opened(&root);
+
+        assert_eq!(state.list_dir(&s(root.clone())).unwrap().len(), 2);
+        assert_eq!(state.read_text(&s(root.join("a.txt"))).unwrap().text, "hi");
+        assert!(state.list_dir(&s(base.clone())).is_err());
+        assert!(state.read_text(&s(base.join("secret.txt"))).is_err());
+        assert!(state.read_text(&s(root.join("../secret.txt"))).is_err());
+        assert!(state.write_text(&s(base.join("secret.txt")), "x", None).is_err());
+        assert!(state.write_text(&s(base.join("new.txt")), "x", None).is_err());
+        assert_eq!(std::fs::read_to_string(base.join("secret.txt")).unwrap(), "no");
+        assert!(!base.join("new.txt").exists());
+
+        assert!(matches!(state.write_text(&s(root.join("sub/new.txt")), "x", None), Ok(fs::WriteResult::Saved { .. })));
+        assert_eq!(state.write_text(&s(root.join("sub")), "x", None).unwrap_err(), "is a directory");
+        assert!(root.join("sub").is_dir());
+    }
+
+    #[test]
+    fn switching_folders_revokes_the_old_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        for d in ["one", "two"] {
+            std::fs::create_dir(base.join(d)).unwrap();
+            std::fs::write(base.join(d).join("f.txt"), d).unwrap();
+        }
+        let state = opened(&base.join("one"));
+        assert!(state.read_text(&s(base.join("one/f.txt"))).is_ok());
+        *state.root.lock().unwrap() = Some(canonical_dir(&s(base.join("two"))).unwrap());
+        assert!(state.read_text(&s(base.join("one/f.txt"))).is_err());
+        assert_eq!(state.read_text(&s(base.join("two/f.txt"))).unwrap().text, "two");
+    }
+
+    #[test]
+    fn opened_folders_must_be_existing_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::write(base.join("f"), "").unwrap();
+        std::fs::create_dir(base.join("d")).unwrap();
+        assert_eq!(canonical_dir(&s(base.join("d/../d"))).unwrap(), base.join("d"));
+        assert_eq!(canonical_dir(&s(base.join("f"))).unwrap_err(), "not a directory");
+        assert!(canonical_dir(&s(base.join("missing"))).is_err());
+    }
+
+    #[test]
+    fn shells_start_in_their_folder_or_fall_back_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::write(base.join("f"), "").unwrap();
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(session_cwd(Some(&s(base.clone())), home.clone()), base);
+        assert_eq!(session_cwd(Some(&s(base.join("gone"))), home.clone()), PathBuf::from("/home/me"));
+        assert_eq!(session_cwd(Some(&s(base.join("f"))), home.clone()), PathBuf::from("/home/me"));
+        assert_eq!(session_cwd(None, home), PathBuf::from("/home/me"));
+        assert_eq!(session_cwd(None, None), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn ending_a_pty_revokes_its_token_and_agent_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        let _ = state.agents.set(agents::Agents::new(1, tmp.path()).unwrap());
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into() });
+        let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into() });
+        let env = state.agents.get().unwrap().session_env(&token).unwrap();
+        let config = PathBuf::from(&env.iter().find(|(k, _)| k == "PITWALL_MCP_CONFIG").unwrap().1);
+        assert!(config.is_file());
+        state.track_token(7, token.clone());
+        state.track_token(8, other.clone());
+
+        state.end_pty(7);
+        assert!(state.mcp.get(&token).is_none());
+        assert!(!config.exists());
+        assert!(state.mcp.get(&other).is_some(), "other sessions keep their token");
+        // Ending twice (pty_kill, then the exit callback) is harmless.
+        state.end_pty(7);
+        state.end_pty(99);
+        assert!(state.mcp.get(&other).is_some());
+    }
+
+    #[test]
+    fn end_all_revokes_every_token() {
+        let state = AppState::default();
+        let tokens: Vec<String> =
+            (1..=3).map(|i| state.mcp.register(mcp::Client { session: i, folder: "/".into() })).collect();
+        for (i, t) in tokens.iter().enumerate() {
+            state.track_token(i as u32, t.clone());
+        }
+        end_all(&state);
+        assert!(tokens.iter().all(|t| state.mcp.get(t).is_none()));
+        assert!(state.tokens.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_all_kills_running_shells() {
+        let state = AppState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let argv = ["/bin/sh".to_string(), "-c".into(), "exec sleep 60".into()];
+        let id = state.ptys.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, move || tx.send(()).unwrap()).unwrap();
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into() });
+        state.track_token(id, token.clone());
+        end_all(&state);
+        rx.recv_timeout(std::time::Duration::from_secs(10)).expect("shell ended");
+        assert!(state.ptys.write(id, b"x").is_err());
+        assert!(state.mcp.get(&token).is_none());
+    }
 }
