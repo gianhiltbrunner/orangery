@@ -73,11 +73,15 @@
   bind:this={row}
   class="row"
   class:selected={selected === entry.path}
-  style:padding-left="{8 + depth * 12}px"
+  style:padding-left="{6 + depth * 14}px"
   onclick={toggle}
   title={entry.path}
 >
-  <span class="twisty">{entry.isDir ? (open ? "▾" : "▸") : ""}</span>
+  <span class="twisty" class:open>
+    {#if entry.isDir}
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    {/if}
+  </span>
   <span class="name {status ?? ""}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
   {#if status}
     <span class="git {status}" title={status}>{statusLetter[status]}</span>
@@ -87,7 +91,7 @@
 </button>
 {#if open}
   {#if error}
-    <div class="note" style:padding-left="{20 + (depth + 1) * 12}px">{error}</div>
+    <div class="note" style:padding-left="{24 + (depth + 1) * 14}px">{error}</div>
   {:else if children}
     {#each children as child (child.path)}
       <TreeNode entry={child} depth={depth + 1} {selected} {changes} {reveal} {onselect} />
@@ -120,10 +124,16 @@
     background: var(--selected);
   }
   .twisty {
-    width: 12px;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    margin-right: 2px;
     flex: none;
     color: var(--muted);
-    font-size: 10px;
+    transition: transform 0.1s ease;
+  }
+  .twisty.open {
+    transform: rotate(90deg);
   }
   .name {
     overflow: hidden;
