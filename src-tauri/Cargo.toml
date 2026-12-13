@@ -23,6 +23,16 @@ tauri = { version = "=2.13.1", features = [] }
 tauri-plugin-opener = "=2.7.3"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+tauri-plugin-dialog = "=2.9.0"
+portable-pty = "=0.9.0"
+ignore = "=0.4.35"
+anyhow = "=1.0.105"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

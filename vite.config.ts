@@ -19,5 +19,7 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari15",
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    // Budget is ~300 KB gzipped for the initial bundle; xterm alone is ~500 KB raw.
+    chunkSizeWarningLimit: 800,
   },
 });

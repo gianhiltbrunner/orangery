@@ -4,6 +4,9 @@
   --muted: #656d76;
   --border: #d0d7de;
   --panel: #f6f8fa;
+  --hover: rgba(0, 0, 0, 0.05);
+  --selected: rgba(9, 105, 218, 0.15);
+  --term-bg: #ffffff;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
   color: var(--fg);
@@ -17,6 +20,9 @@
     --muted: #8b949e;
     --border: #333333;
     --panel: #252526;
+    --hover: rgba(255, 255, 255, 0.05);
+    --selected: rgba(55, 148, 255, 0.25);
+    --term-bg: #1e1e1e;
   }
 }
 
@@ -26,4 +32,8 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
+}
+
+button {
+  font: inherit;
 }
