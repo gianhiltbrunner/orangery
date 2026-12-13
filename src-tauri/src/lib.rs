@@ -1,10 +1,13 @@
+mod agents;
 mod fs;
+mod mcp;
 mod protocol;
 mod pty;
 mod settings;
 
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Emitter, Manager, State};
@@ -17,6 +20,48 @@ struct AppState {
     root: Mutex<Option<PathBuf>>,
     watcher: Mutex<Option<fs::Watcher>>,
     ptys: pty::PtyManager,
+    mcp: Arc<mcp::Registry>,
+    agents: OnceLock<agents::Agents>,
+    /// MCP token of each PTY, revoked when it ends.
+    tokens: Mutex<HashMap<u32, String>>,
+    selection: Arc<Mutex<Option<mcp::Selection>>>,
+}
+
+impl AppState {
+    fn end_pty(&self, id: u32) {
+        if let Some(token) = self.tokens.lock().unwrap().remove(&id) {
+            self.mcp.unregister(&token);
+            if let Some(a) = self.agents.get() {
+                a.end_session(&token);
+            }
+        }
+    }
+}
+
+/// What MCP tool calls and status reports do: they reach the UI as events.
+struct AppHost {
+    app: tauri::AppHandle,
+    selection: Arc<Mutex<Option<mcp::Selection>>>,
+}
+
+impl mcp::Host for AppHost {
+    fn selection(&self) -> Option<mcp::Selection> {
+        self.selection.lock().unwrap().clone()
+    }
+
+    fn open_file(&self, client: &mcp::Client, path: &Path, line: Option<u32>, end_line: Option<u32>) {
+        let _ = self.app.emit(
+            "agent-open-file",
+            serde_json::json!({ "session": client.session, "path": path, "line": line, "endLine": end_line }),
+        );
+    }
+
+    fn status(&self, client: &mcp::Client, state: &str, message: Option<&str>) {
+        let _ = self.app.emit(
+            "agent-status",
+            serde_json::json!({ "session": client.session, "state": state, "message": message }),
+        );
+    }
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -66,12 +111,19 @@ fn save_state(app: tauri::AppHandle, name: String, value: serde_json::Value) -> 
     settings::save(&app.path().app_config_dir().map_err(err)?, &name, &value).map_err(err)
 }
 
-/// Starts a shell in `cwd` (a session's folder), or the home folder if it is
-/// missing or gone.
+/// The user's current preview selection, for the `get_selection` tool.
+#[tauri::command]
+fn set_selection(state: State<AppState>, selection: Option<mcp::Selection>) {
+    *state.selection.lock().unwrap() = selection;
+}
+
+/// Starts a shell for UI session `session` in `cwd` (its folder), or the home
+/// folder if that is missing or gone. The shell gets its own MCP token.
 #[tauri::command]
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<AppState>,
+    session: u32,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
@@ -82,13 +134,17 @@ fn pty_spawn(
         .filter(|c| c.is_dir())
         .or_else(|| app.path().home_dir().ok())
         .unwrap_or_else(|| PathBuf::from("/"));
-    let id_cell = std::sync::Arc::new(std::sync::OnceLock::<u32>::new());
+    let token = state.mcp.register(mcp::Client { session, folder: cwd.clone() });
+    let env = match state.agents.get() {
+        Some(a) => a.session_env(&token).map_err(err)?,
+        None => vec![],
+    };
+    let id_cell = Arc::new(OnceLock::<u32>::new());
     let exit_id = id_cell.clone();
-    let id = state
-        .ptys
-        .spawn(
+    let spawned = state.ptys.spawn(
             &pty::default_shell(),
             &cwd,
+            &env,
             cols,
             rows,
             move |bytes| {
@@ -96,11 +152,19 @@ fn pty_spawn(
             },
             move || {
                 if let Some(id) = exit_id.get() {
+                    app.state::<AppState>().end_pty(*id);
                     let _ = app.emit("pty-exit", *id);
                 }
             },
-        )
-        .map_err(err)?;
+        );
+    let id = match spawned {
+        Ok(id) => id,
+        Err(e) => {
+            state.mcp.unregister(&token);
+            return Err(err(e));
+        }
+    };
+    state.tokens.lock().unwrap().insert(id, token);
     let _ = id_cell.set(id);
     Ok(id)
 }
@@ -118,6 +182,16 @@ fn pty_resize(state: State<AppState>, id: u32, cols: u16, rows: u16) -> Result<(
 #[tauri::command]
 fn pty_kill(state: State<AppState>, id: u32) {
     state.ptys.kill(id);
+    state.end_pty(id);
+}
+
+/// Kills every PTY and revokes its MCP token.
+fn end_all(state: &AppState) {
+    state.ptys.kill_all();
+    let ids: Vec<u32> = state.tokens.lock().unwrap().keys().copied().collect();
+    for id in ids {
+        state.end_pty(id);
+    }
 }
 
 /// macOS app menu with "Settings…" (⌘,) after "About". Other platforms keep
@@ -149,6 +223,24 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .setup(|app| {
+            let state = app.state::<AppState>();
+            let host = Arc::new(AppHost { app: app.handle().clone(), selection: state.selection.clone() });
+            // Agents still work as plain terminals if the server can't start.
+            match mcp::serve(state.mcp.clone(), host) {
+                Ok(port) => {
+                    let dir = app.path().app_data_dir()?.join("agents");
+                    match agents::Agents::new(port, &dir) {
+                        Ok(a) => {
+                            let _ = state.agents.set(a);
+                        }
+                        Err(e) => eprintln!("pitwall: agent files unavailable: {e}"),
+                    }
+                }
+                Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
+            }
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, |ctx, request, responder| {
             let root = ctx.app_handle().state::<AppState>().root.lock().unwrap().clone();
             let path = request.uri().path().to_owned();
@@ -158,7 +250,7 @@ pub fn run() {
         // A reload drops the frontend's handles, so its PTYs would be orphaned.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
-                webview.state::<AppState>().ptys.kill_all();
+                end_all(&webview.state::<AppState>());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -167,6 +259,7 @@ pub fn run() {
             read_text,
             load_state,
             save_state,
+            set_selection,
             pty_spawn,
             pty_write,
             pty_resize,
@@ -176,7 +269,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                app.state::<AppState>().ptys.kill_all();
+                end_all(&app.state::<AppState>());
             }
         });
 }

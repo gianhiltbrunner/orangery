@@ -17,6 +17,7 @@
     "allow-read-text",
     "allow-load-state",
     "allow-save-state",
+    "allow-set-selection",
     "allow-pty-spawn",
     "allow-pty-write",
     "allow-pty-resize",

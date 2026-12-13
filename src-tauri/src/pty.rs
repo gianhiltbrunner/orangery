@@ -134,6 +134,7 @@ impl PtyManager {
         &self,
         argv: &[String],
         cwd: &Path,
+        env: &[(String, String)],
         cols: u16,
         rows: u16,
         on_data: impl FnMut(Vec<u8>) + Send + 'static,
@@ -147,6 +148,9 @@ impl PtyManager {
         cmd.cwd(cwd);
         for var in INHERITED_SESSION_VARS {
             cmd.env_remove(var);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -287,6 +291,7 @@ mod tests {
             // The short sleep avoids racing the reader against an instant exit under load.
             &["/bin/sh".into(), "-c".into(), "printf hello-pty:${CLAUDECODE:-unset}; sleep 0.2".into()],
             Path::new("/"),
+            &[],
             80,
             24,
             move |b| sink.lock().unwrap().extend(b),

@@ -219,6 +219,7 @@
             active={s.folder === store.current && s.key === store.active}
             dark={appearance.dark}
             fontSize={settings.terminalFontSize}
+            session={s.key}
             cwd={s.folder}
             command={(s.resume && s.profile.resume) || s.profile.command || null}
             {isShortcut}

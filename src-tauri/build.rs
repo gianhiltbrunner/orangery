@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "read_text",
     "load_state",
     "save_state",
+    "set_selection",
     "pty_spawn",
     "pty_write",
     "pty_resize",

@@ -12,6 +12,7 @@
     active,
     dark,
     fontSize,
+    session,
     cwd,
     command = null,
     isShortcut = () => false,
@@ -23,6 +24,8 @@
     active: boolean;
     dark: boolean;
     fontSize: number;
+    /** Session key, so agent tool calls map back to this tab. */
+    session: number;
     /** Folder to start in; null = home. */
     cwd: string | null;
     /** Typed into the shell once it starts, e.g. "claude". */
@@ -101,7 +104,7 @@
     let id: number | null = null;
     let disposed = false;
 
-    ptySpawn(cwd, t.cols, t.rows, (bytes) => {
+    ptySpawn(session, cwd, t.cols, t.rows, (bytes) => {
       t.write(bytes);
       onoutput?.();
     }).then(

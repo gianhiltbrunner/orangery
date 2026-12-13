@@ -1,0 +1,61 @@
+// Pitwall integration for pi (which has no MCP support): two tools that call
+// Pitwall's MCP endpoint, plus working/idle status for the session's tab.
+// Pitwall writes this file and starts pi with `-e` pointing at it.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+const url = process.env.PITWALL_MCP_URL;
+const token = process.env.PITWALL_MCP_TOKEN;
+
+function post(path: string, body: unknown) {
+  return fetch(url!.replace(/\/mcp$/, path), {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+}
+
+async function callTool(name: string, args: Record<string, unknown>) {
+  try {
+    const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const reply = await res.json();
+    return reply.result ?? { content: [{ type: "text", text: reply.error?.message ?? "Pitwall error" }], isError: true };
+  } catch {
+    return { content: [{ type: "text", text: "Pitwall is not reachable." }], isError: true };
+  }
+}
+
+const status = (state: "busy" | "idle") => post("/status", { state }).catch(() => {});
+
+export default function (pi: ExtensionAPI) {
+  if (!url || !token) return;
+
+  pi.registerTool({
+    name: "pitwall_get_selection",
+    label: "Pitwall selection",
+    description: "Get the text the user selected in Pitwall's file preview, with its path and lines.",
+    parameters: Type.Object({}),
+    async execute() {
+      const r = await callTool("get_selection", {});
+      return { content: r.content, details: {} };
+    },
+  });
+
+  pi.registerTool({
+    name: "pitwall_open_file",
+    label: "Show in Pitwall",
+    description: "Show a file to the user in Pitwall's preview, optionally highlighting lines.",
+    parameters: Type.Object({
+      path: Type.String(),
+      line: Type.Optional(Type.Integer({ minimum: 1 })),
+      end_line: Type.Optional(Type.Integer({ minimum: 1 })),
+    }),
+    async execute(_id, params) {
+      const r = await callTool("open_file", params);
+      return { content: r.content, details: {} };
+    },
+  });
+
+  pi.on("agent_start", async () => void status("busy"));
+  pi.on("agent_settled", async () => void status("idle"));
+}
