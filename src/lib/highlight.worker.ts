@@ -9,18 +9,22 @@ export type Request =
 
 export type Response = { id: number; html?: string | null; htmls?: string[]; error?: string };
 
-const post = (r: Response) => (self as unknown as Worker).postMessage(r);
-
-self.onmessage = async ({ data }: MessageEvent<Request>) => {
+/** Answers one request; never throws. */
+export async function handle(req: Request): Promise<Response> {
   try {
-    if ("blocks" in data) {
-      const hl = await prepare(data.blocks.map((b) => b.lang).filter(Boolean));
-      post({ id: data.id, htmls: data.blocks.map((b) => (b.lang ? toHtml(hl, b.code, b.lang) : "")) });
-    } else {
-      const lang = langFor(data.path);
-      post({ id: data.id, html: lang ? toHtml(await prepare([lang]), data.code, lang) : null });
+    if ("blocks" in req) {
+      const hl = await prepare(req.blocks.map((b) => b.lang).filter(Boolean));
+      return { id: req.id, htmls: req.blocks.map((b) => (b.lang ? toHtml(hl, b.code, b.lang) : "")) };
     }
+    const lang = langFor(req.path);
+    return { id: req.id, html: lang ? toHtml(await prepare([lang]), req.code, lang) : null };
   } catch (e) {
-    post({ id: data.id, error: String(e) });
+    return { id: req.id, error: String(e) };
   }
-};
+}
+
+// Only inside a real worker (tests import `handle` directly).
+if ("WorkerGlobalScope" in globalThis) {
+  const scope = globalThis as unknown as Worker;
+  scope.onmessage = async ({ data }: MessageEvent<Request>) => scope.postMessage(await handle(data));
+}

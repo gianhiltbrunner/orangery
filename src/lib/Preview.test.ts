@@ -1,0 +1,309 @@
+// @vitest-environment happy-dom
+import { ask } from "@tauri-apps/plugin-dialog";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { views } from "../test/ViewStub.svelte";
+import { git } from "./git-status.svelte";
+import type { TextFile, WriteResult } from "./ipc";
+import Preview from "./Preview.svelte";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
+vi.mock("./preview/CodeView.svelte", () => import("../test/stubs").then((m) => m.stubView("code")));
+vi.mock("./preview/DiffView.svelte", () => import("../test/stubs").then((m) => m.stubView("diff")));
+vi.mock("./preview/EditView.svelte", () => import("../test/stubs").then((m) => m.stubView("edit")));
+vi.mock("./preview/ImageView.svelte", () => import("../test/stubs").then((m) => m.stubView("image")));
+vi.mock("./preview/MarkdownView.svelte", () => import("../test/stubs").then((m) => m.stubView("markdown")));
+vi.mock("./preview/PdfView.svelte", () => import("../test/stubs").then((m) => m.stubView("pdf")));
+
+const askMock = vi.mocked(ask);
+
+/** Fake disk: path → file, or an error string. */
+let disk: Record<string, Partial<TextFile> | string>;
+let writes: { path: string; contents: string; expected: string | null }[];
+let writeResult: (() => WriteResult) | null;
+
+const textFile = (text: string, extra: Partial<TextFile> = {}): TextFile => ({
+  text,
+  size: text.length,
+  truncated: false,
+  binary: false,
+  token: "t1",
+  ...extra,
+});
+
+beforeEach(() => {
+  disk = {};
+  writes = [];
+  writeResult = null;
+  askMock.mockReset();
+  git.files = new Map();
+  mockIPC((cmd, args) => {
+    const a = args as Record<string, unknown>;
+    if (cmd === "read_text") {
+      const f = disk[a.path as string];
+      if (f === undefined) throw `No such file or directory: ${a.path}`;
+      if (typeof f === "string") throw f;
+      return textFile(f.text ?? "", f);
+    }
+    if (cmd === "write_text") {
+      writes.push(a as (typeof writes)[number]);
+      return writeResult ? writeResult() : { status: "saved", token: `t${writes.length + 1}` };
+    }
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+function setup(path: string, props: Record<string, unknown> = {}) {
+  const onopen = vi.fn();
+  const onclose = vi.fn();
+  const r = render(Preview, { root: "/r", path, version: 0, onopen, onclose, ...props });
+  return { onopen, onclose, ...r };
+}
+
+const shown = () => screen.queryByTestId("view")?.dataset.view ?? null;
+const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+
+describe("Preview", () => {
+  it("shows text files in the code view with size and relative path", async () => {
+    disk["/r/src/a.ts"] = { text: "const a = 1;", size: 1536 };
+    setup("/r/src/a.ts", { lines: { start: 2, end: 3 } });
+    await vi.waitFor(() => expect(shown()).toBe("code"));
+    expect(views.get("code")).toMatchObject({ path: "/r/src/a.ts", text: "const a = 1;", lines: { start: 2, end: 3 } });
+    expect(screen.getByText("src/a.ts")).toBeTruthy();
+    expect(screen.getByText("1.5 KB")).toBeTruthy();
+  });
+
+  it("notes truncated and binary files", async () => {
+    disk["/r/big.log"] = { text: "x", size: 3 * 1024 ** 2, truncated: true };
+    const { rerender } = setup("/r/big.log");
+    await screen.findByText(/truncated to 2 MB/);
+    expect(screen.getByText(/3\.0 MB/)).toBeTruthy();
+    disk["/r/a.bin"] = { size: 10, binary: true };
+    await rerender({ path: "/r/a.bin" });
+    await screen.findByText("Binary file (10 B), not shown.");
+    expect(shown()).toBeNull();
+  });
+
+  it("renders markdown with the open callback", async () => {
+    disk["/r/README.md"] = { text: "# Hi" };
+    const { onopen } = setup("/r/README.md");
+    await vi.waitFor(() => expect(shown()).toBe("markdown"));
+    expect(views.get("markdown")!.onopen).toBe(onopen);
+  });
+
+  it("shows images and PDFs without reading them as text", async () => {
+    const { rerender } = setup("/r/logo.png", { version: 3 });
+    expect(shown()).toBe("image");
+    expect(views.get("image")).toMatchObject({ path: "/r/logo.png", version: 3 });
+    await rerender({ path: "/r/doc.pdf" });
+    expect(shown()).toBe("pdf");
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it("explains a missing file and shows other errors as they are", async () => {
+    const { rerender } = setup("/r/gone.ts");
+    await screen.findByText("This file no longer exists.");
+    disk["/r/locked.ts"] = "Permission denied";
+    await rerender({ path: "/r/locked.ts" });
+    await screen.findByText("Permission denied");
+  });
+
+  it("reloads on a version bump and keeps the latest result for the path", async () => {
+    disk["/r/a.ts"] = { text: "one" };
+    const { rerender } = setup("/r/a.ts");
+    await vi.waitFor(() => expect(views.get("code")?.text).toBe("one"));
+    disk["/r/a.ts"] = { text: "two" };
+    await rerender({ version: 1 });
+    await vi.waitFor(() => expect(views.get("code")?.text).toBe("two"));
+  });
+
+  it("toggles between file and changes for changed files", async () => {
+    disk["/r/a.ts"] = { text: "x" };
+    git.files = new Map([["/r/a.ts", "modified"]]);
+    setup("/r/a.ts");
+    await vi.waitFor(() => expect(shown()).toBe("code"));
+    await fireEvent.click(button("Changes"));
+    expect(shown()).toBe("diff");
+    expect(views.get("diff")).toMatchObject({ root: "/r", path: "/r/a.ts" });
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    await fireEvent.click(button("File"));
+    expect(shown()).toBe("code");
+  });
+
+  it("opens in diff mode when asked and returns to it for the next file", async () => {
+    disk["/r/a.ts"] = { text: "x" };
+    disk["/r/b.ts"] = { text: "y" };
+    const { rerender } = setup("/r/a.ts", { mode: "diff" });
+    expect(shown()).toBe("diff");
+    await fireEvent.click(button("File"));
+    await vi.waitFor(() => expect(shown()).toBe("code"));
+    await rerender({ path: "/r/b.ts" });
+    expect(shown()).toBe("diff");
+  });
+
+  it("closes, asking first only with unsaved edits", async () => {
+    disk["/r/a.ts"] = { text: "x" };
+    const { onclose } = setup("/r/a.ts");
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Close preview (Esc)"));
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+    expect(askMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Preview editing", () => {
+  async function startEditing(path = "/r/a.ts", text = "old") {
+    disk[path] = { text };
+    const r = setup(path);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(shown()).toBe("edit");
+    const change = async (t: string) => {
+      (views.get("edit")!.onchange as (t: string) => void)(t);
+      await tick();
+    };
+    return { ...r, change };
+  }
+
+  const ctrlS = () => new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true });
+
+  it("edits, marks unsaved changes and saves with Ctrl+S", async () => {
+    const { change } = await startEditing();
+    expect(views.get("edit")!.text).toBe("old");
+    expect(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)").disabled).toBe(true);
+    await change("new");
+    expect(screen.getByTitle("Unsaved changes")).toBeTruthy();
+    expect(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)").disabled).toBe(false);
+    const e = ctrlS();
+    screen.getByTestId("view").dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(writes).toEqual([{ path: "/r/a.ts", contents: "new", expected: "t1" }]));
+    await vi.waitFor(() => expect(screen.queryByTitle("Unsaved changes")).toBeNull());
+  });
+
+  it("shows a conflict banner when the file changed on disk, and can overwrite", async () => {
+    const { change } = await startEditing();
+    await change("mine");
+    writeResult = () => ({ status: "conflict" });
+    disk["/r/a.ts"] = { text: "theirs", token: "t9" };
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)"));
+    await screen.findByText("This file changed on disk.");
+    writeResult = null;
+    await fireEvent.click(button("Overwrite"));
+    await vi.waitFor(() => expect(writes.at(-1)).toEqual({ path: "/r/a.ts", contents: "mine", expected: "t9" }));
+    await vi.waitFor(() => expect(screen.queryByText("This file changed on disk.")).toBeNull());
+  });
+
+  it("reloads the disk version from the conflict banner", async () => {
+    const { change } = await startEditing();
+    await change("mine");
+    writeResult = () => ({ status: "conflict" });
+    disk["/r/a.ts"] = { text: "theirs", token: "t9" };
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Reload (discard my edits)" }));
+    expect(views.get("edit")!.text).toBe("theirs");
+    expect(screen.queryByTitle("Unsaved changes")).toBeNull();
+  });
+
+  it("reports a deleted file on save conflict", async () => {
+    const { change } = await startEditing();
+    await change("mine");
+    writeResult = () => ({ status: "conflict" });
+    delete disk["/r/a.ts"];
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)"));
+    await screen.findByText("This file was deleted on disk.");
+    expect(screen.queryByRole("button", { name: "Reload (discard my edits)" })).toBeNull();
+  });
+
+  it("shows save errors", async () => {
+    const { change } = await startEditing();
+    await change("mine");
+    writeResult = () => {
+      throw "disk full";
+    };
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Save (Ctrl+S)"));
+    await screen.findByText("Could not save: disk full");
+  });
+
+  it("Escape leaves the editor, asking only with unsaved edits", async () => {
+    const { change } = await startEditing();
+    const esc = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const outer = vi.fn();
+    window.addEventListener("keydown", outer);
+    await change("mine");
+    askMock.mockResolvedValueOnce(false);
+    screen.getByTestId("view").dispatchEvent(esc());
+    await vi.waitFor(() => expect(askMock).toHaveBeenCalledOnce());
+    expect(shown()).toBe("edit");
+    // Esc that the editor already handled (e.g. closing search) is left alone.
+    const handled = esc();
+    handled.preventDefault();
+    screen.getByTestId("view").dispatchEvent(handled);
+    expect(askMock).toHaveBeenCalledOnce();
+    askMock.mockResolvedValueOnce(true);
+    screen.getByTestId("view").dispatchEvent(esc());
+    await vi.waitFor(() => expect(shown()).toBe("code"));
+    expect(outer).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", outer);
+  });
+
+  it("Done without edits leaves at once", async () => {
+    await startEditing();
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Stop editing (Esc)"));
+    await vi.waitFor(() => expect(shown()).toBe("code"));
+    expect(askMock).not.toHaveBeenCalled();
+  });
+
+  it("asks before switching files with unsaved edits; keeping them goes back", async () => {
+    const { change, rerender, onopen } = await startEditing();
+    await change("mine");
+    disk["/r/b.ts"] = { text: "b" };
+    askMock.mockResolvedValueOnce(false);
+    await rerender({ path: "/r/b.ts" });
+    await vi.waitFor(() => expect(onopen).toHaveBeenCalledWith("/r/a.ts"));
+    expect(askMock.mock.calls[0][0]).toBe("Discard your unsaved changes to a.ts?");
+  });
+
+  it("drops edits when switching files and the user agrees, or when nothing is unsaved", async () => {
+    const { change, rerender, component, onopen } = await startEditing();
+    await change("mine");
+    expect(await (askMock.mockResolvedValueOnce(false), component.canLeave())).toBe(false);
+    disk["/r/b.ts"] = { text: "b" };
+    askMock.mockResolvedValueOnce(true);
+    await rerender({ path: "/r/b.ts" });
+    await vi.waitFor(() => expect(views.get("code")?.text).toBe("b"));
+    expect(onopen).not.toHaveBeenCalled();
+    expect(await component.canLeave()).toBe(true);
+  });
+
+  it("follows disk changes while editing without edits", async () => {
+    const { rerender } = await startEditing();
+    disk["/r/a.ts"] = { text: "formatted", token: "t5" };
+    await rerender({ version: 1 });
+    await vi.waitFor(() => expect(views.get("edit")!.text).toBe("formatted"));
+  });
+
+  it("flags a deletion on disk while editing", async () => {
+    const { change, rerender } = await startEditing();
+    await change("mine");
+    delete disk["/r/a.ts"];
+    await rerender({ version: 1 });
+    await screen.findByText("This file was deleted on disk.");
+  });
+
+  it("closing with unsaved edits asks first", async () => {
+    const { change, onclose } = await startEditing();
+    await change("mine");
+    askMock.mockResolvedValueOnce(false);
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Close preview (Esc)"));
+    await vi.waitFor(() => expect(askMock).toHaveBeenCalledOnce());
+    expect(onclose).not.toHaveBeenCalled();
+    askMock.mockResolvedValueOnce(true);
+    await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Close preview (Esc)"));
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+  });
+});

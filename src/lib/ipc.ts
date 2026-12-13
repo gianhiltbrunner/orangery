@@ -85,6 +85,9 @@ export interface Selection {
   text: string;
 }
 
+export const resolveFolder = (path: string) => invoke<string>("resolve_folder", { path });
+export const quitApp = () => invoke<void>("quit_app");
+
 export const setSelection = (selection: Selection | null) => invoke<void>("set_selection", { selection });
 
 /** URL for a file in the open folder, served by the app's `pwfile://` handler. */

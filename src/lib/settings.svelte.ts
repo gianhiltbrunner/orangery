@@ -47,41 +47,56 @@ const opencodeEnv = isWindows
   ? `$env:OPENCODE_CONFIG_CONTENT=${v("PITWALL_OPENCODE_CONFIG")}; `
   : `OPENCODE_CONFIG_CONTENT=${q("PITWALL_OPENCODE_CONFIG")} `;
 
+/**
+ * Resume if there is something to resume, otherwise start fresh: e.g.
+ * `claude --continue` fails in a folder with no earlier conversation.
+ */
+const orElse = (resume: string, fresh: string) =>
+  isWindows ? `${resume}; if (-not $?) { ${fresh} }` : `${resume} || ${fresh}`;
+
+const claude = `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`;
+const codex = `codex ${codexMcp}`;
+const opencode = `${opencodeEnv}opencode`;
+const pi = `pi -e ${q("PITWALL_PI_EXTENSION")}`;
+
 export const BUILTIN_PROFILES: Profile[] = [
   {
     id: "claude",
     name: "Claude",
-    command: `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
-    resume: `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
+    command: claude,
+    resume: orElse(`claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`, claude),
     enabled: false,
   },
-  {
-    id: "codex",
-    name: "Codex",
-    command: `codex ${codexMcp}`,
-    resume: `codex ${codexMcp} resume --last`,
-    enabled: false,
-  },
+  { id: "codex", name: "Codex", command: codex, resume: orElse(`${codex} resume --last`, codex), enabled: false },
   {
     id: "opencode",
     name: "opencode",
-    command: `${opencodeEnv}opencode`,
-    resume: `${opencodeEnv}opencode --continue`,
+    command: opencode,
+    resume: orElse(`${opencode} --continue`, opencode),
     enabled: false,
   },
   {
     id: "pi",
     name: "pi",
-    command: `pi -e ${q("PITWALL_PI_EXTENSION")}`,
-    resume: `pi --continue -e ${q("PITWALL_PI_EXTENSION")}`,
+    command: pi,
+    resume: orElse(`pi --continue -e ${q("PITWALL_PI_EXTENSION")}`, pi),
     enabled: false,
   },
   { id: "shell", name: "Shell", command: "", resume: "", enabled: false },
 ];
 
-/** Earlier built-in commands, upgraded in place when the user never changed them. */
-const PREVIOUS_DEFAULTS: Record<string, { command: string; resume: string[] }> = {
-  claude: { command: "claude", resume: ["", "claude --continue"] },
+/**
+ * Earlier built-in command/resume pairs, upgraded in place to the current
+ * ones when the user never changed them.
+ */
+const PREVIOUS_DEFAULTS: Record<string, { command: string[]; resume: string[] }> = {
+  claude: {
+    command: ["claude", claude],
+    resume: ["", "claude --continue", `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`],
+  },
+  codex: { command: [codex], resume: [`${codex} resume --last`] },
+  opencode: { command: [opencode], resume: [`${opencode} --continue`] },
+  pi: { command: [pi], resume: [`pi --continue -e ${q("PITWALL_PI_EXTENSION")}`] },
 };
 
 export const DEFAULTS: SettingsData = {
@@ -145,7 +160,7 @@ export function normalize(raw: unknown): SettingsData {
 function upgradeBuiltin(p: Omit<Profile, "resume"> & { resume?: string }): Profile {
   const old = PREVIOUS_DEFAULTS[p.id];
   const now = BUILTIN_PROFILES.find((b) => b.id === p.id);
-  if (old && now && p.command === old.command && old.resume.includes(p.resume ?? "")) {
+  if (old && now && old.command.includes(p.command) && old.resume.includes(p.resume ?? "")) {
     return { ...p, command: now.command, resume: now.resume };
   }
   return { ...p, resume: p.resume ?? now?.resume ?? "" };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Changes } from "./changes.svelte";
   import { git, statusLetter } from "./git-status.svelte";
   import { isInside, type Reveal } from "./reveal.svelte";
@@ -45,39 +46,51 @@
   }
 
   // Expand toward a revealed file; children run this too as they mount.
+  // Only a new reveal request re-runs this: reading `open` here would reopen
+  // the folder every time the user collapses it.
   $effect(() => {
     reveal.tick;
     const target = reveal.path;
     if (!target) return;
-    if (entry.isDir && isInside(target, entry.path)) {
-      if (!open) {
-        open = true;
-        if (children === null) load();
+    untrack(() => {
+      if (entry.isDir && isInside(target, entry.path)) {
+        if (!open) {
+          open = true;
+          if (children === null) load();
+        }
+      } else if (target === entry.path) {
+        row.scrollIntoView({ block: "nearest" });
       }
-    } else if (target === entry.path) {
-      row.scrollIntoView({ block: "nearest" });
-    }
+    });
   });
 
   // Re-list when the watcher reports a change directly inside this folder.
-  // A closed folder just drops its cache and re-lists on next open.
+  // A closed folder just drops its cache and re-lists on next open. Runs per
+  // change batch only, not again when the folder is toggled.
   $effect(() => {
     changes.tick;
     if (!changes.dirs.has(entry.path)) return;
-    if (open) load();
-    else children = null;
+    untrack(() => {
+      if (open) load();
+      else children = null;
+    });
   });
 </script>
 
 <button
   bind:this={row}
   class="row"
+  aria-expanded={entry.isDir ? open : undefined}
   class:selected={selected === entry.path}
-  style:padding-left="{8 + depth * 12}px"
+  style:padding-left="{6 + depth * 14}px"
   onclick={toggle}
   title={entry.path}
 >
-  <span class="twisty">{entry.isDir ? (open ? "▾" : "▸") : ""}</span>
+  <span class="twisty" class:open>
+    {#if entry.isDir}
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    {/if}
+  </span>
   <span class="name {status ?? ""}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
   {#if status}
     <span class="git {status}" title={status}>{statusLetter[status]}</span>
@@ -87,7 +100,7 @@
 </button>
 {#if open}
   {#if error}
-    <div class="note" style:padding-left="{20 + (depth + 1) * 12}px">{error}</div>
+    <div class="note" style:padding-left="{24 + (depth + 1) * 14}px">{error}</div>
   {:else if children}
     {#each children as child (child.path)}
       <TreeNode entry={child} depth={depth + 1} {selected} {changes} {reveal} {onselect} />
@@ -120,10 +133,16 @@
     background: var(--selected);
   }
   .twisty {
-    width: 12px;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    margin-right: 2px;
     flex: none;
     color: var(--muted);
-    font-size: 10px;
+    transition: transform 0.1s ease;
+  }
+  .twisty.open {
+    transform: rotate(90deg);
   }
   .name {
     overflow: hidden;

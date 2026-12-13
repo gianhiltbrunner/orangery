@@ -17,6 +17,7 @@
     version,
     lines = null,
     mode = "file",
+    request = 0,
     onopen,
     onclose,
   }: {
@@ -27,6 +28,8 @@
     lines?: { start: number; end: number } | null;
     /** "diff" opens the file's uncommitted changes instead of its content. */
     mode?: "file" | "diff";
+    /** Bumped per agent request, so asking again re-applies `mode`. */
+    request?: number;
     onopen: (path: string) => void;
     onclose: () => void;
   } = $props();
@@ -37,9 +40,10 @@
   let file = $state<TextFile | null>(null);
   let error = $state<string | null>(null);
   let shownPath = "";
-  /** Shown view: follows `mode` on every new file, the toggle overrides it. */
+  /** Shown view: follows `mode` on every new file or request; the toggle overrides it. */
   let view = $derived.by(() => {
     path;
+    request;
     return mode;
   });
   let edit = $state<EditSession | null>(null);
@@ -145,10 +149,16 @@
     }
   }
 
-  // Esc and Cmd/Ctrl+S belong to the editor while it's open; stopping them
-  // here keeps the window's Esc (close preview) from firing.
+  // Esc closes the preview (asking about unsaved edits); while editing, Esc
+  // and Cmd/Ctrl+S belong to the editor.
   function onKey(e: KeyboardEvent) {
-    if (!editing) return;
+    if (!editing) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.stopPropagation();
       // CodeMirror handled it (e.g. closed its search panel).

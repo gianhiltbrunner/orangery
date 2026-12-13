@@ -3,6 +3,7 @@
   import type { Signal } from "./osc";
   import { sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import type { Profile, Settings } from "./settings.svelte";
+  import AgentIcon from "./AgentIcon.svelte";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -62,8 +63,6 @@
 
   const label = sessionLabel;
 
-  const badge = (p: { name: string; command: string }) =>
-    p.command ? (p.name.trim()[0] ?? "?").toUpperCase() : "$";
 
   function startRename(s: Session) {
     editing = s.key;
@@ -173,7 +172,7 @@
         onauxclick={(e) => e.button === 1 && close(s)}
       >
         <span class="dot {s.started ? s.status : 'dormant'}"></span>
-        <span class="badge">{badge(s.profile)}</span>
+        <AgentIcon profile={s.profile} />
         {#if editing === s.key}
           <input
             class="rename"
@@ -214,7 +213,7 @@
     <div class="menu" role="menu">
       {#each settings.enabled as p, i (p.id)}
         <button role="menuitem" onclick={() => add(p)}>
-          <span class="badge">{badge(p)}</span>
+          <AgentIcon profile={p} />
           <span class="name">{p.name}</span>
           <span class="cmd">{p.command || "shell"}</span>
           {#if i === 0}<kbd>{mod}T</kbd>{/if}
@@ -227,7 +226,7 @@
       {/each}
       <hr />
       <button role="menuitem" onclick={() => ((menuOpen = false), onsettings())}>
-        <span class="badge"></span><span class="name">Settings…</span>
+        <span class="spacer"></span><span class="name">Settings…</span>
         <kbd>{mod},</kbd>
       </button>
     </div>
@@ -319,12 +318,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .badge {
-    font-size: 10px;
-    font-weight: 600;
-    opacity: 0.7;
-    min-width: 8px;
-    text-align: center;
+  .spacer {
+    width: 14px;
+    flex: none;
   }
   .dot {
     width: 7px;

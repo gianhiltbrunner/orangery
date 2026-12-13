@@ -1,12 +1,14 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { svelteTesting } from "@testing-library/svelte/vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
 // https://v2.tauri.app/start/frontend/vite/
 export default defineConfig({
-  plugins: [svelte()],
+  // svelteTesting only acts under Vitest: browser build of Svelte + DOM cleanup.
+  plugins: [svelte(), svelteTesting()],
   clearScreen: false,
   server: {
     port: 1420,
@@ -18,6 +20,21 @@ export default defineConfig({
   test: {
     // Agent worktrees live under .claude/; their copies aren't ours to run.
     exclude: ["**/node_modules/**", "**/.claude/**"],
+    // Pure modules run in Node; DOM tests opt in with `// @vitest-environment happy-dom`.
+    environment: "node",
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,svelte}"],
+      // perf-run.ts only runs in the real app under PITWALL_PERF (scripts/perf.mjs).
+      exclude: ["src/**/*.test.ts", "src/test/**", "src/lib/perf-run.ts"],
+      reporter: ["text", "html"],
+      // Floors a few points under what the suite reaches, so coverage can't
+      // silently regress. Terminal, PdfView and pdf.ts (xterm/WebGL, pdf.js)
+      // are untested and count against these.
+      thresholds: {
+        "src/lib/**": { lines: 86, statements: 88, functions: 90, branches: 85 },
+      },
+    },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   // The highlight worker lazy-loads grammars, which needs ES module output.

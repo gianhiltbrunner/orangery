@@ -90,4 +90,65 @@ mod tests {
         assert_eq!(serve(Some(&open), &url_path(&open)).status(), StatusCode::NOT_FOUND);
         assert_eq!(serve(None, &url_path(&open.join("a b.png"))).status(), StatusCode::FORBIDDEN);
     }
+
+    #[test]
+    fn sets_safety_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("doc.PDF"), b"%PDF").unwrap();
+        let r = serve(Some(&root), &url_path(&root.join("doc.PDF")));
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/pdf", "extensions are case-insensitive");
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(r.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    }
+
+    #[test]
+    fn bad_percent_encoding_is_a_bad_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        // %FF decodes to a byte that isn't UTF-8.
+        assert_eq!(serve(Some(&root), "/%FF%FE").status(), StatusCode::BAD_REQUEST);
+        // A relative path never canonicalizes into the root.
+        assert_ne!(serve(Some(&root), "/relative.png").status(), StatusCode::OK);
+        // Malformed escapes pass through literally and simply don't match a file.
+        assert_eq!(serve(Some(&root), &format!("{}%2", url_path(&root.join("x")))).status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn maps_extensions_to_content_types() {
+        for (name, ty) in [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.JPEG", "image/jpeg"),
+            ("a.gif", "image/gif"),
+            ("a.webp", "image/webp"),
+            ("a.avif", "image/avif"),
+            ("a.bmp", "image/bmp"),
+            ("a.ico", "image/x-icon"),
+            ("a.svg", "image/svg+xml"),
+            ("a.pdf", "application/pdf"),
+            ("a.html", "application/octet-stream"),
+            ("Makefile", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(Path::new(name)), ty, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_file_is_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let file = root.join("a.png");
+        std::fs::write(&file, b"png").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read(&file).is_ok(); // root ignores permissions
+        let status = serve(Some(&root), &url_path(&file)).status();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if !readable {
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+    }
 }
