@@ -43,7 +43,8 @@ pub struct Client {
 /// Effects the tools have on the app; a trait so the protocol is testable.
 pub trait Host: Send + Sync {
     fn selection(&self) -> Option<Selection>;
-    fn open_file(&self, client: &Client, path: &Path, line: Option<u32>, end_line: Option<u32>);
+    /// `diff`: show the file's uncommitted changes instead of its content.
+    fn open_file(&self, client: &Client, path: &Path, line: Option<u32>, end_line: Option<u32>, diff: bool);
     fn status(&self, client: &Client, state: &str, message: Option<&str>);
 }
 
@@ -170,7 +171,8 @@ fn tools() -> Value {
                 "properties": {
                     "path": { "type": "string" },
                     "line": { "type": "integer", "minimum": 1 },
-                    "end_line": { "type": "integer", "minimum": 1 }
+                    "end_line": { "type": "integer", "minimum": 1 },
+                    "diff": { "type": "boolean", "description": "Show its uncommitted changes (git diff) instead" }
                 },
                 "required": ["path"]
             }
@@ -193,9 +195,12 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
             let Some(raw) = args["path"].as_str() else { return text("path is required", true) };
             let line = args["line"].as_u64().map(|n| n as u32);
             let end = args["end_line"].as_u64().map(|n| n as u32).or(line);
-            match resolve(&client.folder, raw) {
-                Some(path) if path.is_file() => {
-                    host.open_file(client, &path, line, end);
+            let diff = args["diff"].as_bool().unwrap_or(false);
+            // A deleted file has no content but still has a diff.
+            let missing = || crate::git::resolve_within(&client.folder, &client.folder.join(raw)).ok();
+            match resolve(&client.folder, raw).or_else(|| if diff { missing() } else { None }) {
+                Some(path) if path.is_file() || (diff && !path.exists()) => {
+                    host.open_file(client, &path, line, end, diff);
                     text("Shown to the user.", false)
                 }
                 Some(_) => text(format!("Not a file: {raw}"), true),
@@ -237,15 +242,15 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         selection: Option<Selection>,
-        opened: Mutex<Vec<(PathBuf, Option<u32>, Option<u32>)>>,
+        opened: Mutex<Vec<(PathBuf, Option<u32>, Option<u32>, bool)>>,
     }
 
     impl Host for FakeHost {
         fn selection(&self) -> Option<Selection> {
             self.selection.clone()
         }
-        fn open_file(&self, _: &Client, path: &Path, line: Option<u32>, end: Option<u32>) {
-            self.opened.lock().unwrap().push((path.to_path_buf(), line, end));
+        fn open_file(&self, _: &Client, path: &Path, line: Option<u32>, end: Option<u32>, diff: bool) {
+            self.opened.lock().unwrap().push((path.to_path_buf(), line, end, diff));
         }
         fn status(&self, _: &Client, _: &str, _: Option<&str>) {}
     }
@@ -317,7 +322,28 @@ mod tests {
         assert_eq!(call(json!({ "path": "a.rs", "line": 4 }))["result"]["isError"], false);
         assert_eq!(call(json!({ "path": "../secret" }))["result"]["isError"], true);
         assert_eq!(call(json!({ "path": "missing.rs" }))["result"]["isError"], true);
-        assert_eq!(*host.opened.lock().unwrap(), [(root.join("repo/a.rs"), Some(4), Some(4))]);
+        assert_eq!(*host.opened.lock().unwrap(), [(root.join("repo/a.rs"), Some(4), Some(4), false)]);
+    }
+
+    #[test]
+    fn opens_diffs_including_deleted_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.rs"), "x").unwrap();
+        let host = FakeHost::default();
+        let c = client(&root);
+        let call = |args: Value| {
+            handle_rpc(&rpc("tools/call", json!({ "name": "open_file", "arguments": args })), &c, &host).unwrap()
+        };
+
+        assert_eq!(call(json!({ "path": "a.rs", "diff": true }))["result"]["isError"], false);
+        assert_eq!(call(json!({ "path": "gone.rs", "diff": true }))["result"]["isError"], false);
+        assert_eq!(call(json!({ "path": "../x.rs", "diff": true }))["result"]["isError"], true);
+        assert_eq!(call(json!({ "path": "gone.rs" }))["result"]["isError"], true);
+        assert_eq!(
+            *host.opened.lock().unwrap(),
+            [(root.join("a.rs"), None, None, true), (root.join("gone.rs"), None, None, true)]
+        );
     }
 
     #[test]

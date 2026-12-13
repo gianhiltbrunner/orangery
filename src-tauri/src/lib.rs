@@ -50,10 +50,13 @@ impl mcp::Host for AppHost {
         self.selection.lock().unwrap().clone()
     }
 
-    fn open_file(&self, client: &mcp::Client, path: &Path, line: Option<u32>, end_line: Option<u32>) {
+    fn open_file(&self, client: &mcp::Client, path: &Path, line: Option<u32>, end_line: Option<u32>, diff: bool) {
+        let mode = if diff { "diff" } else { "file" };
         let _ = self.app.emit(
             "agent-open-file",
-            serde_json::json!({ "session": client.session, "path": path, "line": line, "endLine": end_line }),
+            serde_json::json!({
+                "session": client.session, "path": path, "line": line, "endLine": end_line, "mode": mode
+            }),
         );
     }
 
