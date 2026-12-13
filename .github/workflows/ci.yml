@@ -1,15 +1,16 @@
 name: CI
 
-# Budget: Linux runs on every push and PR (cheapest runner). macOS (10x) and
-# Windows (2x) plus the full app build run only on demand: "Run workflow" in
-# the Actions tab / `gh workflow run CI`, or a commit message with [full ci].
+# Manual only (limited budget): nothing runs on push or PR. Start it with
+# "Run workflow" in the Actions tab or `gh workflow run CI`, and only after
+# the maintainer approves. Tests run locally otherwise. The full job adds
+# macOS (10x minutes) and Windows (2x) plus the app build.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**.md", "docs/**", "design/**"]
-  pull_request:
-    paths-ignore: ["**.md", "docs/**", "design/**"]
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Also run macOS and Windows (expensive)"
+        type: boolean
+        default: false
 
 # A newer push supersedes a running build of the same branch.
 concurrency:
@@ -51,7 +52,7 @@ jobs:
 
   platforms:
     name: full (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full ci]')
+    if: inputs.full
     strategy:
       fail-fast: false
       matrix:

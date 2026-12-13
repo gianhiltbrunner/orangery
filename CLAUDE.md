@@ -16,7 +16,9 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - Coverage (local only, not in CI): `cd src-tauri && cargo llvm-cov --summary-only` (`--html` for a report; needs `rustup component add llvm-tools-preview` and `cargo install cargo-llvm-cov`)
 
 ## CI (limited budget)
-- Pushes and PRs run Linux only. macOS/Windows and the full app build run only on demand: `gh workflow run CI` or `[full ci]` in a commit message. Don't add jobs, platforms or per-push builds without asking; keep perf/benchmark tests `#[ignore]`d.
+- CI is manual only. Verify locally instead: `npm run check`, `npm test` (or `npm run coverage`), `npm run build`, `cd src-tauri && cargo test`.
+- Never start a CI run (`gh workflow run CI`) without the maintainer's explicit approval for that run. `full: true` adds macOS (10x minutes) and Windows (2x).
+- Don't add triggers, jobs or platforms; keep perf/benchmark tests `#[ignore]`d.
 
 ## Rules
 - Snappiness first: lazy-load pdf.js and Shiki grammars; initial JS < ~300 KB gzipped.
