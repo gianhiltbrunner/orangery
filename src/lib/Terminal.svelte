@@ -9,6 +9,8 @@
 
   let {
     active,
+    dark,
+    fontSize,
     command = null,
     isShortcut = () => false,
     onoutput,
@@ -17,6 +19,8 @@
     onexit,
   }: {
     active: boolean;
+    dark: boolean;
+    fontSize: number;
     /** Typed into the shell once it starts, e.g. "claude". */
     command?: string | null;
     /** Key combos the app handles; xterm ignores them. */
@@ -31,18 +35,28 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
 
-  const dark = {
+  const darkTheme = {
     background: "#1e1e1e",
     foreground: "#d4d4d4",
     cursor: "#d4d4d4",
     selectionBackground: "#264f78",
   };
-  const light = {
+  const lightTheme = {
     background: "#ffffff",
     foreground: "#1f2328",
     cursor: "#1f2328",
     selectionBackground: "#add6ff",
   };
+
+  $effect(() => {
+    const [d, size] = [dark, fontSize];
+    if (!term || !fit) return;
+    term.options.theme = d ? darkTheme : lightTheme;
+    if (term.options.fontSize !== size) {
+      term.options.fontSize = size;
+      fit.fit();
+    }
+  });
 
   // Hidden tabs keep their size, but refit and focus when shown.
   $effect(() => {
@@ -53,15 +67,14 @@
   });
 
   onMount(() => {
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
     const t = new Terminal({
       fontFamily: 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
-      fontSize: 13,
+      fontSize,
       cursorBlink: true,
       allowProposedApi: true,
       scrollback: 10_000,
       macOptionIsMeta: true,
-      theme: scheme.matches ? dark : light,
+      theme: dark ? darkTheme : lightTheme,
     });
     const f = new FitAddon();
     t.loadAddon(f);
@@ -82,9 +95,6 @@
 
     let id: number | null = null;
     let disposed = false;
-
-    const onScheme = () => (t.options.theme = scheme.matches ? dark : light);
-    scheme.addEventListener("change", onScheme);
 
     ptySpawn(t.cols, t.rows, (bytes) => {
       t.write(bytes);
@@ -115,7 +125,8 @@
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => host.clientWidth > 0 && f.fit());
+      // Hidden or detached terminals have no size to fit to.
+      frame = requestAnimationFrame(() => host?.clientWidth > 0 && f.fit());
     });
     observer.observe(host);
     if (active) t.focus();
@@ -123,7 +134,7 @@
     return () => {
       disposed = true;
       observer.disconnect();
-      scheme.removeEventListener("change", onScheme);
+      cancelAnimationFrame(frame);
       unlistenExit.then((u) => u());
       if (id !== null) ptyKill(id);
       t.dispose();

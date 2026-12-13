@@ -12,12 +12,14 @@
   import { openRoot } from "./lib/ipc";
   import { basename } from "./lib/paths";
   import { load, save } from "./lib/storage";
+  import { appearance } from "./lib/theme.svelte";
 
   const MIN_TREE = 140;
   const isMac = navigator.userAgent.includes("Mac");
   const MIN_PANE = 80;
 
   let treeWidth = $state(load("treeWidth", 260));
+  let treeHidden = $state(load("treeHidden", false));
   let termHeight = $state(load("termHeight", 320));
   let root = $state<string | null>(null);
   let selected = $state<string | null>(null);
@@ -54,12 +56,23 @@
     termHeight = Math.max(MIN_PANE, Math.min(main.clientHeight - MIN_PANE, termHeight - dy));
   }
 
+  function toggleTree() {
+    treeHidden = !treeHidden;
+    save("treeHidden", treeHidden);
+  }
+
   function onKey(e: KeyboardEvent) {
     if (sessions?.onKey(e)) return;
     const mod = isMac ? e.metaKey : e.ctrlKey && e.shiftKey;
     if (mod && e.code === "KeyO") {
       e.preventDefault();
       pickFolder();
+    } else if (mod && e.code === "KeyB") {
+      e.preventDefault();
+      toggleTree();
+    } else if (e.key === "Escape" && selected && (e.target as Element).closest?.(".preview")) {
+      // Only from the preview: Esc belongs to the terminal everywhere else.
+      selected = null;
     }
   }
 
@@ -68,16 +81,24 @@
       changes.apply(e.payload);
       if (selected && changes.paths.has(selected)) version++;
     });
+    // The native macOS menu's "Settings…" item.
+    const unlistenMenu = listen("open-settings", () => (showSettings = true));
     const last = load<string | null>("lastRoot", null);
-    Promise.all([settings.load(), last ? setRoot(last) : null]).then(() => {
-      if (!root) save("lastRoot", null);
+    settings.load().then(async () => {
+      appearance.set(settings.theme);
+      if (last && settings.reopenLastFolder) await setRoot(last);
+      if (!root && settings.reopenLastFolder) save("lastRoot", null);
       ready = true;
     });
-    return () => unlisten.then((f) => f());
+    return () => {
+      unlisten.then((f) => f());
+      unlistenMenu.then((f) => f());
+    };
   });
 
   const folderName = $derived(root ? basename(root) : "");
   const folder = $derived(folderName || "~");
+  const treeKey = isMac ? "⌘B" : "Ctrl+Shift+B";
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -86,11 +107,25 @@
   <SettingsDialog {settings} onclose={() => (showSettings = false)} />
 {/if}
 
+{#snippet sidebarIcon()}
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+    <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+    <line x1="6" y1="2.5" x2="6" y2="13.5" />
+  </svg>
+{/snippet}
+
 <div class="app">
-  <aside class="sidebar" style:width="{treeWidth}px">
+  {#if treeHidden}
+    <nav class="rail">
+      <button class="icon" onclick={toggleTree} title="Show files ({treeKey})">{@render sidebarIcon()}</button>
+    </nav>
+  {/if}
+  <!-- Hidden rather than unmounted, so expanded folders survive a toggle. -->
+  <aside class="sidebar" class:hidden={treeHidden} style:width="{treeWidth}px">
     <header class="bar">
       <span class="title" title={root ?? ""}>{folderName || "No folder"}</span>
       <button class="link" onclick={pickFolder} title="Open folder ({isMac ? '⌘O' : 'Ctrl+Shift+O'})">Open…</button>
+      <button class="icon" onclick={toggleTree} title="Hide files ({treeKey})">{@render sidebarIcon()}</button>
     </header>
     <div class="scroll">
       {#if root}
@@ -103,22 +138,24 @@
     </div>
   </aside>
 
-  <Splitter axis="x" ondrag={dragTree} ondone={() => save("treeWidth", treeWidth)} />
+  {#if !treeHidden}
+    <Splitter axis="x" ondrag={dragTree} ondone={() => save("treeWidth", treeWidth)} />
+  {/if}
 
   <main bind:this={main}>
-    <section class="preview">
-      {#if error || settings.error}
-        <p class="note">{error ?? settings.error}</p>
-      {:else if root && selected}
-        <Preview {root} path={selected} {version} onopen={(p) => (selected = p)} />
-      {:else}
-        <p class="note">Select a file to preview it.</p>
-      {/if}
-    </section>
+    {#if error || settings.error}
+      <p class="note">{error ?? settings.error}</p>
+    {/if}
+    {#if root && selected}
+      <section class="preview">
+        <Preview {root} path={selected} {version} onopen={(p) => (selected = p)} onclose={() => (selected = null)} />
+      </section>
 
-    <Splitter axis="y" ondrag={dragTerm} ondone={() => save("termHeight", termHeight)} />
+      <Splitter axis="y" ondrag={dragTerm} ondone={() => save("termHeight", termHeight)} />
+    {/if}
 
-    <section class="term" style:height="{termHeight}px">
+    <!-- With no file open, the sessions take the whole column. -->
+    <section class="term" class:full={!selected} style:height={selected ? `${termHeight}px` : null}>
       {#if ready}
         <Sessions bind:this={sessions} {folder} {settings} onsettings={() => (showSettings = true)} />
       {/if}
@@ -164,6 +201,34 @@
   .link:hover {
     color: var(--fg);
   }
+  .sidebar.hidden {
+    display: none;
+  }
+  .icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--muted);
+  }
+  .icon:hover {
+    color: var(--fg);
+    background: var(--hover);
+  }
+  .rail {
+    flex: none;
+    width: 32px;
+    padding-top: 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+  }
   .scroll {
     flex: 1;
     overflow: auto;
@@ -183,6 +248,9 @@
     flex: 1;
     overflow: hidden;
     min-height: 0;
+  }
+  .term.full {
+    flex: 1;
   }
   .term {
     flex: none;

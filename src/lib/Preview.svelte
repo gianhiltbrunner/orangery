@@ -11,7 +11,14 @@
     path,
     version,
     onopen,
-  }: { root: string; path: string; version: number; onopen: (path: string) => void } = $props();
+    onclose,
+  }: {
+    root: string;
+    path: string;
+    version: number;
+    onopen: (path: string) => void;
+    onclose: () => void;
+  } = $props();
 
   let host: HTMLDivElement;
   let file = $state<TextFile | null>(null);
@@ -57,8 +64,10 @@
         {formatSize(file.size)}{#if file.truncated}&nbsp;· truncated to 2 MB{/if}
       </span>
     {/if}
+    <button class="close" onclick={onclose} title="Close preview (Esc)">×</button>
   </header>
-  <div class="scroll-host" bind:this={host}>
+  <!-- Focusable so Esc can close the preview after clicking into it. -->
+  <div class="scroll-host" bind:this={host} tabindex="-1">
     {#if error}
       <p class="note">{error.includes("No such file") ? "This file no longer exists." : error}</p>
     {:else if kind === "image"}
@@ -101,6 +110,25 @@
   .meta {
     color: var(--muted);
     white-space: nowrap;
+  }
+  .close {
+    width: 22px;
+    height: 22px;
+    margin-right: -6px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--muted);
+    font-size: 16px;
+    line-height: 1;
+  }
+  .close:hover {
+    color: var(--fg);
+    background: var(--hover);
+  }
+  .scroll-host:focus {
+    outline: none;
   }
   .scroll-host {
     flex: 1;

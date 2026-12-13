@@ -1,39 +1,62 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { newId, type Profile, type Settings } from "./settings.svelte";
+  import { FONT_SIZE, newId, type Settings, type SettingsData, type Theme } from "./settings.svelte";
+  import { appearance } from "./theme.svelte";
 
   let { settings, onclose }: { settings: Settings; onclose: () => void } = $props();
 
-  // Edit a copy taken on open; nothing changes until Save.
-  let profiles = $state<Profile[]>(untrack(() => structuredClone($state.snapshot(settings.profiles))));
-  let startup = $state<string | null>(untrack(() => settings.startup));
+  type Section = "general" | "sessions" | "appearance";
+  const SECTIONS: { id: Section; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "sessions", label: "Sessions" },
+    { id: "appearance", label: "Appearance" },
+  ];
+  const THEMES: { id: Theme; label: string }[] = [
+    { id: "system", label: "System" },
+    { id: "light", label: "Light" },
+    { id: "dark", label: "Dark" },
+  ];
+
+  // Edit a copy taken on open; nothing is saved until Save.
+  let draft = $state<SettingsData>(untrack(() => settings.snapshot()));
+  let section = $state<Section>("general");
   let error = $state<string | null>(null);
   let saving = $state(false);
   let dialog: HTMLDialogElement;
 
-  const invalid = $derived(profiles.some((p) => !p.name.trim()));
+  const invalid = $derived(draft.profiles.some((p) => !p.name.trim()));
+  const isMac = navigator.userAgent.includes("Mac");
+  const mod = isMac ? "⌘" : "Ctrl+Shift+";
 
-  function add() {
-    profiles.push({ id: newId(), name: "", command: "" });
+  // Preview the theme live; Cancel restores the saved one.
+  $effect(() => appearance.set(draft.theme));
+
+  function cancel() {
+    appearance.set(settings.theme);
+    onclose();
   }
 
-  function remove(i: number) {
-    const [p] = profiles.splice(i, 1);
-    if (startup === p.id) startup = null;
+  function addProfile() {
+    draft.profiles.push({ id: newId(), name: "", command: "" });
+  }
+
+  function removeProfile(i: number) {
+    const [p] = draft.profiles.splice(i, 1);
+    if (draft.startup === p.id) draft.startup = null;
   }
 
   function move(i: number, dir: number) {
     const j = i + dir;
-    if (j < 0 || j >= profiles.length) return;
-    [profiles[i], profiles[j]] = [profiles[j], profiles[i]];
+    if (j < 0 || j >= draft.profiles.length) return;
+    [draft.profiles[i], draft.profiles[j]] = [draft.profiles[j], draft.profiles[i]];
   }
 
   async function save() {
     saving = true;
     try {
       await settings.save({
-        profiles: profiles.map((p) => ({ ...p, name: p.name.trim(), command: p.command.trim() })),
-        startup,
+        ...draft,
+        profiles: draft.profiles.map((p) => ({ ...p, name: p.name.trim(), command: p.command.trim() })),
       });
       onclose();
     } catch (e) {
@@ -46,82 +69,185 @@
   onMount(() => dialog.showModal());
 </script>
 
-<dialog bind:this={dialog} oncancel={(e) => (e.preventDefault(), onclose())}>
+<dialog bind:this={dialog} oncancel={(e) => (e.preventDefault(), cancel())} aria-label="Settings">
   <form method="dialog" onsubmit={(e) => (e.preventDefault(), save())}>
-    <h2>Session profiles</h2>
-    <p class="help">
-      Each profile opens a terminal tab and types its command into your login shell, so your PATH
-      applies and you land back in the shell when it exits. Leave the command empty for a plain
-      shell. The first profile opens with ⌘T / Ctrl+Shift+T.
-    </p>
-
-    <div class="grid">
-      <span class="head">Name</span>
-      <span class="head">Command</span>
-      <span></span>
-      {#each profiles as p, i (p.id)}
-        <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
-        <input
-          class="mono"
-          bind:value={p.command}
-          placeholder="(plain shell)"
-          aria-label="Command"
-          spellcheck="false"
-          autocapitalize="off"
-          autocomplete="off"
-        />
-        <span class="actions">
-          <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
-          <button type="button" title="Move down" disabled={i === profiles.length - 1} onclick={() => move(i, 1)}>↓</button>
-          <button type="button" title="Remove" onclick={() => remove(i)}>×</button>
-        </span>
+    <nav>
+      <h2>Settings</h2>
+      {#each SECTIONS as s (s.id)}
+        <button type="button" class:on={section === s.id} onclick={() => (section = s.id)}>{s.label}</button>
       {/each}
+    </nav>
+
+    <div class="body">
+      <div class="content">
+        {#if section === "general"}
+          <h3>General</h3>
+          <label class="row">
+            <span>Open on start</span>
+            <select bind:value={draft.startup}>
+              <option value={null}>Nothing</option>
+              {#each draft.profiles as p (p.id)}
+                <option value={p.id}>{p.name || "(unnamed)"}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="row check">
+            <input type="checkbox" bind:checked={draft.reopenLastFolder} />
+            <span>Reopen the last folder on launch</span>
+          </label>
+        {:else if section === "sessions"}
+          <h3>Session profiles</h3>
+          <p class="help">
+            Each profile opens a terminal tab and types its command into your login shell, so your
+            PATH applies and you land back in the shell when it exits. Leave the command empty for a
+            plain shell. The first profile opens with {mod}T. Double-click a tab to rename it.
+          </p>
+          <div class="grid">
+            <span class="head">Name</span>
+            <span class="head">Command</span>
+            <span></span>
+            {#each draft.profiles as p, i (p.id)}
+              <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
+              <input
+                class="mono"
+                bind:value={p.command}
+                placeholder="(plain shell)"
+                aria-label="Command"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+              />
+              <span class="actions">
+                <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
+                <button
+                  type="button"
+                  title="Move down"
+                  disabled={i === draft.profiles.length - 1}
+                  onclick={() => move(i, 1)}>↓</button
+                >
+                <button type="button" title="Remove" onclick={() => removeProfile(i)}>×</button>
+              </span>
+            {/each}
+          </div>
+          <button type="button" class="add" onclick={addProfile}>+ Add profile</button>
+        {:else}
+          <h3>Appearance</h3>
+          <div class="row">
+            <span>Theme</span>
+            <div class="segmented" role="radiogroup" aria-label="Theme">
+              {#each THEMES as t (t.id)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.theme === t.id}
+                  class:on={draft.theme === t.id}
+                  onclick={() => (draft.theme = t.id)}>{t.label}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <label class="row">
+            <span>Terminal font size</span>
+            <input
+              type="number"
+              class="num"
+              min={FONT_SIZE.min}
+              max={FONT_SIZE.max}
+              bind:value={draft.terminalFontSize}
+            />
+            <span class="muted">px</span>
+          </label>
+        {/if}
+      </div>
+
+      {#if error}<p class="error">{error}</p>{/if}
+
+      <footer>
+        <button type="button" onclick={cancel}>Cancel</button>
+        <button type="submit" class="primary" disabled={invalid || saving}>Save</button>
+      </footer>
     </div>
-    <button type="button" class="add" onclick={add}>+ Add profile</button>
-
-    <label class="startup">
-      Open on start
-      <select bind:value={startup}>
-        <option value={null}>Nothing</option>
-        {#each profiles as p (p.id)}
-          <option value={p.id}>{p.name || "(unnamed)"}</option>
-        {/each}
-      </select>
-    </label>
-
-    {#if error}<p class="error">{error}</p>{/if}
-
-    <footer>
-      <button type="button" onclick={onclose}>Cancel</button>
-      <button type="submit" class="primary" disabled={invalid || saving}>Save</button>
-    </footer>
   </form>
 </dialog>
 
 <style>
   dialog {
-    width: min(640px, calc(100vw - 32px));
+    width: min(760px, calc(100vw - 32px));
+    height: min(520px, calc(100vh - 48px));
     padding: 0;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--bg);
     color: var(--fg);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
   }
   dialog::backdrop {
     background: rgba(0, 0, 0, 0.35);
   }
   form {
+    display: flex;
+    height: 100%;
+  }
+  nav {
+    flex: none;
+    width: 170px;
+    padding: 16px 8px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  nav h2 {
+    margin: 0 8px 12px;
+    font-size: 14px;
+  }
+  nav button {
+    text-align: left;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: inherit;
+  }
+  nav button:hover {
+    background: var(--hover);
+  }
+  nav button.on {
+    background: var(--selected);
+  }
+  .body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .content {
+    flex: 1;
+    overflow: auto;
     padding: 16px 20px;
   }
-  h2 {
-    margin: 0 0 4px;
+  h3 {
+    margin: 0 0 14px;
     font-size: 15px;
   }
   .help {
     margin: 0 0 14px;
     color: var(--muted);
     line-height: 1.45;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .row > span:first-child {
+    width: 140px;
+  }
+  .row.check > span {
+    width: auto;
   }
   .grid {
     display: grid;
@@ -133,7 +259,7 @@
     color: var(--muted);
     font-size: 12px;
   }
-  input,
+  input:not([type="checkbox"]),
   select {
     font: inherit;
     color: inherit;
@@ -147,6 +273,12 @@
     font-family: Menlo, "SF Mono", Consolas, monospace;
     font-size: 12px;
   }
+  .num {
+    width: 64px;
+  }
+  .muted {
+    color: var(--muted);
+  }
   .actions {
     display: flex;
     gap: 2px;
@@ -156,7 +288,7 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 4px;
-    padding: 3px 8px;
+    padding: 3px 10px;
   }
   button:disabled {
     opacity: 0.4;
@@ -168,20 +300,33 @@
   .add {
     margin-top: 8px;
   }
-  .startup {
+  .segmented {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 16px;
+  }
+  .segmented button {
+    border-radius: 0;
+    margin-left: -1px;
+  }
+  .segmented button:first-child {
+    border-radius: 4px 0 0 4px;
+    margin-left: 0;
+  }
+  .segmented button:last-child {
+    border-radius: 0 4px 4px 0;
+  }
+  .segmented button.on {
+    background: var(--selected);
   }
   .error {
+    margin: 0 20px;
     color: #f85149;
   }
   footer {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 18px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
   }
   .primary {
     background: var(--link);

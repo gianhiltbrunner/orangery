@@ -3,6 +3,7 @@
   import { ask } from "@tauri-apps/plugin-dialog";
   import type { Profile, Settings } from "./settings.svelte";
   import Terminal from "./Terminal.svelte";
+  import { appearance } from "./theme.svelte";
 
   let {
     folder,
@@ -17,6 +18,8 @@
     /** Snapshot, so editing profiles never changes a running tab. */
     profile: Omit<Profile, "id">;
     folder: string;
+    /** Set by the user; wins over the terminal title. */
+    name: string;
     title: string;
     status: Status;
     lastOutput: number;
@@ -29,6 +32,8 @@
   let sessions = $state<Session[]>([]);
   let active = $state<number | null>(null);
   let menuOpen = $state(false);
+  let editing = $state<number | null>(null);
+  let draft = $state("");
   let nextKey = 1;
 
   export function add(profile: Profile) {
@@ -36,6 +41,7 @@
       key: nextKey++,
       profile: { name: profile.name, command: profile.command },
       folder,
+      name: "",
       title: "",
       status: "idle",
       lastOutput: 0,
@@ -78,7 +84,25 @@
   }
 
   // Drop leading spinner glyphs that agents put in their terminal titles.
-  const label = (s: Session) => s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+  const label = (s: Session) =>
+    s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+
+  function startRename(s: Session) {
+    editing = s.key;
+    draft = label(s);
+  }
+
+  function finishRename(s: Session, commit: boolean) {
+    if (editing !== s.key) return;
+    // An empty name goes back to the automatic title.
+    if (commit) s.name = draft.trim();
+    editing = null;
+  }
+
+  function focusSelect(el: HTMLInputElement) {
+    el.focus();
+    el.select();
+  }
   const badge = (p: { name: string; command: string }) =>
     p.command ? (p.name.trim()[0] ?? "?").toUpperCase() : "$";
 
@@ -86,7 +110,7 @@
   export function isShortcut(e: KeyboardEvent) {
     if (e.type !== "keydown") return false;
     const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-    return mod && /^Key[TO]$|^Digit[1-9]$|^Comma$/.test(e.code);
+    return mod && (/^Key[TOB]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
   }
 
   export function onKey(e: KeyboardEvent) {
@@ -138,14 +162,34 @@
         role="tab"
         tabindex="0"
         aria-selected={s.key === active}
-        title="{label(s)} — {s.profile.command || 'shell'} in {s.folder} · {statusText[s.status]}{i < 9 ? ` (${mod}${i + 1})` : ''}"
+        title="{label(s)} — {s.profile.command || 'shell'} in {s.folder} · {statusText[s.status]}{i < 9 ? ` (${mod}${i + 1})` : ''} · double-click to rename"
         onclick={() => select(s)}
+        ondblclick={() => startRename(s)}
         onkeydown={(e) => e.key === "Enter" && select(s)}
         onauxclick={(e) => e.button === 1 && close(s)}
       >
         <span class="dot {s.status}"></span>
         <span class="badge">{badge(s.profile)}</span>
-        <span class="label">{label(s)}</span>
+        {#if editing === s.key}
+          <input
+            class="rename"
+            bind:value={draft}
+            use:focusSelect
+            placeholder={s.profile.name}
+            aria-label="Session name"
+            spellcheck="false"
+            onclick={(e) => e.stopPropagation()}
+            ondblclick={(e) => e.stopPropagation()}
+            onkeydown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") finishRename(s, true);
+              else if (e.key === "Escape") finishRename(s, false);
+            }}
+            onblur={() => finishRename(s, true)}
+          />
+        {:else}
+          <span class="label">{label(s)}</span>
+        {/if}
         <button class="x" title="Close" onclick={(e) => (e.stopPropagation(), close(s))}>×</button>
       </div>
     {/each}
@@ -160,8 +204,6 @@
         +
       </button>
     </div>
-    <span class="spacer"></span>
-    <button class="new" title="Session profiles ({mod},)" onclick={onsettings}>⚙</button>
   </div>
 
   {#if menuOpen}
@@ -176,7 +218,8 @@
       {/each}
       <hr />
       <button role="menuitem" onclick={onsettings}>
-        <span class="badge">⚙</span><span class="name">Edit profiles…</span>
+        <span class="badge"></span><span class="name">Settings…</span>
+        <kbd>{mod},</kbd>
       </button>
     </div>
   {/if}
@@ -186,6 +229,8 @@
       <div class="pane" class:hidden={s.key !== active}>
         <Terminal
           active={s.key === active}
+          dark={appearance.dark}
+          fontSize={settings.terminalFontSize}
           command={s.profile.command || null}
           {isShortcut}
           onoutput={() => output(s.key)}
@@ -239,6 +284,16 @@
   .tab.active {
     background: var(--term-bg);
     color: var(--fg);
+  }
+  .rename {
+    width: 120px;
+    font: inherit;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--link);
+    border-radius: 3px;
+    padding: 1px 4px;
+    outline: none;
   }
   .label {
     overflow: hidden;
@@ -310,9 +365,6 @@
   }
   .menu-anchor {
     display: flex;
-  }
-  .spacer {
-    flex: 1;
   }
   .new {
     font-size: 15px;

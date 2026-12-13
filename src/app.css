@@ -1,3 +1,4 @@
+/* Theme: follows the OS unless <html data-theme="light|dark"> overrides it. */
 :root {
   --bg: #ffffff;
   --fg: #1f2328;
@@ -8,6 +9,7 @@
   --selected: rgba(9, 105, 218, 0.15);
   --term-bg: #ffffff;
   --link: #0969da;
+  color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
   color: var(--fg);
@@ -15,7 +17,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #1e1e1e;
     --fg: #d4d4d4;
     --muted: #8b949e;
@@ -25,7 +27,30 @@
     --selected: rgba(55, 148, 255, 0.25);
     --term-bg: #1e1e1e;
     --link: #4493f8;
+    color-scheme: dark;
   }
+  /* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
+  :root:not([data-theme="light"]) .shiki,
+  :root:not([data-theme="light"]) .shiki span {
+    color: var(--shiki-dark) !important;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #1e1e1e;
+  --fg: #d4d4d4;
+  --muted: #8b949e;
+  --border: #333333;
+  --panel: #252526;
+  --hover: rgba(255, 255, 255, 0.05);
+  --selected: rgba(55, 148, 255, 0.25);
+  --term-bg: #1e1e1e;
+  --link: #4493f8;
+  color-scheme: dark;
+}
+:root[data-theme="dark"] .shiki,
+:root[data-theme="dark"] .shiki span {
+  color: var(--shiki-dark) !important;
 }
 
 html,
@@ -38,12 +63,4 @@ body,
 
 button {
   font: inherit;
-}
-
-/* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
-@media (prefers-color-scheme: dark) {
-  .shiki,
-  .shiki span {
-    color: var(--shiki-dark) !important;
-  }
 }
