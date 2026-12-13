@@ -1,5 +1,5 @@
 // Loaded on the first PDF only.
-import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
+import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -14,4 +14,5 @@ export async function openPdf(url: string) {
   return { task, doc: await task.promise };
 }
 
+export { TextLayer };
 export type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";

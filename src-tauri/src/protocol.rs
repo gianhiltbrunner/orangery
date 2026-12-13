@@ -1,0 +1,93 @@
+//! `pwfile://` serves files for previews (images, PDFs, Markdown images), but
+//! only from the folder that is open right now. Unlike Tauri's asset protocol,
+//! whose scope can only grow, switching folders revokes access to the old one.
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use percent_encoding::percent_decode_str;
+use tauri::http::{header, Response, StatusCode};
+
+use crate::fs::resolve_within;
+
+pub const SCHEME: &str = "pwfile";
+
+/// Answers a request for `uri_path` (the URL path, e.g. `/%2FUsers%2F…`).
+pub fn serve(root: Option<&Path>, uri_path: &str) -> Response<Cow<'static, [u8]>> {
+    let Some(root) = root else { return status(StatusCode::FORBIDDEN) };
+    let Ok(decoded) = percent_decode_str(uri_path.trim_start_matches('/')).decode_utf8() else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let file = match resolve_within(root, Path::new(decoded.as_ref())) {
+        Ok(f) if f.is_file() => f,
+        Ok(_) => return status(StatusCode::NOT_FOUND),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return status(StatusCode::FORBIDDEN),
+        Err(_) => return status(StatusCode::NOT_FOUND),
+    };
+    match std::fs::read(&file) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type(&file))
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            // pdf.js fetches from the app's own origin.
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Cow::Owned(bytes))
+            .unwrap(),
+        Err(_) => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn status(code: StatusCode) -> Response<Cow<'static, [u8]>> {
+    Response::builder().status(code).body(Cow::Borrowed(&[][..])).unwrap()
+}
+
+fn content_type(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+    fn url_path(p: &Path) -> String {
+        format!("/{}", utf8_percent_encode(&p.to_string_lossy(), NON_ALPHANUMERIC))
+    }
+
+    #[test]
+    fn serves_files_inside_root_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("open")).unwrap();
+        std::fs::write(root.join("open/a b.png"), b"png").unwrap();
+        std::fs::write(root.join("secret.txt"), b"no").unwrap();
+        let open = root.join("open");
+
+        let ok = serve(Some(&open), &url_path(&open.join("a b.png")));
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(ok.body().as_ref(), b"png");
+
+        assert_eq!(serve(Some(&open), &url_path(&root.join("secret.txt"))).status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            serve(Some(&open), &url_path(&open.join("../secret.txt"))).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(serve(Some(&open), &url_path(&open.join("missing.png"))).status(), StatusCode::NOT_FOUND);
+        assert_eq!(serve(Some(&open), &url_path(&open)).status(), StatusCode::NOT_FOUND);
+        assert_eq!(serve(None, &url_path(&open.join("a b.png"))).status(), StatusCode::FORBIDDEN);
+    }
+}

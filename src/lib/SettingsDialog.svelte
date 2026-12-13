@@ -37,7 +37,7 @@
   }
 
   function addProfile() {
-    draft.profiles.push({ id: newId(), name: "", command: "" });
+    draft.profiles.push({ id: newId(), name: "", command: "", resume: "" });
   }
 
   function removeProfile(i: number) {
@@ -56,7 +56,12 @@
     try {
       await settings.save({
         ...draft,
-        profiles: draft.profiles.map((p) => ({ ...p, name: p.name.trim(), command: p.command.trim() })),
+        profiles: draft.profiles.map((p) => ({
+          ...p,
+          name: p.name.trim(),
+          command: p.command.trim(),
+          resume: p.resume.trim(),
+        })),
       });
       onclose();
     } catch (e) {
@@ -95,6 +100,18 @@
             <input type="checkbox" bind:checked={draft.reopenLastFolder} />
             <span>Reopen the last folder on launch</span>
           </label>
+
+          <h3 class="sub">Notifications</h3>
+          <label class="row check">
+            <input type="checkbox" bind:checked={draft.notifications} />
+            <span>Notify me when a session I can't see needs me</span>
+          </label>
+          <p class="help">
+            Pitwall understands the signals agents send: terminal notifications (OSC 9, 777 and 99),
+            the bell, and progress reports (OSC 9;4). For programs that send none, a long burst of
+            output followed by silence counts too. In Claude Code, set <code>/config</code> →
+            Notifications to “iTerm2” or “Terminal bell” so its questions reach you.
+          </p>
         {:else if section === "sessions"}
           <h3>Session profiles</h3>
           <p class="help">
@@ -102,9 +119,16 @@
             PATH applies and you land back in the shell when it exits. Leave the command empty for a
             plain shell. The first profile opens with {mod}T. Double-click a tab to rename it.
           </p>
+          <p class="help">
+            Tabs come back after a restart. The <em>resume</em> command runs instead of the command
+            for the first restored tab of that profile in each folder (e.g.
+            <code>claude --continue</code>, <code>codex resume --last</code>); empty means the
+            command.
+          </p>
           <div class="grid">
             <span class="head">Name</span>
             <span class="head">Command</span>
+            <span class="head">Resume with</span>
             <span></span>
             {#each draft.profiles as p, i (p.id)}
               <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
@@ -113,6 +137,15 @@
                 bind:value={p.command}
                 placeholder="(plain shell)"
                 aria-label="Command"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+              />
+              <input
+                class="mono"
+                bind:value={p.resume}
+                placeholder="(same as command)"
+                aria-label="Resume command"
                 spellcheck="false"
                 autocapitalize="off"
                 autocomplete="off"
@@ -172,7 +205,7 @@
 
 <style>
   dialog {
-    width: min(760px, calc(100vw - 32px));
+    width: min(860px, calc(100vw - 32px));
     height: min(520px, calc(100vh - 48px));
     padding: 0;
     border: 1px solid var(--border);
@@ -232,6 +265,12 @@
     margin: 0 0 14px;
     font-size: 15px;
   }
+  h3.sub {
+    margin-top: 22px;
+  }
+  code {
+    font: 0.92em Menlo, "SF Mono", Consolas, monospace;
+  }
   .help {
     margin: 0 0 14px;
     color: var(--muted);
@@ -251,7 +290,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: 140px 1fr auto;
+    grid-template-columns: 110px 1fr 1fr auto;
     gap: 6px 8px;
     align-items: center;
   }

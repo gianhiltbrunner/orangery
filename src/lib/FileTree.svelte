@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Changes } from "./changes.svelte";
+  import type { Reveal } from "./reveal.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
 
@@ -7,11 +8,13 @@
     root,
     selected,
     changes,
+    reveal,
     onselect,
   }: {
     root: string;
     selected: string | null;
     changes: Changes;
+    reveal: Reveal;
     onselect: (path: string) => void;
   } = $props();
 
@@ -42,7 +45,7 @@
     <div class="note">{error}</div>
   {:else}
     {#each entries as entry (entry.path)}
-      <TreeNode {entry} depth={0} {selected} {changes} {onselect} />
+      <TreeNode {entry} depth={0} {selected} {changes} {reveal} {onselect} />
     {/each}
   {/if}
 </div>

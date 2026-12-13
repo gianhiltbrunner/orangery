@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { fileUrl } from "../ipc";
   import { dirname, resolvePath } from "../paths";
 
   let {
@@ -28,7 +28,7 @@
     md.renderer.rules.image = (toks, idx, opts, env, self) => {
       const src = String(toks[idx].attrGet("src") ?? "");
       if (src && !isExternal(src)) {
-        toks[idx].attrSet("src", convertFileSrc(resolvePath(dir, decodeURI(src.split("#")[0]))));
+        toks[idx].attrSet("src", fileUrl(resolvePath(dir, decodeURI(src.split("#")[0]))));
       }
       return image(toks, idx, opts, env, self);
     };

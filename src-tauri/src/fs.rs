@@ -2,7 +2,7 @@
 //! preview, and a debounced watcher on the opened folder.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -94,16 +94,21 @@ pub type Watcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(75);
 
 /// Watches `root` recursively and calls `on_change` with the changed paths,
-/// skipping `.git` internals and anything the root .gitignore excludes.
+/// skipping `.git` internals and anything git would ignore, so the watcher
+/// agrees with the tree.
 pub fn watch(root: &Path, on_change: impl Fn(Vec<String>) + Send + 'static) -> anyhow::Result<Watcher> {
-    let root_buf = root.to_path_buf();
-    let (ignore, _) = Gitignore::new(root.join(".gitignore"));
+    let mut ignores = IgnoreStack::new(root);
     let mut debouncer = new_debouncer(WATCH_DEBOUNCE, None, move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
-        let paths: BTreeSet<String> = events
-            .iter()
-            .flat_map(|e| e.paths.iter())
-            .filter(|p| is_relevant(&root_buf, &ignore, p))
+        let changed: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
+        for p in &changed {
+            if p.file_name().is_some_and(|n| n == ".gitignore") {
+                ignores.invalidate(p.parent().unwrap_or(p));
+            }
+        }
+        let paths: BTreeSet<String> = changed
+            .into_iter()
+            .filter(|p| ignores.is_relevant(p))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         if !paths.is_empty() {
@@ -114,13 +119,61 @@ pub fn watch(root: &Path, on_change: impl Fn(Vec<String>) + Send + 'static) -> a
     Ok(debouncer)
 }
 
-fn is_relevant(root: &Path, ignore: &Gitignore, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else { return false };
-    if rel.components().any(|c| c.as_os_str() == ".git") {
-        return false;
+/// Git's ignore rules for paths under `root`: the global excludes file,
+/// `.git/info/exclude`, and every `.gitignore` from the root down to the path's
+/// folder, with deeper files taking precedence. Parsed files are cached until
+/// they change.
+pub struct IgnoreStack {
+    root: PathBuf,
+    global: Gitignore,
+    exclude: Gitignore,
+    dirs: HashMap<PathBuf, Gitignore>,
+}
+
+impl IgnoreStack {
+    pub fn new(root: &Path) -> Self {
+        let (global, _) = Gitignore::global();
+        let (exclude, _) = Gitignore::new(root.join(".git/info/exclude"));
+        Self { root: root.to_path_buf(), global, exclude, dirs: HashMap::new() }
     }
-    // A deleted path no longer exists, so it is matched as a file.
-    !ignore.matched_path_or_any_parents(rel, path.is_dir()).is_ignore()
+
+    pub fn invalidate(&mut self, dir: &Path) {
+        self.dirs.remove(dir);
+    }
+
+    pub fn is_relevant(&mut self, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else { return false };
+        if rel.as_os_str().is_empty() || rel.components().any(|c| c.as_os_str() == ".git") {
+            return false;
+        }
+        // A deleted path no longer exists, so it is matched as a file.
+        let is_dir = path.is_dir();
+        let mut ignored = false;
+        // These two aren't rooted at `root`, so they match on the relative path.
+        for m in [&self.global, &self.exclude] {
+            let r = m.matched_path_or_any_parents(rel, is_dir);
+            if !r.is_none() {
+                ignored = r.is_ignore();
+            }
+        }
+        // Walk root → parent folder; a deeper match overrides a shallower one.
+        let mut dir = self.root.clone();
+        let parent_rel = rel.parent().unwrap_or(Path::new(""));
+        for part in std::iter::once(None).chain(parent_rel.components().map(Some)) {
+            if let Some(c) = part {
+                dir.push(c);
+            }
+            let gi = self
+                .dirs
+                .entry(dir.clone())
+                .or_insert_with(|| Gitignore::new(dir.join(".gitignore")).0);
+            let r = gi.matched_path_or_any_parents(path, is_dir);
+            if !r.is_none() {
+                ignored = r.is_ignore();
+            }
+        }
+        !ignored
+    }
 }
 
 #[cfg(test)]
@@ -191,12 +244,39 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
-        let (gi, _) = Gitignore::new(root.join(".gitignore"));
-        assert!(is_relevant(root, &gi, &root.join("src/main.rs")));
-        assert!(!is_relevant(root, &gi, &root.join(".git/index")));
-        assert!(!is_relevant(root, &gi, &root.join("target/debug/x")));
-        assert!(!is_relevant(root, &gi, &root.join("app.log")));
-        assert!(!is_relevant(root, &gi, Path::new("/elsewhere/file")));
+        let mut ig = IgnoreStack::new(root);
+        assert!(ig.is_relevant(&root.join("src/main.rs")));
+        assert!(!ig.is_relevant(&root.join(".git/index")));
+        assert!(!ig.is_relevant(&root.join("target/debug/x")));
+        assert!(!ig.is_relevant(&root.join("app.log")));
+        assert!(!ig.is_relevant(Path::new("/elsewhere/file")));
+    }
+
+    #[test]
+    fn applies_nested_gitignores_with_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("web/dist")).unwrap();
+        fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        fs::write(root.join("web/.gitignore"), "dist/\n!keep.tmp\n").unwrap();
+        let mut ig = IgnoreStack::new(root);
+        assert!(!ig.is_relevant(&root.join("web/dist/app.js")), "nested dir rule");
+        assert!(!ig.is_relevant(&root.join("web/x.tmp")), "root rule applies below");
+        assert!(ig.is_relevant(&root.join("web/keep.tmp")), "deeper negation wins");
+        assert!(ig.is_relevant(&root.join("dist/app.js")), "nested rule stays local");
+        assert!(ig.is_relevant(&root.join("web/src/main.ts")));
+    }
+
+    #[test]
+    fn picks_up_gitignore_changes_after_invalidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("sub")).unwrap();
+        let mut ig = IgnoreStack::new(root);
+        assert!(ig.is_relevant(&root.join("sub/out.bin")));
+        fs::write(root.join("sub/.gitignore"), "*.bin\n").unwrap();
+        ig.invalidate(&root.join("sub"));
+        assert!(!ig.is_relevant(&root.join("sub/out.bin")));
     }
 
     #[test]

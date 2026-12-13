@@ -1,4 +1,5 @@
 mod fs;
+mod protocol;
 mod pty;
 mod settings;
 
@@ -22,16 +23,14 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Sets the opened folder: file commands and the asset protocol are confined
-/// to it, and changes inside it are emitted as `fs-changed`.
+/// Sets the opened folder: file commands and `pwfile://` are confined to it,
+/// and changes inside it are emitted as `fs-changed`.
 #[tauri::command]
 fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
     let root = PathBuf::from(path).canonicalize().map_err(err)?;
     if !root.is_dir() {
         return Err("not a directory".into());
     }
-    // The scope only grows; folders opened earlier this session stay readable.
-    app.asset_protocol_scope().allow_directory(&root, true).map_err(err)?;
     let emitter = app.clone();
     let watcher = fs::watch(&root, move |paths| {
         let _ = emitter.emit("fs-changed", paths);
@@ -58,28 +57,29 @@ fn read_text(state: State<AppState>, path: String) -> Result<fs::TextFile, Strin
 }
 
 #[tauri::command]
-fn load_settings(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
-    settings::load(&app.path().app_config_dir().map_err(err)?).map_err(err)
+fn load_state(app: tauri::AppHandle, name: String) -> Result<Option<serde_json::Value>, String> {
+    settings::load(&app.path().app_config_dir().map_err(err)?, &name).map_err(err)
 }
 
 #[tauri::command]
-fn save_settings(app: tauri::AppHandle, value: serde_json::Value) -> Result<(), String> {
-    settings::save(&app.path().app_config_dir().map_err(err)?, &value).map_err(err)
+fn save_state(app: tauri::AppHandle, name: String, value: serde_json::Value) -> Result<(), String> {
+    settings::save(&app.path().app_config_dir().map_err(err)?, &name, &value).map_err(err)
 }
 
+/// Starts a shell in `cwd` (a session's folder), or the home folder if it is
+/// missing or gone.
 #[tauri::command]
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<AppState>,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let cwd = state
-        .root
-        .lock()
-        .unwrap()
-        .clone()
+    let cwd = cwd
+        .and_then(|c| PathBuf::from(c).canonicalize().ok())
+        .filter(|c| c.is_dir())
         .or_else(|| app.path().home_dir().ok())
         .unwrap_or_else(|| PathBuf::from("/"));
     let id_cell = std::sync::Arc::new(std::sync::OnceLock::<u32>::new());
@@ -147,7 +147,14 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, |ctx, request, responder| {
+            let root = ctx.app_handle().state::<AppState>().root.lock().unwrap().clone();
+            let path = request.uri().path().to_owned();
+            // File reads stay off the webview's thread.
+            std::thread::spawn(move || responder.respond(protocol::serve(root.as_deref(), &path)));
+        })
         // A reload drops the frontend's handles, so its PTYs would be orphaned.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -158,8 +165,8 @@ pub fn run() {
             open_root,
             list_dir,
             read_text,
-            load_settings,
-            save_settings,
+            load_state,
+            save_state,
             pty_spawn,
             pty_write,
             pty_resize,

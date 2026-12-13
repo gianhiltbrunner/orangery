@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { fileUrl } from "../ipc";
 
   let { path, version }: { path: string; version: number } = $props();
 
   let actual = $state(false);
   let failed = $state(false);
-  const src = $derived(`${convertFileSrc(path)}?v=${version}`);
+  const src = $derived(`${fileUrl(path)}?v=${version}`);
 
   $effect(() => {
     src;

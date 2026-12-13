@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Changes } from "./changes.svelte";
+  import { isInside, type Reveal } from "./reveal.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
 
@@ -8,14 +9,18 @@
     depth,
     selected,
     changes,
+    reveal,
     onselect,
   }: {
     entry: Entry;
     depth: number;
     selected: string | null;
     changes: Changes;
+    reveal: Reveal;
     onselect: (path: string) => void;
   } = $props();
+
+  let row: HTMLButtonElement;
 
   let open = $state(false);
   let children = $state<Entry[] | null>(null);
@@ -36,6 +41,21 @@
     if (open && children === null) load();
   }
 
+  // Expand toward a revealed file; children run this too as they mount.
+  $effect(() => {
+    reveal.tick;
+    const target = reveal.path;
+    if (!target) return;
+    if (entry.isDir && isInside(target, entry.path)) {
+      if (!open) {
+        open = true;
+        if (children === null) load();
+      }
+    } else if (target === entry.path) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  });
+
   // Re-list when the watcher reports a change directly inside this folder.
   // A closed folder just drops its cache and re-lists on next open.
   $effect(() => {
@@ -47,6 +67,7 @@
 </script>
 
 <button
+  bind:this={row}
   class="row"
   class:selected={selected === entry.path}
   style:padding-left="{8 + depth * 12}px"
@@ -61,7 +82,7 @@
     <div class="note" style:padding-left="{20 + (depth + 1) * 12}px">{error}</div>
   {:else if children}
     {#each children as child (child.path)}
-      <TreeNode entry={child} depth={depth + 1} {selected} {changes} {onselect} />
+      <TreeNode entry={child} depth={depth + 1} {selected} {changes} {reveal} {onselect} />
     {/each}
   {/if}
 {/if}

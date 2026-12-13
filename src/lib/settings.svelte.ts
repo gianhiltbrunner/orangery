@@ -6,6 +6,8 @@ export interface Profile {
   name: string;
   /** Empty means a plain shell. */
   command: string;
+  /** Used instead of `command` when a tab is restored after a restart; empty = command. */
+  resume: string;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -17,6 +19,8 @@ export interface SettingsData {
   reopenLastFolder: boolean;
   theme: Theme;
   terminalFontSize: number;
+  /** Notify when a session you can't see needs you. */
+  notifications: boolean;
 }
 
 export const newId = () => Math.random().toString(36).slice(2, 10);
@@ -25,22 +29,30 @@ export const FONT_SIZE = { min: 9, max: 24 };
 
 export const DEFAULTS: SettingsData = {
   profiles: [
-    { id: "claude", name: "Claude", command: "claude" },
-    { id: "shell", name: "Shell", command: "" },
+    { id: "claude", name: "Claude", command: "claude", resume: "claude --continue" },
+    { id: "shell", name: "Shell", command: "", resume: "" },
   ],
   startup: "shell",
   reopenLastFolder: true,
   theme: "system",
   terminalFontSize: 13,
+  notifications: true,
 };
 
 /** Fills in defaults and drops anything malformed, so old files keep loading. */
-function normalize(raw: unknown): SettingsData {
+export function normalize(raw: unknown): SettingsData {
   const data = (raw ?? {}) as Partial<SettingsData>;
   const profiles = Array.isArray(data.profiles)
     ? data.profiles
         .filter((p) => p && typeof p.name === "string" && typeof p.command === "string")
-        .map((p) => ({ id: typeof p.id === "string" ? p.id : newId(), name: p.name, command: p.command }))
+        .map((p) => ({
+          id: typeof p.id === "string" ? p.id : newId(),
+          name: p.name,
+          command: p.command,
+          // Files from before `resume` existed get the built-in profile's default.
+          resume:
+            typeof p.resume === "string" ? p.resume : (DEFAULTS.profiles.find((d) => d.id === p.id)?.resume ?? ""),
+        }))
     : structuredClone(DEFAULTS.profiles);
   const startup =
     data.startup === undefined
@@ -58,6 +70,7 @@ function normalize(raw: unknown): SettingsData {
     terminalFontSize: Number.isFinite(size)
       ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size)))
       : DEFAULTS.terminalFontSize,
+    notifications: typeof data.notifications === "boolean" ? data.notifications : DEFAULTS.notifications,
   };
 }
 
@@ -68,11 +81,12 @@ export class Settings {
   reopenLastFolder = $state(DEFAULTS.reopenLastFolder);
   theme = $state<Theme>(DEFAULTS.theme);
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
+  notifications = $state(DEFAULTS.notifications);
   error = $state<string | null>(null);
 
   async load() {
     try {
-      this.apply(normalize(await invoke<unknown>("load_settings")));
+      this.apply(normalize(await invoke<unknown>("load_state", { name: "settings" })));
     } catch (e) {
       this.error = `Settings file could not be read, using defaults: ${e}`;
     }
@@ -80,7 +94,7 @@ export class Settings {
 
   async save(data: SettingsData) {
     const next = normalize(data);
-    await invoke("save_settings", { value: next });
+    await invoke("save_state", { name: "settings", value: next });
     this.apply(next);
     this.error = null;
   }
@@ -92,6 +106,7 @@ export class Settings {
       reopenLastFolder: this.reopenLastFolder,
       theme: this.theme,
       terminalFontSize: this.terminalFontSize,
+      notifications: this.notifications,
     });
   }
 
@@ -105,5 +120,6 @@ export class Settings {
     this.reopenLastFolder = data.reopenLastFolder;
     this.theme = data.theme;
     this.terminalFontSize = data.terminalFontSize;
+    this.notifications = data.notifications;
   }
 }

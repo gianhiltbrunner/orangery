@@ -6,27 +6,32 @@
   import { WebglAddon } from "@xterm/addon-webgl";
   import "@xterm/xterm/css/xterm.css";
   import { ptyKill, ptyResize, ptySpawn, ptyWrite } from "./ipc";
+  import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
 
   let {
     active,
     dark,
     fontSize,
+    cwd,
     command = null,
     isShortcut = () => false,
     onoutput,
-    onbell,
+    onsignal,
     ontitle,
     onexit,
   }: {
     active: boolean;
     dark: boolean;
     fontSize: number;
+    /** Folder to start in; null = home. */
+    cwd: string | null;
     /** Typed into the shell once it starts, e.g. "claude". */
     command?: string | null;
     /** Key combos the app handles; xterm ignores them. */
     isShortcut?: (e: KeyboardEvent) => boolean;
     onoutput?: () => void;
-    onbell?: () => void;
+    /** Bell, agent notifications and progress reports. */
+    onsignal?: (signal: Signal) => void;
     ontitle?: (title: string) => void;
     onexit?: () => void;
   } = $props();
@@ -96,7 +101,7 @@
     let id: number | null = null;
     let disposed = false;
 
-    ptySpawn(t.cols, t.rows, (bytes) => {
+    ptySpawn(cwd, t.cols, t.rows, (bytes) => {
       t.write(bytes);
       onoutput?.();
     }).then(
@@ -119,7 +124,18 @@
 
     t.onData((data) => id !== null && ptyWrite(id, data));
     t.onResize(({ cols, rows }) => id !== null && ptyResize(id, cols, rows));
-    t.onBell(() => onbell?.());
+    t.onBell(() => onsignal?.({ kind: "notify", message: "" }));
+    for (const [code, parse] of [
+      [9, parseOsc9],
+      [777, parseOsc777],
+      [99, parseOsc99],
+    ] as const) {
+      t.parser.registerOscHandler(code, (data) => {
+        const signal = parse(data);
+        if (signal) onsignal?.(signal);
+        return signal !== null;
+      });
+    }
     t.onTitleChange((title) => ontitle?.(title));
 
     let frame = 0;

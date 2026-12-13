@@ -1,0 +1,281 @@
+import type { Profile } from "./settings.svelte";
+
+export type Status = "busy" | "idle" | "attention" | "exited";
+
+export interface Session {
+  key: number;
+  /** Snapshot, so editing profiles never changes an open tab. */
+  profile: Omit<Profile, "id">;
+  /** Absolute folder the session runs in; null means the home folder. */
+  folder: string | null;
+  /** Set by the user; wins over the terminal title. */
+  name: string;
+  title: string;
+  status: Status;
+  /** "agent" once the program reported progress itself; then output timing is ignored. */
+  source: "activity" | "agent";
+  /** Last notification text from the agent. */
+  message: string;
+  lastOutput: number;
+  busySince: number;
+  /** The process runs only once started; restored tabs start when first shown. */
+  started: boolean;
+  /** Start with the profile's resume command instead of its command. */
+  resume: boolean;
+}
+
+export interface SavedSession {
+  profile: Omit<Profile, "id">;
+  folder: string | null;
+  name: string;
+}
+
+export interface SavedState {
+  version: 1;
+  root: string | null;
+  recents: string[];
+  sessions: SavedSession[];
+  /** Index of the active tab within each folder's tabs, keyed by folder ("" = home). */
+  active: Record<string, number>;
+}
+
+/** Output quieter than this counts as idle. */
+export const IDLE_MS = 1500;
+/** Only output bursts longer than this count as work worth flagging. */
+export const WORK_MS = 3000;
+/** Minimum gap between two notifications from the same session. */
+export const NOTIFY_GAP_MS = 5000;
+const MAX_RECENTS = 8;
+
+export const folderKey = (folder: string | null) => folder ?? "";
+
+/** Tab label: the user's name, else the program's title (minus spinner glyphs), else the profile. */
+export const sessionLabel = (s: Session) =>
+  s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+
+/** All sessions across folders. The tab bar shows the current folder's. */
+export class SessionStore {
+  list = $state<Session[]>([]);
+  activeByFolder = $state<Record<string, number>>({});
+  recents = $state<string[]>([]);
+  current = $state<string | null>(null);
+  windowFocused = $state(true);
+
+  /** Called when a session needs the user and they can't see it. */
+  onattention: (s: Session, message: string) => void = () => {};
+
+  private nextKey = 1;
+  private lastNotified = new Map<number, number>();
+
+  visible = $derived(this.list.filter((s) => s.folder === this.current));
+  active = $derived(this.activeByFolder[folderKey(this.current)] ?? null);
+
+  find(key: number) {
+    return this.list.find((s) => s.key === key);
+  }
+
+  /** Whether the user can see this session right now. */
+  seen(s: Session) {
+    return this.windowFocused && s.folder === this.current && this.active === s.key;
+  }
+
+  add(profile: Omit<Profile, "id">, folder: string | null, opts: Partial<Session> = {}) {
+    const s: Session = {
+      key: this.nextKey++,
+      profile: { name: profile.name, command: profile.command, resume: profile.resume },
+      folder,
+      name: "",
+      title: "",
+      status: "idle",
+      source: "activity",
+      message: "",
+      lastOutput: 0,
+      busySince: 0,
+      started: true,
+      resume: false,
+      ...opts,
+    };
+    this.list.push(s);
+    if (s.started) this.activate(s.key);
+    else this.activeByFolder[folderKey(folder)] ??= s.key;
+    return this.find(s.key)!;
+  }
+
+  remove(key: number) {
+    const s = this.find(key);
+    if (!s) return;
+    const k = folderKey(s.folder);
+    const siblings = this.list.filter((x) => x.folder === s.folder);
+    const i = siblings.findIndex((x) => x.key === key);
+    this.list = this.list.filter((x) => x.key !== key);
+    this.lastNotified.delete(key);
+    if (this.activeByFolder[k] === key) {
+      const rest = siblings.filter((x) => x.key !== key);
+      const next = rest[Math.min(i, rest.length - 1)];
+      if (next) this.activate(next.key);
+      else delete this.activeByFolder[k];
+    }
+  }
+
+  activate(key: number) {
+    const s = this.find(key);
+    if (!s) return;
+    this.activeByFolder[folderKey(s.folder)] = key;
+    if (s.folder === this.current) {
+      s.started = true;
+      this.acknowledge(s);
+    }
+  }
+
+  /** Switches the visible folder; returns whether it has any sessions. */
+  setCurrent(folder: string | null) {
+    this.current = folder;
+    if (folder) this.recents = [folder, ...this.recents.filter((f) => f !== folder)].slice(0, MAX_RECENTS);
+    const a = this.active;
+    if (a !== null) this.activate(a);
+    return this.visible.length > 0;
+  }
+
+  setWindowFocused(focused: boolean) {
+    this.windowFocused = focused;
+    const a = this.active === null ? undefined : this.find(this.active);
+    if (focused && a) this.acknowledge(a);
+  }
+
+  /** Moves a tab to `index` among the current folder's tabs. */
+  move(key: number, index: number) {
+    const order = this.visible.map((s) => s.key).filter((k) => k !== key);
+    if (order.length === this.visible.length) return;
+    order.splice(Math.max(0, Math.min(index, order.length)), 0, key);
+    const byKey = new Map(this.list.map((s) => [s.key, s]));
+    let slot = 0;
+    this.list = this.list.map((s) => (s.folder === this.current ? byKey.get(order[slot++])! : s));
+  }
+
+  output(key: number, now: number) {
+    const s = this.find(key);
+    if (!s || s.status === "exited") return;
+    s.lastOutput = now;
+    if (s.source === "activity" && s.status !== "busy") {
+      s.status = "busy";
+      s.busySince = now;
+    }
+  }
+
+  /** Progress reported by the program itself (OSC 9;4). */
+  progress(key: number, busy: boolean, now: number) {
+    const s = this.find(key);
+    if (!s || s.status === "exited") return;
+    s.source = "agent";
+    if (busy) {
+      if (s.status !== "busy") s.busySince = now;
+      s.status = "busy";
+    } else if (s.status === "busy") {
+      this.flag(s, "Finished", now);
+    }
+  }
+
+  /** A notification or bell from the program. */
+  notify(key: number, message: string, now: number) {
+    const s = this.find(key);
+    if (!s || s.status === "exited") return;
+    if (message) s.message = message;
+    this.flag(s, message || "Needs your attention", now);
+  }
+
+  exited(key: number) {
+    const s = this.find(key);
+    if (s) s.status = "exited";
+  }
+
+  /** Output-timing fallback for programs that report nothing. */
+  tick(now: number) {
+    for (const s of this.list) {
+      if (s.source !== "activity" || s.status !== "busy" || now - s.lastOutput <= IDLE_MS) continue;
+      if (s.lastOutput - s.busySince >= WORK_MS) this.flag(s, "Finished or waiting for input", now);
+      else s.status = "idle";
+    }
+  }
+
+  private flag(s: Session, message: string, now: number) {
+    if (this.seen(s)) {
+      s.status = "idle";
+      return;
+    }
+    s.status = "attention";
+    const last = this.lastNotified.get(s.key) ?? -Infinity;
+    if (now - last >= NOTIFY_GAP_MS) {
+      this.lastNotified.set(s.key, now);
+      this.onattention(s, message);
+    }
+  }
+
+  private acknowledge(s: Session) {
+    if (s.status === "attention" && this.windowFocused) {
+      s.status = "idle";
+      s.message = "";
+    }
+  }
+
+  attentionCount() {
+    return this.list.filter((s) => s.status === "attention").length;
+  }
+
+  serialize(): SavedState {
+    const active: Record<string, number> = {};
+    for (const [k, key] of Object.entries(this.activeByFolder)) {
+      const i = this.list.filter((s) => folderKey(s.folder) === k).findIndex((s) => s.key === key);
+      if (i >= 0) active[k] = i;
+    }
+    return {
+      version: 1,
+      root: this.current,
+      recents: [...this.recents],
+      sessions: this.list.map((s) => ({ profile: { ...s.profile }, folder: s.folder, name: s.name })),
+      active,
+    };
+  }
+
+  /**
+   * Recreates saved tabs without starting them. Only the first restored tab
+   * per folder and profile resumes, since resume commands usually pick up the
+   * folder's latest conversation and two tabs would share it.
+   */
+  restore(state: SavedState) {
+    this.recents = state.recents.filter((r) => typeof r === "string").slice(0, MAX_RECENTS);
+    const resumed = new Set<string>();
+    for (const saved of state.sessions) {
+      const id = `${folderKey(saved.folder)}\0${saved.profile.command}`;
+      const resume = !!saved.profile.resume && !resumed.has(id);
+      if (resume) resumed.add(id);
+      this.add(saved.profile, saved.folder, { name: saved.name, started: false, resume });
+    }
+    for (const [k, i] of Object.entries(state.active)) {
+      const s = this.list.filter((x) => folderKey(x.folder) === k)[i];
+      if (s) this.activeByFolder[k] = s.key;
+    }
+  }
+}
+
+/** Validates a saved-sessions file, dropping anything malformed. */
+export function parseSaved(raw: unknown): SavedState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Partial<SavedState>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const sessions = (Array.isArray(d.sessions) ? d.sessions : [])
+    .filter((s) => s && s.profile && typeof s.profile.command === "string")
+    .map((s) => ({
+      profile: { name: str(s.profile.name) || "Session", command: s.profile.command, resume: str(s.profile.resume) },
+      folder: typeof s.folder === "string" ? s.folder : null,
+      name: str(s.name),
+    }));
+  const active: Record<string, number> = {};
+  for (const [k, v] of Object.entries(d.active ?? {})) if (Number.isInteger(v)) active[k] = v as number;
+  return {
+    version: 1,
+    root: typeof d.root === "string" ? d.root : null,
+    recents: Array.isArray(d.recents) ? d.recents.filter((r) => typeof r === "string") : [],
+    sessions,
+    active,
+  };
+}

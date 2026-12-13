@@ -6,6 +6,10 @@ A small, snappy, open-source desktop app for one workflow: browse a folder, prev
 - **Center:** read-only preview (code, Markdown, PDF, images), reloads when files change
 - **Sessions:** terminal tabs running in parallel; they take the full height when no file is open. Each session comes from a profile you define in Settings: a name and a command typed into your login shell. Double-click a tab to rename it.
 
+- **Folders:** the folder name in the sidebar is a switcher. Each folder keeps its own tabs, which keep running while you look at another folder.
+- **Attention:** a tab turns amber when its program needs you (terminal notifications OSC 9/777/99, the bell, progress reports, or output going quiet after real work). If you can't see that tab, you also get a desktop notification and a Dock badge.
+- **Restart-safe:** tabs, names, order and folders are saved. Restored tabs start when you first open them, using the profile's *resume* command (e.g. `claude --continue`) if set.
+
 Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **B** show/hide files, **T** new session from the first profile, **1–9** switch session, **,** settings. **Esc** in the preview closes it.
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.

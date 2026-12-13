@@ -1,91 +1,51 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { ask } from "@tauri-apps/plugin-dialog";
+  import type { Signal } from "./osc";
+  import { sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import type { Profile, Settings } from "./settings.svelte";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
 
   let {
-    folder,
+    store,
     settings,
     onsettings,
-  }: { folder: string; settings: Settings; onsettings: () => void } = $props();
+  }: { store: SessionStore; settings: Settings; onsettings: () => void } = $props();
 
-  type Status = "busy" | "idle" | "attention" | "exited";
-
-  interface Session {
-    key: number;
-    /** Snapshot, so editing profiles never changes a running tab. */
-    profile: Omit<Profile, "id">;
-    folder: string;
-    /** Set by the user; wins over the terminal title. */
-    name: string;
-    title: string;
-    status: Status;
-    lastOutput: number;
-  }
-
-  /** Output quieter than this counts as idle (agent done or waiting). */
-  const IDLE_MS = 1500;
   const isMac = navigator.userAgent.includes("Mac");
+  const mod = isMac ? "⌘" : "Ctrl+Shift+";
 
-  let sessions = $state<Session[]>([]);
-  let active = $state<number | null>(null);
   let menuOpen = $state(false);
   let editing = $state<number | null>(null);
   let draft = $state("");
-  let nextKey = 1;
+  let tabs: HTMLDivElement;
 
   export function add(profile: Profile) {
-    const s: Session = {
-      key: nextKey++,
-      profile: { name: profile.name, command: profile.command },
-      folder,
-      name: "",
-      title: "",
-      status: "idle",
-      lastOutput: 0,
-    };
-    sessions.push(s);
-    active = s.key;
+    store.add(profile, store.current);
     menuOpen = false;
   }
 
   async function close(s: Session) {
-    if (s.status !== "exited" && s.profile.command) {
+    if (s.started && s.status !== "exited" && s.profile.command) {
       const ok = await ask(`Close "${label(s)}"? ${s.profile.name} will be stopped.`, {
         title: "Close session",
         kind: "warning",
       });
       if (!ok) return;
     }
-    const i = sessions.findIndex((x) => x.key === s.key);
-    sessions.splice(i, 1);
-    if (active === s.key) active = sessions[Math.min(i, sessions.length - 1)]?.key ?? null;
+    store.remove(s.key);
   }
 
-  function select(s: Session) {
-    active = s.key;
-    if (s.status === "attention") s.status = "idle";
+  function signal(key: number, sig: Signal) {
+    const now = performance.now();
+    if (sig.kind === "progress") store.progress(key, sig.busy, now);
+    else store.notify(key, sig.message, now);
   }
 
-  const find = (key: number) => sessions.find((s) => s.key === key);
+  const label = sessionLabel;
 
-  function output(key: number) {
-    const s = find(key);
-    if (!s || s.status === "exited") return;
-    s.lastOutput = performance.now();
-    if (s.status !== "busy") s.status = "busy";
-  }
-
-  function flag(key: number) {
-    const s = find(key);
-    if (s && s.key !== active && s.status !== "exited") s.status = "attention";
-  }
-
-  // Drop leading spinner glyphs that agents put in their terminal titles.
-  const label = (s: Session) =>
-    s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+  const badge = (p: { name: string; command: string }) =>
+    p.command ? (p.name.trim()[0] ?? "?").toUpperCase() : "$";
 
   function startRename(s: Session) {
     editing = s.key;
@@ -103,14 +63,38 @@
     el.focus();
     el.select();
   }
-  const badge = (p: { name: string; command: string }) =>
-    p.command ? (p.name.trim()[0] ?? "?").toUpperCase() : "$";
+
+  // Drag a tab to reorder; a short move still counts as a click.
+  let drag = $state<{ key: number; x: number; moved: boolean } | null>(null);
+
+  function dragStart(e: PointerEvent, s: Session) {
+    if (e.button !== 0 || (e.target as Element).closest("button, input")) return;
+    drag = { key: s.key, x: e.clientX, moved: false };
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+  }
+
+  function dragMove(e: PointerEvent) {
+    if (!drag) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.x) < 5) return;
+    drag.moved = true;
+    const rects = [...tabs.querySelectorAll<HTMLElement>(".tab")].map((el) => el.getBoundingClientRect());
+    const key = drag.key;
+    const others = rects.filter((_, i) => store.visible[i]?.key !== key);
+    store.move(key, others.filter((r) => e.clientX > r.left + r.width / 2).length);
+  }
+
+  function dragEnd(e: PointerEvent) {
+    if (!drag) return;
+    (e.currentTarget as Element).releasePointerCapture(e.pointerId);
+    if (!drag.moved) store.activate(drag.key);
+    drag = null;
+  }
 
   /** App-wide shortcuts, also used so xterm lets them through. */
   export function isShortcut(e: KeyboardEvent) {
     if (e.type !== "keydown") return false;
-    const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-    return mod && (/^Key[TOB]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
+    const m = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
+    return m && (/^Key[TOB]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
   }
 
   export function onKey(e: KeyboardEvent) {
@@ -121,54 +105,55 @@
     } else if (e.code === "Comma") {
       onsettings();
     } else if (e.code.startsWith("Digit")) {
-      const s = sessions[Number(e.code.slice(5)) - 1];
-      if (s) select(s);
+      const s = store.visible[Number(e.code.slice(5)) - 1];
+      if (s) store.activate(s.key);
     } else return false;
     e.preventDefault();
     return true;
   }
 
-  onMount(() => {
-    const startup = settings.profile(settings.startup);
-    if (startup) add(startup);
-    const timer = setInterval(() => {
-      const now = performance.now();
-      for (const s of sessions) {
-        if (s.status === "busy" && now - s.lastOutput > IDLE_MS) {
-          s.status = s.key === active ? "idle" : "attention";
-        }
-      }
-    }, 500);
-    return () => clearInterval(timer);
-  });
-
   const statusText: Record<Status, string> = {
     busy: "Working",
     idle: "Idle",
-    attention: "Finished or waiting for input",
+    attention: "Needs you",
     exited: "Exited",
   };
-  const mod = isMac ? "⌘" : "Ctrl+Shift+";
+
+  const panes = $derived([...store.list].sort((a, b) => a.key - b.key));
+
+  function tooltip(s: Session, i: number) {
+    const status = !s.started
+      ? "Not started (restored) — opens when selected"
+      : `${statusText[s.status]}${s.message ? `: ${s.message}` : ""} · ${
+          s.source === "agent" ? "status reported by the program" : "status guessed from output"
+        }`;
+    const key = i < 9 ? ` (${mod}${i + 1})` : "";
+    return `${label(s)} — ${s.profile.command || "shell"}${key}\n${status}\nDouble-click to rename, drag to reorder`;
+  }
 </script>
 
 <svelte:window onclick={() => (menuOpen = false)} />
 
 <div class="sessions">
-  <div class="tabs" role="tablist">
-    {#each sessions as s, i (s.key)}
+  <div class="tabs" role="tablist" bind:this={tabs}>
+    {#each store.visible as s, i (s.key)}
       <div
         class="tab"
-        class:active={s.key === active}
+        class:active={s.key === store.active}
+        class:dragging={drag?.key === s.key && drag.moved}
         role="tab"
         tabindex="0"
-        aria-selected={s.key === active}
-        title="{label(s)} — {s.profile.command || 'shell'} in {s.folder} · {statusText[s.status]}{i < 9 ? ` (${mod}${i + 1})` : ''} · double-click to rename"
-        onclick={() => select(s)}
+        aria-selected={s.key === store.active}
+        title={tooltip(s, i)}
+        onpointerdown={(e) => dragStart(e, s)}
+        onpointermove={dragMove}
+        onpointerup={dragEnd}
+        onpointercancel={() => (drag = null)}
         ondblclick={() => startRename(s)}
-        onkeydown={(e) => e.key === "Enter" && select(s)}
+        onkeydown={(e) => e.key === "Enter" && store.activate(s.key)}
         onauxclick={(e) => e.button === 1 && close(s)}
       >
-        <span class="dot {s.status}"></span>
+        <span class="dot {s.started ? s.status : 'dormant'}"></span>
         <span class="badge">{badge(s.profile)}</span>
         {#if editing === s.key}
           <input
@@ -225,22 +210,27 @@
   {/if}
 
   <div class="panes">
-    {#each sessions as s (s.key)}
-      <div class="pane" class:hidden={s.key !== active}>
-        <Terminal
-          active={s.key === active}
-          dark={appearance.dark}
-          fontSize={settings.terminalFontSize}
-          command={s.profile.command || null}
-          {isShortcut}
-          onoutput={() => output(s.key)}
-          onbell={() => flag(s.key)}
-          ontitle={(t) => (s.title = t)}
-          onexit={() => (s.status = "exited")}
-        />
-      </div>
+    <!-- Every started session stays mounted (other folders' too) so it keeps
+         running. Creation order, so reordering tabs never moves a terminal. -->
+    {#each panes as s (s.key)}
+      {#if s.started}
+        <div class="pane" class:hidden={s.folder !== store.current || s.key !== store.active}>
+          <Terminal
+            active={s.folder === store.current && s.key === store.active}
+            dark={appearance.dark}
+            fontSize={settings.terminalFontSize}
+            cwd={s.folder}
+            command={(s.resume && s.profile.resume) || s.profile.command || null}
+            {isShortcut}
+            onoutput={() => store.output(s.key, performance.now())}
+            onsignal={(sig) => signal(s.key, sig)}
+            ontitle={(t) => (s.title = t)}
+            onexit={() => store.exited(s.key)}
+          />
+        </div>
+      {/if}
     {/each}
-    {#if sessions.length === 0}
+    {#if store.visible.length === 0}
       <div class="empty">
         {#each settings.profiles as p (p.id)}
           <button onclick={() => add(p)}>New {p.name} session</button>
@@ -280,6 +270,10 @@
     cursor: default;
     white-space: nowrap;
     flex: none;
+  }
+  .tab.dragging {
+    opacity: 0.6;
+    cursor: grabbing;
   }
   .tab.active {
     background: var(--term-bg);
@@ -323,6 +317,10 @@
   .dot.attention {
     border: 0;
     background: #d29922;
+  }
+  .dot.dormant {
+    border-style: dotted;
+    opacity: 0.6;
   }
   .dot.exited {
     border-style: dashed;

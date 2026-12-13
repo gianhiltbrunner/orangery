@@ -8,9 +8,13 @@
   import Splitter from "./lib/Splitter.svelte";
   import Sessions from "./lib/Sessions.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import Workspaces from "./lib/Workspaces.svelte";
   import { Settings } from "./lib/settings.svelte";
-  import { openRoot } from "./lib/ipc";
+  import { loadState, openRoot, saveState } from "./lib/ipc";
+  import { notifyUser, setBadge } from "./lib/notify";
   import { basename } from "./lib/paths";
+  import { Reveal } from "./lib/reveal.svelte";
+  import { parseSaved, sessionLabel, SessionStore } from "./lib/session-store.svelte";
   import { load, save } from "./lib/storage";
   import { appearance } from "./lib/theme.svelte";
 
@@ -29,23 +33,42 @@
   let main: HTMLElement;
   let sessions = $state<Sessions>();
   const changes = new Changes();
+  const reveal = new Reveal();
   const settings = new Settings();
+  const store = new SessionStore();
   let showSettings = $state(false);
 
+  store.onattention = (s, message) => {
+    if (!settings.notifications) return;
+    const where = s.folder ? ` · ${basename(s.folder)}` : "";
+    notifyUser(`${sessionLabel(s)}${where}`, message);
+  };
+
+  /** Shows `path` in the tree and its sessions in the tab bar. */
   async function setRoot(path: string) {
     try {
       root = await openRoot(path);
       selected = null;
       error = null;
-      save("lastRoot", root);
+      if (!store.setCurrent(root) && ready) openStartup();
     } catch (e) {
       error = `Could not open ${path}: ${e}`;
     }
   }
 
+  function openStartup() {
+    const p = settings.profile(settings.startup);
+    if (p) store.add(p, store.current);
+  }
+
   async function pickFolder() {
     const path = await open({ directory: true, multiple: false, defaultPath: root ?? undefined });
     if (typeof path === "string") await setRoot(path);
+  }
+
+  function openFile(path: string) {
+    selected = path;
+    reveal.show(path);
   }
 
   function dragTree(dx: number) {
@@ -76,6 +99,35 @@
     }
   }
 
+  async function restore() {
+    await settings.load();
+    appearance.set(settings.theme);
+    let saved = null;
+    try {
+      saved = parseSaved(await loadState("sessions"));
+    } catch {
+      // Start fresh rather than fail on a damaged sessions file.
+    }
+    if (saved) store.restore(saved);
+    // Older builds kept the last folder in localStorage.
+    const last = saved?.root ?? load<string | null>("lastRoot", null);
+    if (last && settings.reopenLastFolder) await setRoot(last);
+    if (!root) store.setCurrent(null);
+    if (store.visible.length === 0) openStartup();
+    ready = true;
+  }
+
+  // Save open tabs (debounced) so they come back after a restart.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    if (!ready) return;
+    const state = store.serialize();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveState("sessions", state).catch(() => {}), 300);
+  });
+
+  $effect(() => setBadge(store.attentionCount()));
+
   onMount(() => {
     const unlisten = listen<string[]>("fs-changed", (e) => {
       changes.apply(e.payload);
@@ -83,25 +135,25 @@
     });
     // The native macOS menu's "Settings…" item.
     const unlistenMenu = listen("open-settings", () => (showSettings = true));
-    const last = load<string | null>("lastRoot", null);
-    settings.load().then(async () => {
-      appearance.set(settings.theme);
-      if (last && settings.reopenLastFolder) await setRoot(last);
-      if (!root && settings.reopenLastFolder) save("lastRoot", null);
-      ready = true;
-    });
+    const timer = setInterval(() => store.tick(performance.now()), 500);
+    store.setWindowFocused(document.hasFocus());
+    restore();
     return () => {
+      clearInterval(timer);
       unlisten.then((f) => f());
       unlistenMenu.then((f) => f());
     };
   });
 
-  const folderName = $derived(root ? basename(root) : "");
-  const folder = $derived(folderName || "~");
   const treeKey = isMac ? "⌘B" : "Ctrl+Shift+B";
+  const elsewhere = $derived(store.list.some((s) => s.folder !== store.current && s.status === "attention"));
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window
+  onkeydown={onKey}
+  onfocus={() => store.setWindowFocused(true)}
+  onblur={() => store.setWindowFocused(false)}
+/>
 
 {#if showSettings}
   <SettingsDialog {settings} onclose={() => (showSettings = false)} />
@@ -117,19 +169,23 @@
 <div class="app">
   {#if treeHidden}
     <nav class="rail">
-      <button class="icon" onclick={toggleTree} title="Show files ({treeKey})">{@render sidebarIcon()}</button>
+      <button class="icon" onclick={toggleTree} title="Show files ({treeKey})">
+        {@render sidebarIcon()}
+        {#if elsewhere}<span class="flag" title="Another folder needs you"></span>{/if}
+      </button>
     </nav>
   {/if}
   <!-- Hidden rather than unmounted, so expanded folders survive a toggle. -->
   <aside class="sidebar" class:hidden={treeHidden} style:width="{treeWidth}px">
     <header class="bar">
-      <span class="title" title={root ?? ""}>{folderName || "No folder"}</span>
-      <button class="link" onclick={pickFolder} title="Open folder ({isMac ? '⌘O' : 'Ctrl+Shift+O'})">Open…</button>
+      <Workspaces {store} {root} onswitch={setRoot} onopen={pickFolder} />
       <button class="icon" onclick={toggleTree} title="Hide files ({treeKey})">{@render sidebarIcon()}</button>
     </header>
     <div class="scroll">
       {#if root}
-        <FileTree {root} {selected} {changes} onselect={(p) => (selected = p)} />
+        {#key root}
+          <FileTree {root} {selected} {changes} {reveal} onselect={(p) => (selected = p)} />
+        {/key}
       {:else if ready}
         <div class="empty">
           <button onclick={pickFolder}>Open folder</button>
@@ -148,7 +204,7 @@
     {/if}
     {#if root && selected}
       <section class="preview">
-        <Preview {root} path={selected} {version} onopen={(p) => (selected = p)} onclose={() => (selected = null)} />
+        <Preview {root} path={selected} {version} onopen={openFile} onclose={() => (selected = null)} />
       </section>
 
       <Splitter axis="y" ondrag={dragTerm} ondone={() => save("termHeight", termHeight)} />
@@ -157,7 +213,7 @@
     <!-- With no file open, the sessions take the whole column. -->
     <section class="term" class:full={!selected} style:height={selected ? `${termHeight}px` : null}>
       {#if ready}
-        <Sessions bind:this={sessions} {folder} {settings} onsettings={() => (showSettings = true)} />
+        <Sessions bind:this={sessions} {store} {settings} onsettings={() => (showSettings = true)} />
       {/if}
     </section>
   </main>
@@ -184,23 +240,6 @@
     border-bottom: 1px solid var(--border);
     flex: none;
   }
-  .title {
-    flex: 1;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .link {
-    border: 0;
-    background: none;
-    color: var(--muted);
-    font: inherit;
-    cursor: pointer;
-  }
-  .link:hover {
-    color: var(--fg);
-  }
   .sidebar.hidden {
     display: none;
   }
@@ -218,6 +257,18 @@
   .icon:hover {
     color: var(--fg);
     background: var(--hover);
+  }
+  .rail .icon {
+    position: relative;
+  }
+  .flag {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #d29922;
   }
   .rail {
     flex: none;
