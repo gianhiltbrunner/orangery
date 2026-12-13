@@ -102,17 +102,26 @@ pub fn serve(registry: Arc<Registry>, host: Arc<dyn Host>) -> anyhow::Result<u16
 async fn handle_http(registry: &Registry, host: &dyn Host, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let header = |name: header::HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
-    // Browsers attach Origin; refuse cross-site pages (DNS rebinding).
-    if header(header::ORIGIN).is_some_and(|o| !is_local_origin(o)) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let token = header(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-    let Some(client) = registry.get(token) else { return StatusCode::UNAUTHORIZED.into_response() };
-    if parts.method != Method::POST {
+    let client = registry.get(token);
+    let rejection = if header(header::ORIGIN).is_some_and(|o| !is_local_origin(o)) {
+        // Browsers attach Origin; refuse cross-site pages (DNS rebinding).
+        Some(StatusCode::FORBIDDEN)
+    } else if client.is_none() {
+        Some(StatusCode::UNAUTHORIZED)
+    } else if parts.method != Method::POST {
         // No server-initiated stream: we never send requests to the client.
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        Some(StatusCode::METHOD_NOT_ALLOWED)
+    } else {
+        None
+    };
+    // Read the body even when rejecting: closing with unread data makes some
+    // systems (Windows) reset the connection, and the client loses the reply.
+    let read = axum::body::to_bytes(body, MAX_BODY).await;
+    if let Some(code) = rejection {
+        return code.into_response();
     }
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+    let (Some(client), Ok(bytes)) = (client, read) else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else { return StatusCode::BAD_REQUEST.into_response() };

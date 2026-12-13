@@ -194,6 +194,11 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
 /// Resolves a file to write: an existing one must canonicalize inside `root`;
 /// a missing one (deleted since it was opened) must have its folder inside.
 pub fn resolve_writable(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    // Windows collapses `..` before checking existence (`missing/..` "exists"
+    // as its parent), so refuse it outright: a file to write never needs it.
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "path contains .."));
+    }
     if path.exists() {
         return resolve_within(root, path);
     }
@@ -549,7 +554,7 @@ mod tests {
         let sub = list_dir(&root.join("sub")).unwrap();
         assert_eq!(
             sub,
-            [Entry { name: "a.txt".into(), path: root.join("sub/a.txt").to_string_lossy().into(), is_dir: false }]
+            [Entry { name: "a.txt".into(), path: root.join("sub").join("a.txt").to_string_lossy().into(), is_dir: false }]
         );
         assert_eq!(names(root), ["sub", ".hidden"], "dotfiles are listed");
     }
