@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Changes } from "./changes.svelte";
   import { git, statusLetter } from "./git-status.svelte";
   import { isInside, type Reveal } from "./reveal.svelte";
@@ -45,27 +46,34 @@
   }
 
   // Expand toward a revealed file; children run this too as they mount.
+  // `open`/`children` are read untracked: this runs per reveal, so the user
+  // can still collapse the folder afterwards.
   $effect(() => {
     reveal.tick;
     const target = reveal.path;
     if (!target) return;
     if (entry.isDir && isInside(target, entry.path)) {
-      if (!open) {
-        open = true;
-        if (children === null) load();
-      }
+      untrack(() => {
+        if (!open) {
+          open = true;
+          if (children === null) load();
+        }
+      });
     } else if (target === entry.path) {
       row.scrollIntoView({ block: "nearest" });
     }
   });
 
   // Re-list when the watcher reports a change directly inside this folder.
-  // A closed folder just drops its cache and re-lists on next open.
+  // A closed folder just drops its cache and re-lists on next open. Runs per
+  // change batch only, not again when the folder is toggled.
   $effect(() => {
     changes.tick;
     if (!changes.dirs.has(entry.path)) return;
-    if (open) load();
-    else children = null;
+    untrack(() => {
+      if (open) load();
+      else children = null;
+    });
   });
 </script>
 

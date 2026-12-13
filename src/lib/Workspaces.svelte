@@ -69,7 +69,7 @@
   >
     <span class="name">{root ? basename(root) : "No folder"}</span>
     {#if elsewhere}
-      <span class="flag" title="{elsewhere} other folder{elsewhere === 1 ? '' : 's'} need you"></span>
+      <span class="flag" title={elsewhere === 1 ? "1 other folder needs you" : `${elsewhere} other folders need you`}></span>
     {/if}
     <span class="caret">▾</span>
   </button>

@@ -11,6 +11,7 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - `npm run tauri dev` — run the app
 - `npm run check` — svelte-check / TS
 - `npm test` — Vitest unit tests
+- `npm run coverage` — Vitest with v8 coverage and the `src/lib` thresholds (DOM tests opt in with `// @vitest-environment happy-dom`)
 - `cd src-tauri && cargo test` — Rust unit tests
 
 ## Rules

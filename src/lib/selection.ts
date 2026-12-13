@@ -12,11 +12,12 @@ export function selectedLines(root: Element): { start: number; end: number; text
 
   const lines = [...root.querySelectorAll(".line")];
   if (lines.length) {
-    const start = lineIndex(lines, range.startContainer, range.startOffset, false);
-    let end = lineIndex(lines, range.endContainer, range.endOffset, true);
+    const [start] = lineIndex(lines, range.startContainer, range.startOffset, false);
+    let [end, inLine] = lineIndex(lines, range.endContainer, range.endOffset, true);
     if (start < 0 || end < 0) return null;
-    // A selection ending at the very start of a line doesn't include it.
-    if (end > start && range.toString().endsWith("\n")) end--;
+    // A selection ending at the very start of a line doesn't include it. (An
+    // end between lines already resolved to the line before.)
+    if (end > start && inLine && range.toString().endsWith("\n")) end--;
     return { start: start + 1, end: end + 1, text };
   }
 
@@ -30,16 +31,17 @@ export function selectedLines(root: Element): { start: number; end: number; text
   return { start, end: start + span - 1, text };
 }
 
-function lineIndex(lines: Element[], node: Node, offset: number, isEnd: boolean) {
+/** Index of the line at a range boundary, and whether the boundary is inside that line. */
+function lineIndex(lines: Element[], node: Node, offset: number, isEnd: boolean): [number, boolean] {
   let el: Node | null = node.nodeType === Node.ELEMENT_NODE ? (node.childNodes[offset] ?? node) : node;
   const line = (el instanceof Element ? el : el?.parentElement)?.closest(".line");
-  if (line) return lines.indexOf(line);
+  if (line) return [lines.indexOf(line), true];
   // Between lines (on the "\n" text node Shiki puts between them): use the
   // neighbouring line in the direction of the selection.
   while (el && !(el instanceof Element && el.classList.contains("line"))) {
     el = isEnd ? el.previousSibling : el.nextSibling;
   }
-  return el ? lines.indexOf(el as Element) : -1;
+  return [el ? lines.indexOf(el as Element) : -1, false];
 }
 
 /** `@path#L3-5` style mention, relative to `folder` when inside it. */
