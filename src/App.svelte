@@ -9,7 +9,7 @@
   import Splitter from "./lib/Splitter.svelte";
   import Sessions from "./lib/Sessions.svelte";
   import Workspaces from "./lib/Workspaces.svelte";
-  import { Settings } from "./lib/settings.svelte";
+  import { Settings, upgradeSnapshot } from "./lib/settings.svelte";
   import {
     loadState,
     openRoot,
@@ -228,7 +228,12 @@
     } catch {
       // Start fresh rather than fail on a damaged sessions file.
     }
-    if (saved) store.restore(saved);
+    if (saved) {
+      // Tabs keep a copy of the profile they were opened with; bring copies
+      // of old built-in defaults up to date (e.g. resume's fresh-start fallback).
+      saved.sessions = saved.sessions.map((s) => ({ ...s, profile: upgradeSnapshot(s.profile) }));
+      store.restore(saved);
+    }
     // Older builds kept the last folder in localStorage.
     const last = saved?.root ?? load<string | null>("lastRoot", null);
     if (last && settings.reopenLastFolder) await setRoot(last);

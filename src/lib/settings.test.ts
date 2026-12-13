@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, normalize } from "./settings.svelte";
+import { DEFAULTS, normalize, upgradeSnapshot } from "./settings.svelte";
 
 describe("settings", () => {
   it("fills defaults for a missing file", () => {
@@ -55,6 +55,19 @@ describe("settings", () => {
     });
     expect(s.profiles[0].resume).toBe('pi --continue -e "$PITWALL_PI_EXTENSION" || pi -e "$PITWALL_PI_EXTENSION"');
     expect(s.profiles[0].enabled).toBe(true);
+  });
+
+  it("upgrades saved tabs that still carry an old built-in resume command", () => {
+    const old = {
+      name: "Claude",
+      command: 'claude --mcp-config "$PITWALL_MCP_CONFIG"',
+      resume: 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"',
+    };
+    expect(upgradeSnapshot(old).resume).toBe(
+      'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
+    );
+    const custom = { name: "Mine", command: "claude --model opus", resume: "claude --continue" };
+    expect(upgradeSnapshot(custom)).toBe(custom);
   });
 
   it("leaves customised built-ins alone", () => {

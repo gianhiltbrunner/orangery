@@ -154,6 +154,20 @@ export function normalize(raw: unknown): SettingsData {
 }
 
 /**
+ * A saved tab's command/resume pair, upgraded if it is an earlier default of
+ * a built-in (tabs keep a copy of the profile they were opened with).
+ */
+export function upgradeSnapshot<T extends { command: string; resume: string }>(p: T): T {
+  for (const [id, old] of Object.entries(PREVIOUS_DEFAULTS)) {
+    const now = BUILTIN_PROFILES.find((b) => b.id === id)!;
+    if (old.command.includes(p.command) && old.resume.includes(p.resume)) {
+      return { ...p, command: now.command, resume: now.resume };
+    }
+  }
+  return p;
+}
+
+/**
  * Upgrades a built-in the user never changed to its current commands. A
  * missing `resume` (files from before it existed) gets the built-in's default.
  */
