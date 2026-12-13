@@ -9,6 +9,11 @@
   --selected: rgba(9, 105, 218, 0.15);
   --term-bg: #ffffff;
   --link: #0969da;
+  --git-modified: #9a6700;
+  --git-added: #1a7f37;
+  --git-deleted: #cf222e;
+  --diff-added-bg: rgba(46, 160, 67, 0.15);
+  --diff-removed-bg: rgba(248, 81, 73, 0.15);
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
@@ -27,6 +32,11 @@
     --selected: rgba(55, 148, 255, 0.25);
     --term-bg: #1e1e1e;
     --link: #4493f8;
+    --git-modified: #d29922;
+    --git-added: #3fb950;
+    --git-deleted: #f85149;
+    --diff-added-bg: rgba(46, 160, 67, 0.2);
+    --diff-removed-bg: rgba(248, 81, 73, 0.2);
     color-scheme: dark;
   }
   /* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
@@ -46,6 +56,11 @@
   --selected: rgba(55, 148, 255, 0.25);
   --term-bg: #1e1e1e;
   --link: #4493f8;
+  --git-modified: #d29922;
+  --git-added: #3fb950;
+  --git-deleted: #f85149;
+  --diff-added-bg: rgba(46, 160, 67, 0.2);
+  --diff-removed-bg: rgba(248, 81, 73, 0.2);
   color-scheme: dark;
 }
 :root[data-theme="dark"] .shiki,

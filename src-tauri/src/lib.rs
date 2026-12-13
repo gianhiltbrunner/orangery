@@ -1,5 +1,6 @@
 mod agents;
 mod fs;
+mod git;
 mod mcp;
 mod protocol;
 mod pty;
@@ -69,17 +70,24 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// Sets the opened folder: file commands and `pwfile://` are confined to it,
-/// and changes inside it are emitted as `fs-changed`.
+/// and changes inside it are emitted as `fs-changed` (plus `git-changed` for
+/// commits, staging and checkouts).
 #[tauri::command]
 fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
     let root = PathBuf::from(path).canonicalize().map_err(err)?;
     if !root.is_dir() {
         return Err("not a directory".into());
     }
-    let emitter = app.clone();
-    let watcher = fs::watch(&root, move |paths| {
-        let _ = emitter.emit("fs-changed", paths);
-    })
+    let (emitter, git_emitter) = (app.clone(), app.clone());
+    let watcher = fs::watch(
+        &root,
+        move |paths| {
+            let _ = emitter.emit("fs-changed", paths);
+        },
+        move || {
+            let _ = git_emitter.emit("git-changed", ());
+        },
+    )
     .map_err(err)?;
     *state.watcher.lock().unwrap() = Some(watcher);
     let shown = root.to_string_lossy().into_owned();
@@ -99,6 +107,40 @@ fn read_text(state: State<AppState>, path: String) -> Result<fs::TextFile, Strin
     let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
     let file = fs::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
     fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
+}
+
+/// Saves an edit from the preview. `expected` is the token from `read_text`;
+/// `None` overwrites whatever is on disk.
+#[tauri::command]
+fn write_text(
+    state: State<AppState>,
+    path: String,
+    contents: String,
+    expected: Option<String>,
+) -> Result<fs::WriteResult, String> {
+    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let file = fs::resolve_writable(&root, &PathBuf::from(path)).map_err(err)?;
+    if file.is_dir() {
+        return Err("is a directory".into());
+    }
+    fs::write_text(&file, &contents, expected.as_deref()).map_err(err)
+}
+
+/// Uncommitted changes in the open folder. Git runs off the main thread.
+#[tauri::command]
+async fn git_status(state: State<'_, AppState>) -> Result<Vec<git::Change>, String> {
+    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    tauri::async_runtime::spawn_blocking(move || git::status(&root)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::FileDiff, String> {
+    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let file = git::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || git::file_diff(&root, &file, MAX_TEXT_BYTES as u64))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -257,6 +299,9 @@ pub fn run() {
             open_root,
             list_dir,
             read_text,
+            write_text,
+            git_status,
+            file_diff,
             load_state,
             save_state,
             set_selection,

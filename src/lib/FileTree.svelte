@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Changes } from "./changes.svelte";
+  import { git } from "./git-status.svelte";
   import type { Reveal } from "./reveal.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
@@ -37,6 +38,16 @@
   $effect(() => {
     changes.tick;
     if (changes.dirs.has(root)) load(root);
+  });
+
+  // Git status for the change markers: now, after commits/checkouts (inside
+  // `git`), and coalesced after file changes rather than on every burst.
+  $effect(() => git.open(root));
+  let initial = true;
+  $effect(() => {
+    changes.tick;
+    if (initial) initial = false;
+    else git.schedule();
   });
 </script>
 

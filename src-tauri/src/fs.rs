@@ -1,5 +1,5 @@
-//! Directory listing for the lazy file tree, capped text reads for the
-//! preview, and a debounced watcher on the opened folder.
+//! Directory listing for the lazy file tree, capped text reads and atomic
+//! writes for the preview, and a debounced watcher on the opened folder.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -70,13 +70,27 @@ pub struct TextFile {
     pub size: u64,
     pub truncated: bool,
     pub binary: bool,
+    /// Identifies this version on disk; `write_text` refuses to overwrite a
+    /// file whose token has changed since.
+    pub token: String,
+}
+
+/// Modification time (ns) and size: changes whenever the file is rewritten.
+pub fn version_token(meta: &std::fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{mtime}-{}", meta.len())
 }
 
 /// Reads at most `max_bytes` of `path` as text. Files with a NUL byte in the
 /// first 8 KB are reported as binary with no text.
 pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextFile> {
     let file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
+    let meta = file.metadata()?;
+    let size = meta.len();
     let mut buf = Vec::with_capacity(max_bytes.min(size as usize));
     file.take(max_bytes as u64).read_to_end(&mut buf)?;
     let binary = buf[..buf.len().min(8192)].contains(&0);
@@ -85,7 +99,77 @@ pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextFile> {
         size,
         truncated: size > buf.len() as u64,
         binary,
+        token: version_token(&meta),
     })
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum WriteResult {
+    Saved { token: String },
+    /// The file changed (or vanished) since `expected` was read; nothing written.
+    Conflict,
+}
+
+/// Replaces `path` with `contents` atomically (temp file in the same folder,
+/// then rename), keeping its permissions. With `expected`, refuses unless the
+/// file on disk still has that token. `path` must already be confined to the
+/// open folder (see [`resolve_writable`]).
+pub fn write_text(path: &Path, contents: &str, expected: Option<&str>) -> std::io::Result<WriteResult> {
+    let current = match std::fs::metadata(path) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(expected) = expected {
+        if current.as_ref().map(version_token).as_deref() != Some(expected) {
+            return Ok(WriteResult::Conflict);
+        }
+    }
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("no file name"))?.to_string_lossy();
+    let (tmp, mut file) = create_temp(dir, &name)?;
+    let written = (|| {
+        use std::io::Write;
+        file.write_all(contents.as_bytes())?;
+        if let Some(m) = &current {
+            file.set_permissions(m.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(WriteResult::Saved { token: version_token(&std::fs::metadata(path)?) })
+}
+
+/// A new hidden file next to the target, named so it can't collide.
+fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.pitwall-{}-{n}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Resolves a file to write: an existing one must canonicalize inside `root`;
+/// a missing one (deleted since it was opened) must have its folder inside.
+pub fn resolve_writable(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    if path.exists() {
+        return resolve_within(root, path);
+    }
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("no file name"))?;
+    let dir = resolve_within(root, path.parent().unwrap_or(Path::new("")))?;
+    Ok(dir.join(name))
 }
 
 pub type Watcher = Debouncer<RecommendedWatcher, RecommendedCache>;
@@ -95,12 +179,22 @@ pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(75);
 
 /// Watches `root` recursively and calls `on_change` with the changed paths,
 /// skipping `.git` internals and anything git would ignore, so the watcher
-/// agrees with the tree.
-pub fn watch(root: &Path, on_change: impl Fn(Vec<String>) + Send + 'static) -> anyhow::Result<Watcher> {
+/// agrees with the tree. `on_git` hears about commits, staging and checkouts
+/// (the root repo's index, HEAD and refs), which change `git status` without
+/// touching the work tree.
+pub fn watch(
+    root: &Path,
+    on_change: impl Fn(Vec<String>) + Send + 'static,
+    on_git: impl Fn() + Send + 'static,
+) -> anyhow::Result<Watcher> {
     let mut ignores = IgnoreStack::new(root);
+    let git_dir = root.join(".git");
     let mut debouncer = new_debouncer(WATCH_DEBOUNCE, None, move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
         let changed: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
+        if changed.iter().any(|p| is_git_state(&git_dir, p)) {
+            on_git();
+        }
         for p in &changed {
             if p.file_name().is_some_and(|n| n == ".gitignore") {
                 ignores.invalidate(p.parent().unwrap_or(p));
@@ -117,6 +211,14 @@ pub fn watch(root: &Path, on_change: impl Fn(Vec<String>) + Send + 'static) -> a
     })?;
     debouncer.watch(root, RecursiveMode::Recursive)?;
     Ok(debouncer)
+}
+
+fn is_git_state(git_dir: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(git_dir) else { return false };
+    if path.extension().is_some_and(|e| e == "lock") {
+        return false;
+    }
+    rel == Path::new("index") || rel == Path::new("HEAD") || rel == Path::new("packed-refs") || rel.starts_with("refs")
 }
 
 /// Git's ignore rules for paths under `root`: the global excludes file,
@@ -240,6 +342,77 @@ mod tests {
     }
 
     #[test]
+    fn writes_atomically_and_refuses_stale_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        fs::write(&path, "one").unwrap();
+        let loaded = read_text(&path, 1024).unwrap();
+
+        let WriteResult::Saved { token } = write_text(&path, "two", Some(&loaded.token)).unwrap() else {
+            panic!("expected save")
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(read_text(&path, 1024).unwrap().token, token);
+        // The old token no longer matches what is on disk.
+        assert_eq!(write_text(&path, "three", Some(&loaded.token)).unwrap(), WriteResult::Conflict);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        // Someone else rewrote it: same size, but a new token.
+        std::thread::sleep(Duration::from_millis(10));
+        fs::write(&path, "TWO").unwrap();
+        assert_eq!(write_text(&path, "mine", Some(&token)).unwrap(), WriteResult::Conflict);
+        // No token: overwrite whatever is there.
+        assert!(matches!(write_text(&path, "mine", None).unwrap(), WriteResult::Saved { .. }));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        // No temp files left behind.
+        assert_eq!(names(tmp.path()), ["a.txt"]);
+    }
+
+    #[test]
+    fn write_conflicts_when_file_was_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        fs::write(&path, "x").unwrap();
+        let token = read_text(&path, 1024).unwrap().token;
+        fs::remove_file(&path).unwrap();
+        assert_eq!(write_text(&path, "y", Some(&token)).unwrap(), WriteResult::Conflict);
+        assert!(matches!(write_text(&path, "y", None).unwrap(), WriteResult::Saved { .. }));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "y");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("run.sh");
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        write_text(&path, "#!/bin/sh\necho hi\n", None).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o750);
+    }
+
+    #[test]
+    fn writable_paths_stay_inside_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        assert_eq!(resolve_writable(&root, &root.join("sub/new.txt")).unwrap(), root.join("sub/new.txt"));
+        assert!(resolve_writable(&root, &root.join("../evil.txt")).is_err());
+        assert!(resolve_writable(&root, &root.join("missing/x.txt")).is_err());
+    }
+
+    #[test]
+    fn recognizes_git_state_files() {
+        let git = Path::new("/r/.git");
+        assert!(is_git_state(git, Path::new("/r/.git/index")));
+        assert!(is_git_state(git, Path::new("/r/.git/HEAD")));
+        assert!(is_git_state(git, Path::new("/r/.git/refs/heads/main")));
+        assert!(!is_git_state(git, Path::new("/r/.git/index.lock")));
+        assert!(!is_git_state(git, Path::new("/r/.git/objects/ab/cdef")));
+        assert!(!is_git_state(git, Path::new("/r/src/index")));
+    }
+
+    #[test]
     fn filters_git_internals_and_ignored_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -284,9 +457,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let _w = watch(&root, move |paths| {
-            let _ = tx.send(paths);
-        })
+        let _w = watch(
+            &root,
+            move |paths| {
+                let _ = tx.send(paths);
+            },
+            || {},
+        )
         .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         fs::write(root.join("new.txt"), "x").unwrap();
