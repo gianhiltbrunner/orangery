@@ -1,23 +1,39 @@
 <script lang="ts">
+  import type { Changes } from "./changes.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
 
   let {
     root,
     selected,
+    changes,
     onselect,
-  }: { root: string; selected: string | null; onselect: (path: string) => void } = $props();
+  }: {
+    root: string;
+    selected: string | null;
+    changes: Changes;
+    onselect: (path: string) => void;
+  } = $props();
 
   let entries = $state<Entry[]>([]);
   let error = $state<string | null>(null);
 
-  $effect(() => {
-    const dir = root;
-    error = null;
+  function load(dir: string) {
     listDir(dir).then(
-      (list) => dir === root && (entries = list),
+      (list) => {
+        if (dir !== root) return;
+        entries = list;
+        error = null;
+      },
       (e) => (error = String(e)),
     );
+  }
+
+  $effect(() => load(root));
+
+  $effect(() => {
+    changes.tick;
+    if (changes.dirs.has(root)) load(root);
   });
 </script>
 
@@ -26,7 +42,7 @@
     <div class="note">{error}</div>
   {:else}
     {#each entries as entry (entry.path)}
-      <TreeNode {entry} depth={0} {selected} {onselect} />
+      <TreeNode {entry} depth={0} {selected} {changes} {onselect} />
     {/each}
   {/if}
 </div>

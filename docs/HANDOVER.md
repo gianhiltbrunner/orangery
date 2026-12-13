@@ -1,5 +1,9 @@
 # Handover: Minimal Claude Code Workbench (Tauri 2)
 
+> **Changes since this handover (Dec 2026):**
+> - **Multiple sessions** are in scope: terminal tabs run in parallel, each showing whether it's working, idle, or finished/waiting (output went quiet or the terminal rang its bell).
+> - **Vendor independent:** sessions come from user-defined *profiles* (name + command, e.g. `claude`, `codex`, `aider`). The command is typed into a login shell. Profiles live in `<app config dir>/settings.json`. Claude Code is a default profile, not a requirement.
+
 ## Goal
 A small, very snappy, free and open-source desktop app that replaces VS Code for one workflow:
 - **Left:** file tree of an opened folder

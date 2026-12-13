@@ -1,10 +1,12 @@
 # Claude Workbench
 
-A small, snappy, open-source desktop app for one workflow: browse a folder, preview files read-only, and run Claude Code in a real terminal next to them. Claude Code does the editing; the app shows the results live.
+A small, snappy, open-source desktop app for one workflow: browse a folder, preview files read-only, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
 
-- **Left:** file tree (respects `.gitignore`)
-- **Center:** read-only preview (code, Markdown, PDF, images)
-- **Bottom:** terminal (PTY + xterm.js) where you run `claude`
+- **Left:** file tree (respects `.gitignore`), updates live
+- **Center:** read-only preview (code, Markdown, PDF, images), reloads when files change
+- **Bottom:** terminal tabs, one per session, running in parallel. Each session comes from a profile you define (⚙ in the tab bar): a name and a command typed into your login shell.
+
+Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **T** new session from the first profile, **1–9** switch session, **,** edit profiles.
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.
 

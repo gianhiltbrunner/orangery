@@ -1,4 +1,14 @@
-const COMMANDS: &[&str] = &["open_root", "list_dir", "pty_spawn", "pty_write", "pty_resize", "pty_kill"];
+const COMMANDS: &[&str] = &[
+    "open_root",
+    "list_dir",
+    "read_text",
+    "load_settings",
+    "save_settings",
+    "pty_spawn",
+    "pty_write",
+    "pty_resize",
+    "pty_kill",
+];
 
 fn main() {
     // Declaring the app's commands makes them deny-by-default; capabilities opt in.

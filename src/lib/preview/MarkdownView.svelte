@@ -1,0 +1,113 @@
+<script lang="ts">
+  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { dirname, resolvePath } from "../paths";
+
+  let {
+    path,
+    text,
+    onopen,
+  }: { path: string; text: string; onopen: (path: string) => void } = $props();
+
+  let html = $state("");
+
+  const isExternal = (href: string) => /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//");
+
+  async function render(src: string, file: string) {
+    const [{ default: MarkdownIt }, hl] = await Promise.all([
+      import("markdown-it"),
+      import("../highlight"),
+    ]);
+    const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
+    const tokens = md.parse(src, {});
+    const langs = tokens.filter((t) => t.type === "fence").map((t) => t.info.trim().split(/\s+/)[0]);
+    const highlighter = await hl.prepare(langs.filter(Boolean));
+    md.options.highlight = (code, lang) => (lang ? hl.toHtml(highlighter, code, lang) : "");
+
+    const dir = dirname(file);
+    const image = md.renderer.rules.image!;
+    md.renderer.rules.image = (toks, idx, opts, env, self) => {
+      const src = String(toks[idx].attrGet("src") ?? "");
+      if (src && !isExternal(src)) {
+        toks[idx].attrSet("src", convertFileSrc(resolvePath(dir, decodeURI(src.split("#")[0]))));
+      }
+      return image(toks, idx, opts, env, self);
+    };
+    return md.renderer.render(tokens, md.options, {});
+  }
+
+  $effect(() => {
+    let stale = false;
+    render(text, path).then((h) => !stale && (html = h));
+    return () => (stale = true);
+  });
+
+  // Never let the webview navigate; relative links open in the preview.
+  function click(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    if (href && !href.startsWith("#") && !isExternal(href)) {
+      onopen(resolvePath(dirname(path), decodeURI(href.split("#")[0])));
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<article class="markdown" onclick={click}>{@html html}</article>
+
+<style>
+  .markdown {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 16px 32px 48px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .markdown :global(h1),
+  .markdown :global(h2) {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--border);
+  }
+  .markdown :global(a) {
+    color: var(--link);
+  }
+  .markdown :global(code) {
+    font: 0.9em Menlo, "SF Mono", Consolas, monospace;
+    background: var(--panel);
+    padding: 0.15em 0.35em;
+    border-radius: 4px;
+  }
+  .markdown :global(pre) {
+    padding: 12px 16px;
+    border-radius: 6px;
+    overflow-x: auto;
+    background: var(--panel) !important;
+  }
+  .markdown :global(pre code) {
+    padding: 0;
+    background: none;
+    font-size: 12.5px;
+  }
+  .markdown :global(img) {
+    max-width: 100%;
+  }
+  .markdown :global(blockquote) {
+    margin: 0;
+    padding: 0 1em;
+    color: var(--muted);
+    border-left: 3px solid var(--border);
+  }
+  .markdown :global(table) {
+    border-collapse: collapse;
+  }
+  .markdown :global(th),
+  .markdown :global(td) {
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+  }
+  .markdown :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+</style>

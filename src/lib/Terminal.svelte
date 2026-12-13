@@ -7,7 +7,29 @@
   import "@xterm/xterm/css/xterm.css";
   import { ptyKill, ptyResize, ptySpawn, ptyWrite } from "./ipc";
 
+  let {
+    active,
+    command = null,
+    isShortcut = () => false,
+    onoutput,
+    onbell,
+    ontitle,
+    onexit,
+  }: {
+    active: boolean;
+    /** Typed into the shell once it starts, e.g. "claude". */
+    command?: string | null;
+    /** Key combos the app handles; xterm ignores them. */
+    isShortcut?: (e: KeyboardEvent) => boolean;
+    onoutput?: () => void;
+    onbell?: () => void;
+    ontitle?: (title: string) => void;
+    onexit?: () => void;
+  } = $props();
+
   let host: HTMLDivElement;
+  let term: Terminal | null = null;
+  let fit: FitAddon | null = null;
 
   const dark = {
     background: "#1e1e1e",
@@ -22,9 +44,17 @@
     selectionBackground: "#add6ff",
   };
 
+  // Hidden tabs keep their size, but refit and focus when shown.
+  $effect(() => {
+    if (active && term && fit) {
+      fit.fit();
+      term.focus();
+    }
+  });
+
   onMount(() => {
     const scheme = matchMedia("(prefers-color-scheme: dark)");
-    const term = new Terminal({
+    const t = new Terminal({
       fontFamily: 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
       fontSize: 13,
       cursorBlink: true,
@@ -33,58 +63,71 @@
       macOptionIsMeta: true,
       theme: scheme.matches ? dark : light,
     });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(host);
+    const f = new FitAddon();
+    t.loadAddon(f);
+    t.open(host);
+    t.attachCustomKeyEventHandler((e) => !isShortcut(e));
 
     try {
       const webgl = new WebglAddon();
       webgl.onContextLoss(() => webgl.dispose());
-      term.loadAddon(webgl);
+      t.loadAddon(webgl);
     } catch {
       // WebGL unavailable: xterm keeps its DOM renderer.
     }
 
-    fit.fit();
+    f.fit();
+    term = t;
+    fit = f;
 
     let id: number | null = null;
     let disposed = false;
 
-    const onScheme = () => (term.options.theme = scheme.matches ? dark : light);
+    const onScheme = () => (t.options.theme = scheme.matches ? dark : light);
     scheme.addEventListener("change", onScheme);
 
-    ptySpawn(term.cols, term.rows, (bytes) => term.write(bytes)).then(
+    ptySpawn(t.cols, t.rows, (bytes) => {
+      t.write(bytes);
+      onoutput?.();
+    }).then(
       (ptyId) => {
         if (disposed) return void ptyKill(ptyId);
         id = ptyId;
         // Catch up if the size changed while spawning.
-        ptyResize(ptyId, term.cols, term.rows);
+        ptyResize(ptyId, t.cols, t.rows);
+        // The PTY buffers this until the shell reads its first line.
+        if (command) ptyWrite(ptyId, `${command}\r`);
       },
-      (e) => term.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
+      (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
     );
 
     const unlistenExit = listen<number>("pty-exit", (e) => {
-      if (e.payload === id) term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
+      if (e.payload !== id) return;
+      t.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
+      onexit?.();
     });
 
-    term.onData((data) => id !== null && ptyWrite(id, data));
-    term.onResize(({ cols, rows }) => id !== null && ptyResize(id, cols, rows));
+    t.onData((data) => id !== null && ptyWrite(id, data));
+    t.onResize(({ cols, rows }) => id !== null && ptyResize(id, cols, rows));
+    t.onBell(() => onbell?.());
+    t.onTitleChange((title) => ontitle?.(title));
 
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => fit.fit());
+      frame = requestAnimationFrame(() => host.clientWidth > 0 && f.fit());
     });
     observer.observe(host);
-    term.focus();
+    if (active) t.focus();
 
     return () => {
       disposed = true;
       observer.disconnect();
       scheme.removeEventListener("change", onScheme);
-      unlistenExit.then((f) => f());
+      unlistenExit.then((u) => u());
       if (id !== null) ptyKill(id);
-      term.dispose();
+      t.dispose();
+      term = fit = null;
     };
   });
 </script>

@@ -86,6 +86,22 @@ pub fn run_batcher(rx: mpsc::Receiver<Vec<u8>>, mut batcher: Batcher, mut emit: 
     }
 }
 
+/// Set by a running Claude Code for its own children. If the app was launched
+/// from inside a Claude session they would leak into ours and make `claude`
+/// think it is a sub-session. User config like `CLAUDE_CODE_USE_BEDROCK` stays.
+const INHERITED_SESSION_VARS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
+
 /// The user's shell as an argv, started as a login shell so `claude` is on PATH.
 pub fn default_shell() -> Vec<String> {
     #[cfg(windows)]
@@ -129,6 +145,9 @@ impl PtyManager {
         let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
         cmd.cwd(cwd);
+        for var in INHERITED_SESSION_VARS {
+            cmd.env_remove(var);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "claude-workbench");
@@ -265,7 +284,8 @@ mod tests {
         let out = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sink = out.clone();
         mgr.spawn(
-            &["/bin/sh".into(), "-c".into(), "printf hello-pty".into()],
+            // The short sleep avoids racing the reader against an instant exit under load.
+            &["/bin/sh".into(), "-c".into(), "printf hello-pty:${CLAUDECODE:-unset}; sleep 0.2".into()],
             Path::new("/"),
             80,
             24,
@@ -274,6 +294,7 @@ mod tests {
         )
         .unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("hello-pty"));
+        // CLAUDECODE is stripped even when the test itself runs under Claude Code.
+        assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("hello-pty:unset"));
     }
 }

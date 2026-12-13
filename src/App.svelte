@@ -1,13 +1,20 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { Changes } from "./lib/changes.svelte";
   import FileTree from "./lib/FileTree.svelte";
+  import Preview from "./lib/Preview.svelte";
   import Splitter from "./lib/Splitter.svelte";
-  import Terminal from "./lib/Terminal.svelte";
+  import Sessions from "./lib/Sessions.svelte";
+  import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import { Settings } from "./lib/settings.svelte";
   import { openRoot } from "./lib/ipc";
+  import { basename } from "./lib/paths";
   import { load, save } from "./lib/storage";
 
   const MIN_TREE = 140;
+  const isMac = navigator.userAgent.includes("Mac");
   const MIN_PANE = 80;
 
   let treeWidth = $state(load("treeWidth", 260));
@@ -16,7 +23,12 @@
   let selected = $state<string | null>(null);
   let ready = $state(false);
   let error = $state<string | null>(null);
+  let version = $state(0);
   let main: HTMLElement;
+  let sessions = $state<Sessions>();
+  const changes = new Changes();
+  const settings = new Settings();
+  let showSettings = $state(false);
 
   async function setRoot(path: string) {
     try {
@@ -43,33 +55,46 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
+    if (sessions?.onKey(e)) return;
+    const mod = isMac ? e.metaKey : e.ctrlKey && e.shiftKey;
+    if (mod && e.code === "KeyO") {
       e.preventDefault();
       pickFolder();
     }
   }
 
-  onMount(async () => {
+  onMount(() => {
+    const unlisten = listen<string[]>("fs-changed", (e) => {
+      changes.apply(e.payload);
+      if (selected && changes.paths.has(selected)) version++;
+    });
     const last = load<string | null>("lastRoot", null);
-    if (last) await setRoot(last);
-    if (!root) save("lastRoot", null);
-    ready = true;
+    Promise.all([settings.load(), last ? setRoot(last) : null]).then(() => {
+      if (!root) save("lastRoot", null);
+      ready = true;
+    });
+    return () => unlisten.then((f) => f());
   });
 
-  const folderName = $derived(root?.split(/[\\/]/).filter(Boolean).pop() ?? "");
+  const folderName = $derived(root ? basename(root) : "");
+  const folder = $derived(folderName || "~");
 </script>
 
 <svelte:window onkeydown={onKey} />
+
+{#if showSettings}
+  <SettingsDialog {settings} onclose={() => (showSettings = false)} />
+{/if}
 
 <div class="app">
   <aside class="sidebar" style:width="{treeWidth}px">
     <header class="bar">
       <span class="title" title={root ?? ""}>{folderName || "No folder"}</span>
-      <button class="link" onclick={pickFolder} title="Open folder (⌘/Ctrl+O)">Open…</button>
+      <button class="link" onclick={pickFolder} title="Open folder ({isMac ? '⌘O' : 'Ctrl+Shift+O'})">Open…</button>
     </header>
     <div class="scroll">
       {#if root}
-        <FileTree {root} {selected} onselect={(p) => (selected = p)} />
+        <FileTree {root} {selected} {changes} onselect={(p) => (selected = p)} />
       {:else if ready}
         <div class="empty">
           <button onclick={pickFolder}>Open folder</button>
@@ -82,10 +107,10 @@
 
   <main bind:this={main}>
     <section class="preview">
-      {#if error}
-        <p class="note">{error}</p>
-      {:else if selected}
-        <p class="note">{selected}</p>
+      {#if error || settings.error}
+        <p class="note">{error ?? settings.error}</p>
+      {:else if root && selected}
+        <Preview {root} path={selected} {version} onopen={(p) => (selected = p)} />
       {:else}
         <p class="note">Select a file to preview it.</p>
       {/if}
@@ -95,9 +120,7 @@
 
     <section class="term" style:height="{termHeight}px">
       {#if ready}
-        {#key root}
-          <Terminal />
-        {/key}
+        <Sessions bind:this={sessions} {folder} {settings} onsettings={() => (showSettings = true)} />
       {/if}
     </section>
   </main>
@@ -158,7 +181,7 @@
   }
   .preview {
     flex: 1;
-    overflow: auto;
+    overflow: hidden;
     min-height: 0;
   }
   .term {

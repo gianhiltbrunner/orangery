@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Changes } from "./changes.svelte";
   import { listDir, type Entry } from "./ipc";
   import TreeNode from "./TreeNode.svelte";
 
@@ -6,25 +7,43 @@
     entry,
     depth,
     selected,
+    changes,
     onselect,
-  }: { entry: Entry; depth: number; selected: string | null; onselect: (path: string) => void } =
-    $props();
+  }: {
+    entry: Entry;
+    depth: number;
+    selected: string | null;
+    changes: Changes;
+    onselect: (path: string) => void;
+  } = $props();
 
   let open = $state(false);
   let children = $state<Entry[] | null>(null);
   let error = $state<string | null>(null);
 
-  async function toggle() {
-    if (!entry.isDir) return onselect(entry.path);
-    open = !open;
-    if (open && children === null) {
-      try {
-        children = await listDir(entry.path);
-      } catch (e) {
-        error = String(e);
-      }
+  async function load() {
+    try {
+      children = await listDir(entry.path);
+      error = null;
+    } catch (e) {
+      error = String(e);
     }
   }
+
+  function toggle() {
+    if (!entry.isDir) return onselect(entry.path);
+    open = !open;
+    if (open && children === null) load();
+  }
+
+  // Re-list when the watcher reports a change directly inside this folder.
+  // A closed folder just drops its cache and re-lists on next open.
+  $effect(() => {
+    changes.tick;
+    if (!changes.dirs.has(entry.path)) return;
+    if (open) load();
+    else children = null;
+  });
 </script>
 
 <button
@@ -42,7 +61,7 @@
     <div class="note" style:padding-left="{20 + (depth + 1) * 12}px">{error}</div>
   {:else if children}
     {#each children as child (child.path)}
-      <TreeNode entry={child} depth={depth + 1} {selected} {onselect} />
+      <TreeNode entry={child} depth={depth + 1} {selected} {changes} {onselect} />
     {/each}
   {/if}
 {/if}
@@ -61,6 +80,9 @@
     text-align: left;
     cursor: default;
     white-space: nowrap;
+  }
+  .row:focus:not(:focus-visible) {
+    outline: none;
   }
   .row:hover {
     background: var(--hover);

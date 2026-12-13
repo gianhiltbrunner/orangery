@@ -7,6 +7,7 @@
   --hover: rgba(0, 0, 0, 0.05);
   --selected: rgba(9, 105, 218, 0.15);
   --term-bg: #ffffff;
+  --link: #0969da;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
   color: var(--fg);
@@ -23,6 +24,7 @@
     --hover: rgba(255, 255, 255, 0.05);
     --selected: rgba(55, 148, 255, 0.25);
     --term-bg: #1e1e1e;
+    --link: #4493f8;
   }
 }
 
@@ -36,4 +38,12 @@ body,
 
 button {
   font: inherit;
+}
+
+/* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
+@media (prefers-color-scheme: dark) {
+  .shiki,
+  .shiki span {
+    color: var(--shiki-dark) !important;
+  }
 }

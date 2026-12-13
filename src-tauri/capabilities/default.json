@@ -6,8 +6,12 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-ask",
     "allow-open-root",
     "allow-list-dir",
+    "allow-read-text",
+    "allow-load-settings",
+    "allow-save-settings",
     "allow-pty-spawn",
     "allow-pty-write",
     "allow-pty-resize",

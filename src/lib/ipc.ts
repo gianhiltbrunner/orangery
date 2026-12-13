@@ -6,8 +6,16 @@ export interface Entry {
   isDir: boolean;
 }
 
+export interface TextFile {
+  text: string;
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+}
+
 export const openRoot = (path: string) => invoke<string>("open_root", { path });
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
+export const readText = (path: string) => invoke<TextFile>("read_text", { path });
 
 export function ptySpawn(cols: number, rows: number, onData: (bytes: Uint8Array) => void) {
   const channel = new Channel<ArrayBuffer>();

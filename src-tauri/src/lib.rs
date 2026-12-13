@@ -1,5 +1,6 @@
 mod fs;
 mod pty;
+mod settings;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -7,9 +8,13 @@ use std::sync::Mutex;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Emitter, Manager, State};
 
+/// Largest text file the preview reads in full.
+const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Default)]
 struct AppState {
     root: Mutex<Option<PathBuf>>,
+    watcher: Mutex<Option<fs::Watcher>>,
     ptys: pty::PtyManager,
 }
 
@@ -17,13 +22,22 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Sets the opened folder; all file commands are confined to it.
+/// Sets the opened folder: file commands and the asset protocol are confined
+/// to it, and changes inside it are emitted as `fs-changed`.
 #[tauri::command]
-fn open_root(state: State<AppState>, path: String) -> Result<String, String> {
+fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
     let root = PathBuf::from(path).canonicalize().map_err(err)?;
     if !root.is_dir() {
         return Err("not a directory".into());
     }
+    // The scope only grows; folders opened earlier this session stay readable.
+    app.asset_protocol_scope().allow_directory(&root, true).map_err(err)?;
+    let emitter = app.clone();
+    let watcher = fs::watch(&root, move |paths| {
+        let _ = emitter.emit("fs-changed", paths);
+    })
+    .map_err(err)?;
+    *state.watcher.lock().unwrap() = Some(watcher);
     let shown = root.to_string_lossy().into_owned();
     *state.root.lock().unwrap() = Some(root);
     Ok(shown)
@@ -34,6 +48,23 @@ fn list_dir(state: State<AppState>, path: String) -> Result<Vec<fs::Entry>, Stri
     let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
     let dir = fs::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
     fs::list_dir(&dir).map_err(err)
+}
+
+#[tauri::command]
+fn read_text(state: State<AppState>, path: String) -> Result<fs::TextFile, String> {
+    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let file = fs::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
+    fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
+}
+
+#[tauri::command]
+fn load_settings(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    settings::load(&app.path().app_config_dir().map_err(err)?).map_err(err)
+}
+
+#[tauri::command]
+fn save_settings(app: tauri::AppHandle, value: serde_json::Value) -> Result<(), String> {
+    settings::save(&app.path().app_config_dir().map_err(err)?, &value).map_err(err)
 }
 
 #[tauri::command]
@@ -95,8 +126,22 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        // A reload drops the frontend's handles, so its PTYs would be orphaned.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview.state::<AppState>().ptys.kill_all();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            open_root, list_dir, pty_spawn, pty_write, pty_resize, pty_kill
+            open_root,
+            list_dir,
+            read_text,
+            load_settings,
+            save_settings,
+            pty_spawn,
+            pty_write,
+            pty_resize,
+            pty_kill
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
