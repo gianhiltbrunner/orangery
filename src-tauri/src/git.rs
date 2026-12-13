@@ -90,7 +90,7 @@ fn toplevel(dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let s = String::from_utf8(out.stdout).ok()?;
-    PathBuf::from(s.trim_end_matches(['\n', '\r'])).canonicalize().ok()
+    dunce::canonicalize(PathBuf::from(s.trim_end_matches(['\n', '\r']))).ok()
 }
 
 /// `rel` with forward slashes, as git wants it in `HEAD:<path>`.
@@ -315,7 +315,7 @@ mod tests {
     /// A repo with one commit holding `files`.
     fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         run(&root, &["init", "-q"]);
         for (name, text) in files {
             let p = root.join(name);
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn normalises_missing_paths_inside_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         let weird = PathBuf::from(format!("{}/./src//gone.rs", root.display()));
         assert_eq!(resolve_within(&root, &weird).unwrap(), root.join("src").join("gone.rs"));
         assert!(resolve_within(&root, &root.join("../x.rs")).is_err());
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn missing_paths_must_stay_inside_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         assert!(resolve_within(&root, &root.join("gone/file.txt")).is_ok());
         assert!(resolve_within(&root, &root.join("gone/../../x")).is_err());
         assert!(resolve_within(&root, Path::new("relative.txt")).is_err());
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn empty_repo_without_commits() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         run(&root, &["init", "-q"]);
         fs::write(root.join("new.txt"), "a\nb\n").unwrap();
         fs::write(root.join("staged.txt"), "s\n").unwrap();

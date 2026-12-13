@@ -55,7 +55,9 @@ fn compare(a: &Entry, b: &Entry) -> Ordering {
 
 /// Canonicalizes `path` and checks it lies inside `root`.
 pub fn resolve_within(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
-    let resolved = path.canonicalize()?;
+    // dunce: Windows' std canonicalize returns `\\?\C:\…` paths, which other
+    // paths (watcher events, user input) never match.
+    let resolved = dunce::canonicalize(path)?;
     if resolved.starts_with(root) {
         Ok(resolved)
     } else {
@@ -353,7 +355,7 @@ mod tests {
     #[test]
     fn rejects_paths_outside_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         fs::create_dir(root.join("inner")).unwrap();
         assert!(resolve_within(&root, &root.join("inner")).is_ok());
         assert!(resolve_within(&root, &root.join("inner/..")).is_ok());
@@ -453,7 +455,7 @@ mod tests {
     #[test]
     fn writable_paths_stay_inside_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         fs::create_dir(root.join("sub")).unwrap();
         assert_eq!(resolve_writable(&root, &root.join("sub/new.txt")).unwrap(), root.join("sub/new.txt"));
         assert!(resolve_writable(&root, &root.join("../evil.txt")).is_err());
@@ -514,7 +516,7 @@ mod tests {
     #[test]
     fn watcher_reports_new_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let _w = watch(
             &root,
@@ -591,7 +593,7 @@ mod tests {
     fn symlinks_leaving_the_root_are_rejected() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         let root = base.join("root");
         fs::create_dir_all(root.join("inner")).unwrap();
         fs::write(base.join("secret.txt"), "s").unwrap();
@@ -617,7 +619,7 @@ mod tests {
     fn writing_a_dangling_symlink_replaces_the_link_not_its_target() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
         let root = base.join("root");
         fs::create_dir(&root).unwrap();
         symlink(base.join("outside.txt"), root.join("link")).unwrap();
@@ -631,7 +633,7 @@ mod tests {
     #[test]
     fn resolve_writable_needs_a_file_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         assert!(resolve_writable(&root, &root.join("missing/..")).is_err());
     }
 
@@ -772,7 +774,7 @@ mod tests {
     #[test]
     fn watcher_skips_git_internals_and_ignored_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join(".git/objects")).unwrap();
         fs::create_dir(root.join("target")).unwrap();
         fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
@@ -791,7 +793,7 @@ mod tests {
     #[test]
     fn watcher_reports_git_state_changes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
         let (_w, rx, git) = watched(&root);
 
@@ -806,7 +808,7 @@ mod tests {
     #[test]
     fn watcher_applies_gitignore_edits() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         fs::create_dir(root.join("sub")).unwrap();
         let (_w, rx, _git) = watched(&root);
 
