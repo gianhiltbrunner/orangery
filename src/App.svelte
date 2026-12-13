@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
   import { Changes } from "./lib/changes.svelte";
   import FileTree from "./lib/FileTree.svelte";
@@ -33,6 +34,9 @@
   let version = $state(0);
   let main: HTMLElement;
   let sessions = $state<Sessions>();
+  let preview = $state<Preview>();
+  /** "diff" when an agent asked to show a file's changes. */
+  let previewMode = $state<"file" | "diff">("file");
   const changes = new Changes();
   const reveal = new Reveal();
   const settings = new Settings();
@@ -57,8 +61,12 @@
     notifyUser(`${sessionLabel(s)}${where}`, message);
   };
 
+  /** False if the preview has unsaved edits the user wants to keep. */
+  const canLeave = async () => !preview || (await preview.canLeave());
+
   /** Shows `path` in the tree and its sessions in the tab bar. */
   async function setRoot(path: string) {
+    if (path !== root && !(await canLeave())) return;
     try {
       root = await openRoot(path);
       selected = null;
@@ -79,10 +87,19 @@
     if (typeof path === "string") await setRoot(path);
   }
 
-  function openFile(path: string, lines: { start: number; end: number } | null = null) {
+  function openFile(
+    path: string,
+    lines: { start: number; end: number } | null = null,
+    mode: "file" | "diff" = "file",
+  ) {
     selected = path;
     highlight = lines;
+    previewMode = mode;
     reveal.show(path);
+  }
+
+  async function closePreview() {
+    if (await canLeave()) selected = null;
   }
 
   function flash(message: string) {
@@ -170,7 +187,7 @@
       toggleTree();
     } else if (e.key === "Escape" && selected && (e.target as Element).closest?.(".preview")) {
       // Only from the preview: Esc belongs to the terminal everywhere else.
-      selected = null;
+      closePreview();
     }
   }
 
@@ -221,7 +238,13 @@
         else store.notify(p.session, p.message ?? "", now);
       },
     );
-    const unlistenOpen = listen<{ session: number; path: string; line: number | null; endLine: number | null }>(
+    const unlistenOpen = listen<{
+      session: number;
+      path: string;
+      line: number | null;
+      endLine: number | null;
+      mode: "file" | "diff";
+    }>(
       "agent-open-file",
       ({ payload: p }) => {
         const s = store.find(p.session);
@@ -231,13 +254,18 @@
           store.notify(p.session, `Wants to show you ${basename(p.path)}`, performance.now());
           return;
         }
-        openFile(p.path, p.line ? { start: p.line, end: p.endLine ?? p.line } : null);
+        openFile(p.path, p.line ? { start: p.line, end: p.endLine ?? p.line } : null, p.mode);
       },
     );
     const timer = setInterval(() => store.tick(performance.now()), 500);
     store.setWindowFocused(document.hasFocus());
+    // Closing the window with unsaved edits asks first.
+    const unlistenClose = getCurrentWindow().onCloseRequested(async (e) => {
+      if (!(await canLeave())) e.preventDefault();
+    });
     restore();
     return () => {
+      unlistenClose.then((f) => f());
       clearInterval(timer);
       for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen]) u.then((f) => f());
     };
@@ -285,7 +313,7 @@
     <div class="scroll">
       {#if root}
         {#key root}
-          <FileTree {root} {selected} {changes} {reveal} onselect={(p) => (selected = p)} />
+          <FileTree {root} {selected} {changes} {reveal} onselect={(p) => openFile(p)} />
         {/key}
       {:else if ready}
         <div class="empty">
@@ -306,10 +334,12 @@
     {#if root && selected}
       <section class="preview">
         <Preview
+          bind:this={preview}
           {root}
           path={selected}
           {version}
           lines={highlight}
+          mode={previewMode}
           onopen={(p) => openFile(p)}
           onclose={() => (selected = null)}
         />

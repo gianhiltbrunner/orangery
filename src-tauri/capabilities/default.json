@@ -12,6 +12,7 @@
     "notification:allow-notify",
     "core:window:allow-request-user-attention",
     "core:window:allow-set-badge-count",
+    "core:window:allow-destroy",
     "allow-open-root",
     "allow-list-dir",
     "allow-read-text",

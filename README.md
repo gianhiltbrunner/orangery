@@ -1,9 +1,9 @@
 # Pitwall
 
-A small, snappy, open-source desktop app for one workflow: browse a folder, preview files read-only, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
+A small, snappy, open-source desktop app for one workflow: browse a folder, preview files, review what changed, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
 
 - **Left:** file tree (respects `.gitignore`), updates live
-- **Center:** read-only preview (code, Markdown, PDF, images), reloads when files change
+- **Center:** preview (code, Markdown, PDF, images) that reloads when files change; **File | Changes** shows a file's uncommitted git diff, and **Edit** allows quick edits (⌘S saves, never silently overwriting an agent's newer version). Changed files are marked in the tree.
 - **Sessions:** terminal tabs running in parallel; they take the full height when no file is open. Each session comes from a profile you define in Settings: a name and a command typed into your login shell. Double-click a tab to rename it.
 
 - **Folders:** the folder name in the sidebar is a switcher. Each folder keeps its own tabs, which keep running while you look at another folder.
