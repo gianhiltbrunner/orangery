@@ -1,6 +1,7 @@
 //! `pwfile://` serves files for previews (images, PDFs, Markdown images), but
 //! only from the folder that is open right now. Unlike Tauri's asset protocol,
 //! whose scope can only grow, switching folders revokes access to the old one.
+//! The open folder's repository's other work trees count as part of it.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -9,6 +10,7 @@ use percent_encoding::percent_decode_str;
 use tauri::http::{header, Response, StatusCode};
 
 use crate::fs::resolve_within;
+use crate::git::within_repo;
 
 pub const SCHEME: &str = "pwfile";
 
@@ -18,8 +20,8 @@ pub fn serve(root: Option<&Path>, uri_path: &str) -> Response<Cow<'static, [u8]>
     let Ok(decoded) = percent_decode_str(uri_path.trim_start_matches('/')).decode_utf8() else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let file = match resolve_within(root, Path::new(decoded.as_ref())) {
-        Ok(f) if f.is_file() => f,
+    let file = match within_repo(root, Path::new(decoded.as_ref()), resolve_within) {
+        Ok((_, f)) if f.is_file() => f,
         Ok(_) => return status(StatusCode::NOT_FOUND),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return status(StatusCode::FORBIDDEN),
         Err(_) => return status(StatusCode::NOT_FOUND),
@@ -89,6 +91,23 @@ mod tests {
         assert_eq!(serve(Some(&open), &url_path(&open.join("missing.png"))).status(), StatusCode::NOT_FOUND);
         assert_eq!(serve(Some(&open), &url_path(&open)).status(), StatusCode::NOT_FOUND);
         assert_eq!(serve(None, &url_path(&open.join("a b.png"))).status(), StatusCode::FORBIDDEN);
+    }
+
+
+
+    #[test]
+    fn serves_images_from_the_repositorys_other_worktrees() {
+        let (_tmp, root, wt, other) = crate::git::testing::repo_and_worktree();
+        std::fs::write(wt.join("shot.png"), b"png").unwrap();
+        std::fs::write(other.join("shot.png"), b"png").unwrap();
+        let ok = serve(Some(&root), &url_path(&wt.join("shot.png")));
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.body().as_ref(), b"png");
+        assert_eq!(serve(Some(&root), &url_path(&other.join("shot.png"))).status(), StatusCode::FORBIDDEN);
+        assert_eq!(serve(Some(&root), &url_path(&wt.join("missing.png"))).status(), StatusCode::NOT_FOUND);
+        assert_eq!(serve(Some(&root), &url_path(&wt)).status(), StatusCode::NOT_FOUND);
+        // Not without a folder open.
+        assert_eq!(serve(None, &url_path(&wt.join("shot.png"))).status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

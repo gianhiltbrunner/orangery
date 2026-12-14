@@ -1,3 +1,4 @@
+import type { Worktree } from "./worktree-list";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 export interface Entry {
@@ -60,6 +61,7 @@ export const writeText = (path: string, contents: string, expected: string | nul
   invoke<WriteResult>("write_text", { path, contents, expected });
 export const gitStatus = () => invoke<GitChange[]>("git_status");
 export const fileDiff = (path: string) => invoke<FileDiff>("file_diff", { path });
+export const gitWorktrees = () => invoke<Worktree[]>("git_worktrees");
 
 export function ptySpawn(
   session: number,

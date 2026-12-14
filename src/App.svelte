@@ -9,6 +9,7 @@
   import Splitter from "./lib/Splitter.svelte";
   import Sessions from "./lib/Sessions.svelte";
   import Workspaces from "./lib/Workspaces.svelte";
+  import Worktrees from "./lib/Worktrees.svelte";
   import { Settings, upgradeSnapshot } from "./lib/settings.svelte";
   import {
     loadState,
@@ -352,6 +353,7 @@
       <Workspaces {store} {root} onswitch={setRoot} onopen={pickFolder} />
       <button class="icon" onclick={toggleTree} title="Hide files ({treeKey})">{@render sidebarIcon()}</button>
     </header>
+    <Worktrees {store} {root} onswitch={setRoot} />
     <div class="scroll">
       {#if root}
         {#key root}

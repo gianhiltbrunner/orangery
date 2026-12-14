@@ -43,13 +43,15 @@ impl AppState {
         fs::list_dir(&dir).map_err(err)
     }
 
+    // Files can also come from the repository's other work trees (see
+    // `git::within_repo`): agents often work in one next to the open folder.
     fn read_text(&self, path: &str) -> Result<fs::TextFile, String> {
-        let file = fs::resolve_within(&self.root()?, Path::new(path)).map_err(err)?;
+        let (_, file) = git::within_repo(&self.root()?, Path::new(path), fs::resolve_within).map_err(err)?;
         fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
     }
 
     fn write_text(&self, path: &str, contents: &str, expected: Option<&str>) -> Result<fs::WriteResult, String> {
-        let file = fs::resolve_writable(&self.root()?, Path::new(path)).map_err(err)?;
+        let (_, file) = git::within_repo(&self.root()?, Path::new(path), fs::resolve_writable).map_err(err)?;
         if file.is_dir() {
             return Err("is a directory".into());
         }
@@ -176,11 +178,20 @@ async fn git_status(state: State<'_, AppState>) -> Result<Vec<git::Change>, Stri
 #[tauri::command]
 async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::FileDiff, String> {
     let root = state.root()?;
-    let file = git::resolve_within(&root, &PathBuf::from(path)).map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || git::file_diff(&root, &file, MAX_TEXT_BYTES as u64))
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, file) = git::within_repo(&root, &PathBuf::from(path), git::resolve_within)?;
+        git::file_diff(&root, &file, MAX_TEXT_BYTES as u64)
+    })
         .await
         .map_err(err)?
         .map_err(err)
+}
+
+/// The open folder's repository's work trees, for the worktree switcher.
+#[tauri::command]
+async fn git_worktrees(state: State<'_, AppState>) -> Result<Vec<git::Worktree>, String> {
+    let root = state.root()?;
+    tauri::async_runtime::spawn_blocking(move || git::list_worktrees(&root)).await.map_err(err)
 }
 
 /// Where settings live; a perf run uses its own folder instead.
@@ -422,6 +433,7 @@ pub fn run() {
             write_text,
             git_status,
             file_diff,
+            git_worktrees,
             load_state,
             save_state,
             set_selection,
@@ -488,6 +500,54 @@ mod tests {
         assert!(matches!(state.write_text(&s(root.join("sub/new.txt")), "x", None), Ok(fs::WriteResult::Saved { .. })));
         assert_eq!(state.write_text(&s(root.join("sub")), "x", None).unwrap_err(), "is a directory");
         assert!(root.join("sub").is_dir());
+    }
+
+
+
+    #[test]
+    fn previews_read_and_save_files_in_the_repositorys_other_worktrees() {
+        let (_tmp, root, wt, _) = crate::git::testing::repo_and_worktree();
+        std::fs::write(wt.join("plan.md"), "# Plan").unwrap();
+        let state = opened(&root);
+
+        assert_eq!(state.read_text(&s(wt.join("plan.md"))).unwrap().text, "# Plan");
+        assert_eq!(state.read_text(&s(wt.join("a.txt"))).unwrap().text, "main");
+        assert_eq!(state.read_text(&s(root.join("../repo-wt/plan.md"))).unwrap().text, "# Plan");
+
+        let token = state.read_text(&s(wt.join("plan.md"))).unwrap().token;
+        assert!(matches!(
+            state.write_text(&s(wt.join("plan.md")), "# Plan v2", Some(&token)),
+            Ok(fs::WriteResult::Saved { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(wt.join("plan.md")).unwrap(), "# Plan v2");
+        // A file the agent deleted can be saved again, in place.
+        assert!(state.write_text(&s(wt.join("docs-new.md")), "x", None).is_ok());
+        assert!(wt.join("docs-new.md").is_file());
+    }
+
+    #[test]
+    fn other_folders_next_to_the_repository_stay_closed() {
+        let (_tmp, root, wt, other) = crate::git::testing::repo_and_worktree();
+        let state = opened(&root);
+        assert!(state.read_text(&s(other.join("secret.txt"))).is_err());
+        assert!(state.write_text(&s(other.join("secret.txt")), "x", None).is_err());
+        assert!(state.write_text(&s(other.join("new.txt")), "x", None).is_err());
+        assert_eq!(std::fs::read_to_string(other.join("secret.txt")).unwrap(), "no");
+        assert!(!other.join("new.txt").exists());
+        // The tree shows the open folder only, not the work tree.
+        assert!(state.list_dir(&s(wt.clone())).is_err());
+        assert!(state.list_dir(&s(root.clone())).is_ok());
+        // `..` in a path to write is refused outright, even into a work tree.
+        assert!(state.write_text(&s(root.join("../repo-wt/x.txt")), "x", None).is_err());
+    }
+
+    #[test]
+    fn worktree_access_follows_the_open_folder() {
+        let (_tmp, root, wt, other) = crate::git::testing::repo_and_worktree();
+        let state = opened(&other);
+        assert!(state.read_text(&s(wt.join("a.txt"))).is_err());
+        *state.root.lock().unwrap() = Some(canonical_dir(&s(root.clone())).unwrap());
+        assert!(state.read_text(&s(wt.join("a.txt"))).is_ok());
     }
 
     #[test]

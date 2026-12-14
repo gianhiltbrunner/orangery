@@ -218,24 +218,28 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
             let end = args["end_line"].as_u64().map(|n| n as u32).or(line);
             let diff = args["diff"].as_bool().unwrap_or(false);
             // A deleted file has no content but still has a diff.
-            let missing = || crate::git::resolve_within(&client.folder, &client.folder.join(raw)).ok();
+            let missing = || {
+                crate::git::within_repo(&client.folder, &client.folder.join(raw), crate::git::resolve_within)
+                    .ok()
+                    .map(|(_, p)| p)
+            };
             match resolve(&client.folder, raw).or_else(|| if diff { missing() } else { None }) {
                 Some(path) if path.is_file() || (diff && !path.exists()) => {
                     host.open_file(client, &path, line, end, diff);
                     text("Shown to the user.", false)
                 }
                 Some(_) => text(format!("Not a file: {raw}"), true),
-                None => text("Only files inside the session's folder can be shown.", true),
+                None => text("Only files in the session's folder or its repository's worktrees can be shown.", true),
             }
         }
         other => text(format!("Unknown tool: {other}"), true),
     }
 }
 
-/// `raw` relative to `folder` (or absolute), if it stays inside `folder`.
+/// `raw` relative to `folder` (or absolute), if it stays inside `folder` or
+/// one of its repository's other work trees.
 fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
-    let path = dunce::canonicalize(folder.join(raw)).ok()?;
-    path.starts_with(folder).then_some(path)
+    crate::git::within_repo(folder, &folder.join(raw), crate::fs::resolve_within).ok().map(|(_, p)| p)
 }
 
 fn describe_selection(sel: &Selection, folder: &Path) -> String {
@@ -369,6 +373,72 @@ mod tests {
             *host.opened.lock().unwrap(),
             [(root.join("a.rs"), None, None, true), (root.join("gone.rs"), None, None, true)]
         );
+    }
+
+    fn open(c: &Client, host: &FakeHost, args: Value) -> Value {
+        let msg = rpc("tools/call", json!({ "name": "open_file", "arguments": args }));
+        handle_rpc(&msg, c, host).unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn opens_files_in_the_repositorys_other_worktrees() {
+        let (_tmp, root, wt, _) = crate::git::testing::repo_and_worktree();
+        std::fs::create_dir(wt.join("docs")).unwrap();
+        std::fs::write(wt.join("docs/plan.md"), "# Plan").unwrap();
+        let host = FakeHost::default();
+        let c = client(&root);
+
+        // Absolute, relative through `..`, and with a line range.
+        assert_eq!(open(&c, &host, json!({ "path": wt.join("docs/plan.md") }))["isError"], false);
+        assert_eq!(open(&c, &host, json!({ "path": "../repo-wt/docs/plan.md" }))["isError"], false);
+        assert_eq!(open(&c, &host, json!({ "path": wt.join("a.txt"), "line": 1 }))["isError"], false);
+        assert_eq!(
+            *host.opened.lock().unwrap(),
+            [
+                (wt.join("docs/plan.md"), None, None, false),
+                (wt.join("docs/plan.md"), None, None, false),
+                (wt.join("a.txt"), Some(1), Some(1), false),
+            ]
+        );
+        assert_eq!(open(&c, &host, json!({ "path": wt.join("docs/plan.md") }))["content"][0]["text"], "Shown to the user.");
+    }
+
+    #[test]
+    fn refuses_folders_next_to_the_repository_that_are_not_worktrees() {
+        let (_tmp, root, _, other) = crate::git::testing::repo_and_worktree();
+        let host = FakeHost::default();
+        let c = client(&root);
+        for path in [json!(other.join("secret.txt")), json!("../other/secret.txt")] {
+            let r = open(&c, &host, json!({ "path": path }));
+            assert_eq!(r["isError"], true);
+            assert_eq!(r["content"][0]["text"], "Only files in the session's folder or its repository's worktrees can be shown.");
+        }
+        assert!(host.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn worktree_folders_and_missing_files_are_not_shown() {
+        let (_tmp, root, wt, _) = crate::git::testing::repo_and_worktree();
+        let host = FakeHost::default();
+        let c = client(&root);
+        let r = open(&c, &host, json!({ "path": wt.join("docs") }));
+        assert_eq!(r["isError"], true);
+        std::fs::create_dir(wt.join("docs")).unwrap();
+        let r = open(&c, &host, json!({ "path": "../repo-wt/docs" }));
+        assert_eq!(r["content"][0]["text"], "Not a file: ../repo-wt/docs");
+        assert!(host.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shows_diffs_of_files_deleted_in_a_worktree() {
+        let (_tmp, root, wt, _) = crate::git::testing::repo_and_worktree();
+        std::fs::remove_file(wt.join("a.txt")).unwrap();
+        let host = FakeHost::default();
+        let c = client(&root);
+        assert_eq!(open(&c, &host, json!({ "path": wt.join("a.txt"), "diff": true }))["isError"], false);
+        // Without diff, a deleted file has nothing to show.
+        assert_eq!(open(&c, &host, json!({ "path": wt.join("a.txt") }))["isError"], true);
+        assert_eq!(*host.opened.lock().unwrap(), [(wt.join("a.txt"), None, None, true)]);
     }
 
     /// Sends one raw HTTP/1.1 request and returns (status, body).

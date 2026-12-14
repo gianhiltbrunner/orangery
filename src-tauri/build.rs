@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "write_text",
     "git_status",
     "file_diff",
+    "git_worktrees",
     "load_state",
     "save_state",
     "set_selection",

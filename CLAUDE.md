@@ -4,7 +4,7 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 
 ## Layout
 - `src/` — Svelte 5 + TS frontend (plain Vite, no SvelteKit). Use runes for state, no state library. Session logic lives in `lib/session-store.svelte.ts` (pure, unit-tested); keep components thin.
-- `src-tauri/` — Rust core: `pty.rs` (spawn/write/resize/kill, output batched every 4 ms / 64 KB and sent raw over a `Channel<InvokeResponseBody>`), `fs.rs` (list_dir, read_text, watch), `settings.rs` (atomic JSON state files in the app config dir), `protocol.rs` (`pwfile://`, serves preview files from the open folder only), `mcp.rs` (minimal MCP server for agents: keep it to a few tools with short descriptions, they cost context in every conversation), `agents.rs` (per-session env vars the built-in profiles use to connect Claude Code, Codex, opencode and pi). Planned: `srt.rs` (sandbox settings schema mapping, kept in one module).
+- `src-tauri/` — Rust core: `pty.rs` (spawn/write/resize/kill, output batched every 4 ms / 64 KB and sent raw over a `Channel<InvokeResponseBody>`), `fs.rs` (list_dir, read_text, watch), `settings.rs` (atomic JSON state files in the app config dir), `protocol.rs` (`pwfile://`, serves preview files from the open folder only, plus its repository's other git worktrees, which agents often create next to it), `mcp.rs` (minimal MCP server for agents: keep it to a few tools with short descriptions, they cost context in every conversation), `agents.rs` (per-session env vars the built-in profiles use to connect Claude Code, Codex, opencode and pi). Planned: `srt.rs` (sandbox settings schema mapping, kept in one module).
 - New Tauri commands must also be listed in `build.rs` and allowed in `capabilities/default.json`.
 
 ## Commands
