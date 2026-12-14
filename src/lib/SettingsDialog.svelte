@@ -4,6 +4,7 @@
     FONT_SIZE,
     MCP_AGENTS,
     newId,
+    sessionProfile,
     type Settings,
     type SettingsData,
     type UiFont,
@@ -30,6 +31,9 @@
     { id: "mono", label: "JetBrains Mono" },
   ];
   const SCALES = [80, 90, 100, 110, 120, 130, 140, 150];
+
+  /** Profiles whose full commands (with what Pitwall adds) are shown. */
+  let expanded = $state<Record<string, boolean>>({});
 
   // Edit a copy taken on open; nothing is saved until Save.
   let draft = $state<SettingsData>(untrack(() => settings.snapshot()));
@@ -193,6 +197,15 @@
                 <span></span>
               {/if}
               <span class="actions">
+                <button
+                  type="button"
+                  class="expand"
+                  class:open={expanded[p.id]}
+                  title="Show what a new tab runs"
+                  aria-expanded={!!expanded[p.id]}
+                  aria-controls="runs-{p.id}"
+                  onclick={() => (expanded[p.id] = !expanded[p.id])}>›</button
+                >
                 <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
                 <button
                   type="button"
@@ -202,9 +215,23 @@
                 >
                 <button type="button" title="Remove" onclick={() => removeProfile(i)}>×</button>
               </span>
+              {#if expanded[p.id]}
+                {@const run = sessionProfile(p)}
+                <dl class="runs" id="runs-{p.id}" aria-label="What a new {p.name || 'profile'} tab runs">
+                  <dt>Runs</dt>
+                  <dd><code>{run.command || "(plain shell)"}</code></dd>
+                  <dt>Resumes with</dt>
+                  <dd><code>{run.resume || run.command || "(plain shell)"}</code></dd>
+                </dl>
+              {/if}
             {/each}
           </div>
           <button type="button" class="add" onclick={addProfile}>+ Add profile</button>
+          <p class="help note">
+            <strong>›</strong> shows the full command a new tab runs, with what Pitwall adds:
+            <code>$PITWALL_TAB_ID</code> is the tab's own id, the other <code>$PITWALL_…</code> variables
+            connect to the MCP server.
+          </p>
           <p class="help note">
             <strong>MCP</strong> lets an agent read what you selected in the preview and show you files.
             Pitwall runs the server itself, on 127.0.0.1 with a separate token per tab. For other
@@ -260,6 +287,14 @@
               {/each}
             </div>
           </div>
+          <label class="row check">
+            <span>Vim keys</span>
+            <input type="checkbox" bind:checked={draft.editorVim} />
+            <span class="muted">
+              In the editor (<code>:w</code> saves, <code>:q</code> leaves) and the preview (<code>i</code> edits,
+              <code>j</code>/<code>k</code>, <code>gg</code>/<code>G</code>)
+            </span>
+          </label>
           <label class="row">
             <span>Interface text size</span>
             <select bind:value={draft.uiScale}>
@@ -489,6 +524,36 @@
   .actions button {
     width: 26px;
     padding: 3px 0;
+  }
+  .expand {
+    transition: transform 0.1s;
+  }
+  .expand.open {
+    transform: rotate(90deg);
+  }
+  .runs {
+    grid-column: 3 / -1;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 10px;
+    margin: 0 0 6px;
+    padding: 8px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .runs dt {
+    color: var(--muted);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .runs dd {
+    margin: 0;
+    min-width: 0;
+  }
+  .runs code {
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
   }
   .add {
     margin-top: 8px;

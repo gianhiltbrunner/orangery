@@ -90,6 +90,17 @@ describe("SettingsDialog", () => {
     expect(settings.theme).toBe("light");
   });
 
+  it("turns vim keys on", async () => {
+    const { settings, saveButton, onclose } = setup("appearance");
+    const box = screen.getByText("Vim keys").closest("label")!.querySelector<HTMLInputElement>("input")!;
+    expect(box.checked).toBe(false);
+    await fireEvent.click(box);
+    await fireEvent.click(saveButton());
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(saved[0].editorVim).toBe(true);
+    expect(settings.editorVim).toBe(true);
+  });
+
   it("saves general toggles", async () => {
     const { settings, saveButton, onclose } = setup("general");
     await fireEvent.click(screen.getByLabelText("Reopen the last folder on launch"));
@@ -172,6 +183,33 @@ describe("SettingsDialog", () => {
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(saved[0].profiles.map((p) => p.mcp)).toEqual([true, false, true, true, false]);
     expect(settings.profile("codex")!.mcp).toBe(false);
+  });
+
+  it("expands a profile to show the full commands a tab runs, live", async () => {
+    setup("sessions");
+    const expand = () => screen.getAllByTitle<HTMLButtonElement>("Show what a new tab runs");
+    expect(screen.queryByLabelText("What a new Claude tab runs")).toBeNull();
+    expect(expand()[0].getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(expand()[0]);
+    expect(expand()[0].getAttribute("aria-expanded")).toBe("true");
+    const runs = () =>
+      [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
+    expect(runs()).toEqual([
+      'claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
+      'claude --mcp-config "$PITWALL_MCP_CONFIG" --resume "$PITWALL_TAB_ID" || claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
+    ]);
+    // Follows the toggle and the fields as they change.
+    await fireEvent.click(screen.getByLabelText("Connect Claude to Pitwall's MCP server"));
+    expect(runs()[0]).toBe('claude --session-id "$PITWALL_TAB_ID"');
+    await fireEvent.input(screen.getAllByLabelText("Command")[0], { target: { value: "claude --model opus" } });
+    expect(runs()[0]).toBe('claude --session-id "$PITWALL_TAB_ID" --model opus');
+    // The shell: a plain shell, also when resumed. Others stay closed.
+    await fireEvent.click(expand()[4]);
+    const shell = screen.getByLabelText("What a new Shell tab runs");
+    expect([...shell.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["(plain shell)", "(plain shell)"]);
+    expect(screen.queryByLabelText("What a new Codex tab runs")).toBeNull();
+    await fireEvent.click(expand()[0]);
+    expect(screen.queryByLabelText("What a new Claude tab runs")).toBeNull();
   });
 
   it("reorders profiles, keeping the ends fixed", async () => {
