@@ -674,9 +674,14 @@ fn emit_to_focused(app: &tauri::AppHandle, event: &str) {
 /// Opens another window ("win-2", "win-3", ...) like the main one: its own
 /// folder and session tabs, which aren't restored after a restart.
 fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let mut config = app.config().app.windows.first().cloned().unwrap_or_default();
     let taken = app.webview_windows();
     let n = (2..).find(|n| !taken.contains_key(&format!("win-{n}"))).unwrap_or(2);
+    open_window_numbered(app, n)
+}
+
+/// Window `win-<n>`; it restores its own tabs (`sessions-win-<n>`), if any.
+fn open_window_numbered(app: &tauri::AppHandle, n: u32) -> tauri::Result<()> {
+    let mut config = app.config().app.windows.first().cloned().unwrap_or_default();
     config.label = format!("win-{n}");
     config.title = format!("{} ({n})", config.title);
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
@@ -687,6 +692,20 @@ fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 #[tauri::command]
 fn new_window(app: tauri::AppHandle) -> Result<(), String> {
     open_window(&app).map_err(err)
+}
+
+/// A window the user closes takes its tabs with it, unless it's the last
+/// one (closing that quits on Windows and Linux, and its tabs come back).
+/// Quitting doesn't come through here, so every window's tabs are kept.
+#[tauri::command]
+fn forget_window(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+    if app.webview_windows().len() <= 1 {
+        return Ok(());
+    }
+    match settings::window_state(window.label()) {
+        Some(name) => settings::remove(&config_dir(&app)?, &name).map_err(err),
+        None => Ok(()),
+    }
 }
 
 /// The window from tauri.conf.json (created here rather than by Tauri, so a
@@ -743,6 +762,16 @@ pub fn run() {
             perf::mark("setup_start");
             main_window(app)?;
             perf::mark("window_created");
+            // The other windows that had tabs when the app last quit.
+            if perf::get().is_none() {
+                if let Ok(dir) = config_dir(app.handle()) {
+                    for label in settings::saved_windows(&dir) {
+                        if let Some(n) = label.strip_prefix("win-").and_then(|n| n.parse().ok()) {
+                            let _ = open_window_numbered(app.handle(), n);
+                        }
+                    }
+                }
+            }
             let state = app.state::<AppState>();
             let host = Arc::new(AppHost {
                 app: app.handle().clone(),
@@ -816,6 +845,7 @@ pub fn run() {
             git_worktrees,
             edit_done,
             new_window,
+            forget_window,
             sandbox_status,
             sandbox_remove,
             sandbox_policy,

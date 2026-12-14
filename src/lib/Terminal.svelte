@@ -45,6 +45,8 @@
       mcp?: boolean;
       aws?: { profile: string; region: string } | null;
       mounts?: { path: string; write: boolean }[];
+      /** When resuming: the args to start fresh with if there's nothing to resume. */
+      fresh?: string[];
       error?: string;
     } | null;
     /** Folder to start in; null = home. */
@@ -167,8 +169,15 @@
       t.write("\x1b[31mCan't start in a sandbox: open a folder first (the sandbox gets that folder only).\x1b[0m\r\n");
       return () => t.dispose();
     }
-    const spawn = () =>
-      ptySpawn(
+    // A sandbox runs no shell, so the host's `resume || fresh` is done here:
+    // an agent that says right away there's nothing to resume starts fresh.
+    let startedAt = 0;
+    let early = "";
+    let fellBack = false;
+    const spawn = (s = spec) => {
+      startedAt = performance.now();
+      early = "";
+      return ptySpawn(
         session,
         tabId,
         cwd,
@@ -176,10 +185,11 @@
         t.rows,
         (bytes) => {
           t.write(bytes);
+          if (early.length < 8192) early += new TextDecoder().decode(bytes);
           onoutput?.();
           if (perfOn) for (const tap of outputTaps) tap(session, bytes);
         },
-        spec,
+        s,
       ).then(
         (spawned) => {
           if (disposed) return void ptyKill(spawned);
@@ -193,6 +203,14 @@
         },
         (e) => t.write(`\x1b[31m${spec ? `Can't start the sandbox: ${explainSbx(e)}` : `Failed to start shell: ${e}`}\x1b[0m\r\n`),
       );
+    };
+    /** Whether the run that just ended was a resume with nothing to resume. */
+    const nothingToResume = () =>
+      !!spec &&
+      !!sandbox?.fresh &&
+      !fellBack &&
+      performance.now() - startedAt < 60_000 &&
+      /no conversation found|no (previous )?(session|conversation)s? (found|to (continue|resume))/i.test(early);
 
     // Before attaching: the sandbox is created (with Pitwall's files) and
     // gets its network rules; the terminal then attaches to it by name.
@@ -210,6 +228,13 @@
 
     const unlistenExit = listen<number>("pty-exit", (e) => {
       if (e.payload !== id) return;
+      if (nothingToResume()) {
+        fellBack = true;
+        id = null;
+        t.write("\r\n\x1b[2mNothing to resume in this sandbox yet: starting a new conversation.\x1b[0m\r\n");
+        void spawn({ ...spec!, args: sandbox!.fresh! });
+        return;
+      }
       t.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
       onexit?.();
     });

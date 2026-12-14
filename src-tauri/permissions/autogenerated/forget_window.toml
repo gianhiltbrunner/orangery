@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-forget-window"
+description = "Enables the forget_window command without any pre-configured scope."
+commands.allow = ["forget_window"]
+
+[[permission]]
+identifier = "deny-forget-window"
+description = "Denies the forget_window command without any pre-configured scope."
+commands.deny = ["forget_window"]

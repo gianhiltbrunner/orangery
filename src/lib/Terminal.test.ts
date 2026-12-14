@@ -89,14 +89,17 @@ vi.mock("./ipc", () => ({
     cols: number,
     rows: number,
     onData: (b: Uint8Array) => void,
+    spec?: { args: string[] } | null,
   ) => {
     ipc.calls.push(["spawn", session, tabId, cwd, cols, rows]);
+    if (spec) ipc.calls.push(["sandbox-args", spec.args]);
     ipc.onData = onData;
     return ipc.spawn.result;
   },
   ptyWrite: (id: number, data: string) => ipc.calls.push(["write", id, data]),
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
+  sandboxPrepare: () => Promise.resolve(),
 }));
 
 import TerminalHost from "../test/TerminalHost.svelte";
@@ -134,6 +137,7 @@ type Props = {
   ontitle?: (t: string) => void;
   onexit?: () => void;
   onoutput?: () => void;
+  sandbox?: { agent: string; args: string[]; fresh?: string[] } | null;
 };
 
 /** Renders a terminal and waits for it to start (fonts load, then xterm opens). */
@@ -252,6 +256,31 @@ describe("Terminal session", () => {
     expect([...term.osc.keys()].sort((a, b) => a - b)).toEqual([9, 99, 777]);
     term.title!("claude: working");
     expect(ontitle).toHaveBeenCalledWith("claude: working");
+  });
+
+  it("starts a sandboxed agent fresh when it says there's nothing to resume", async () => {
+    const onexit = vi.fn();
+    const sandbox = { agent: "codex", args: ["resume", "--last"], fresh: [] };
+    const { term } = await setup({ onexit, sandbox });
+    expect(ipc.calls).toContainEqual(["sandbox-args", ["resume", "--last"]]);
+    ipc.onData!(new TextEncoder().encode("No conversation found to continue\r\n"));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["sandbox-args", []]));
+    expect(term.written.join("")).toContain("starting a new conversation");
+    expect(onexit).not.toHaveBeenCalled();
+    // Only once: the fresh run's own exit is an exit.
+    ipc.onData!(new TextEncoder().encode("No conversation found to continue\r\n"));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    expect(onexit).toHaveBeenCalledOnce();
+  });
+
+  it("treats other early exits of a resumed sandbox as exits", async () => {
+    const onexit = vi.fn();
+    await setup({ onexit, sandbox: { agent: "claude", args: ["--continue"], fresh: [] } });
+    ipc.onData!(new TextEncoder().encode("Bye!\r\n"));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    expect(onexit).toHaveBeenCalledOnce();
+    expect(ipc.calls.filter((c) => c[0] === "sandbox-args")).toHaveLength(1);
   });
 
   it("reports its own pty's exit only", async () => {

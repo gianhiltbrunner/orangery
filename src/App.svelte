@@ -14,6 +14,7 @@
   import {
     createFile,
     editDone,
+    forgetWindow,
     loadState,
     mcpRunning,
     newWindow,
@@ -25,6 +26,7 @@
     setAppIcon,
     setSelection,
     type Selection,
+    type StateName,
   } from "./lib/ipc";
   import { notifyUser, setBadge } from "./lib/notify";
   import { mark } from "./lib/perf";
@@ -285,24 +287,26 @@
     appearance.setScale(settings.uiScale);
   }
 
-  /** The main window restores and saves its tabs; others (New Window) start empty. */
+  /** Each window saves and restores its own tabs (`sessions`, `sessions-win-2`, …). */
   const isMain = getCurrentWindow().label === "main";
+  const stateName = (isMain ? "sessions" : `sessions-${getCurrentWindow().label}`) as StateName;
 
   async function restore() {
     await settings.load();
     settings.mcpRunning = await mcpRunning().catch(() => false);
     mark("settings_loaded");
     applyAppearance();
-    if (!isMain) {
+    let saved = null;
+    try {
+      saved = parseSaved(await loadState(stateName));
+    } catch {
+      // Start fresh rather than fail on a damaged sessions file.
+    }
+    // A new window (New Window) starts empty.
+    if (!isMain && !saved) {
       store.setCurrent(null);
       ready = true;
       return;
-    }
-    let saved = null;
-    try {
-      saved = parseSaved(await loadState("sessions"));
-    } catch {
-      // Start fresh rather than fail on a damaged sessions file.
     }
     if (saved) {
       // Tabs keep a copy of the profile they were opened with; bring copies
@@ -311,7 +315,7 @@
       store.restore(saved);
     }
     // Older builds kept the last folder in localStorage.
-    const last = saved?.root ?? load<string | null>("lastRoot", null);
+    const last = saved?.root ?? (isMain ? load<string | null>("lastRoot", null) : null);
     if (last && settings.reopenLastFolder) await setRoot(last);
     mark("root_opened");
     if (!root) store.setCurrent(null);
@@ -321,11 +325,13 @@
 
   // Save open tabs (debounced) so they come back after a restart.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The user is closing this window: its tabs aren't saved any more. */
+  let closing = false;
   $effect(() => {
-    if (!ready || !isMain) return;
+    if (!ready || closing) return;
     const state = store.serialize();
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => saveState("sessions", state).catch(() => {}), 300);
+    saveTimer = setTimeout(() => saveState(stateName, state).catch(() => {}), 300);
   });
 
   $effect(() => setBadge(store.attentionCount()));
@@ -418,7 +424,11 @@
     // Closing the window or quitting (Cmd+Q, our own menu item) with unsaved
     // edits asks first.
     const unlistenClose = getCurrentWindow().onCloseRequested(async (e) => {
-      if (!(await canLeave())) e.preventDefault();
+      if (!(await canLeave())) return e.preventDefault();
+      // Closed by the user (quitting doesn't come here): its tabs go with it.
+      closing = true;
+      clearTimeout(saveTimer);
+      await forgetWindow().catch(() => {});
     });
     const unlistenQuit = listen("quit-requested", async () => {
       if (await canLeave()) quitApp();

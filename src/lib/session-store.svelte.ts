@@ -272,7 +272,8 @@ export class SessionStore {
 
   /**
    * Recreates saved tabs without starting them. A resume command that names
-   * the tab (`$PITWALL_TAB_ID`) resumes every tab, each its own conversation.
+   * the tab (`$PITWALL_TAB_ID`), or a tab's own sandbox, resumes every tab,
+   * each its own conversation.
    * Others usually pick up the folder's latest conversation, which two tabs
    * would share, so only the first tab per folder and profile resumes.
    */
@@ -281,7 +282,8 @@ export class SessionStore {
     const resumed = new Set<string>();
     for (const saved of state.sessions) {
       const id = `${folderKey(saved.folder)}\0${saved.profile.command}`;
-      const exact = usesTabId(saved.profile.resume);
+      // A sandboxed tab has a sandbox of its own: "continue" is its own conversation.
+      const exact = usesTabId(saved.profile.resume) || !!saved.profile.sandbox;
       const resume = !!saved.profile.resume && (exact || !resumed.has(id));
       if (resume && !exact) resumed.add(id);
       const opts: Partial<Session> = { name: saved.name, started: false, resume };

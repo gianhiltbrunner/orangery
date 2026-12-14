@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "git_worktrees",
     "edit_done",
     "new_window",
+    "forget_window",
     "sandbox_status",
     "sandbox_remove",
     "sandbox_policy",

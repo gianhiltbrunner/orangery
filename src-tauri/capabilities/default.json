@@ -23,6 +23,7 @@
     "allow-git-worktrees",
     "allow-edit-done",
     "allow-new-window",
+    "allow-forget-window",
     "allow-sandbox-status",
     "allow-sandbox-remove",
     "allow-sandbox-policy",

@@ -455,6 +455,24 @@ describe("SessionStore", () => {
       expect(next.list.map((s) => s.resume)).toEqual([true, false, true, true]);
     });
 
+    it("resumes every sandboxed tab: each has a sandbox, and so a conversation, of its own", () => {
+      const boxed = {
+        name: "Claude",
+        command: "claude",
+        resume: "claude --resume",
+        sandbox: { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"] },
+      };
+      const next = new SessionStore();
+      next.restore(
+        state([
+          { profile: boxed, folder: "/a", name: "", tabId: T1 },
+          { profile: boxed, folder: "/a", name: "", tabId: T2 },
+          { profile: boxed, folder: "/a", name: "" },
+        ]),
+      );
+      expect(next.list.map((s) => s.resume)).toEqual([true, true, true]);
+    });
+
     it("gives tabs saved before tab ids a fresh one", () => {
       const next = new SessionStore();
       next.restore(state([{ profile: claude, folder: "/a", name: "" }]));

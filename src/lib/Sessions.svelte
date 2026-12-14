@@ -283,6 +283,7 @@
                   mcp: s.profile.sandbox.mcp,
                   aws: s.profile.sandbox.aws,
                   mounts: s.profile.sandbox.mounts,
+                  fresh: s.resume ? s.profile.sandbox.args : undefined,
                   error: s.profile.sandbox.error,
                 }
               : null}

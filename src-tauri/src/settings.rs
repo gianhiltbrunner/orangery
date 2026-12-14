@@ -12,8 +12,53 @@ use serde_json::Value;
 pub const NAMES: &[&str] = &["settings", "sessions"];
 
 fn file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    anyhow::ensure!(NAMES.contains(&name), "unknown state file {name:?}");
+    anyhow::ensure!(NAMES.contains(&name) || window_number(name).is_some(), "unknown state file {name:?}");
     Ok(dir.join(format!("{name}.json")))
+}
+
+/// `sessions-win-<n>` (another window's tabs) → n.
+fn window_number(name: &str) -> Option<u32> {
+    let n = name.strip_prefix("sessions-win-")?;
+    (!n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
+}
+
+/// The state file of a window's tabs: `sessions` for the main window,
+/// `sessions-win-<n>` for the others.
+pub fn window_state(label: &str) -> Option<String> {
+    if label == "main" {
+        return Some("sessions".into());
+    }
+    let name = format!("sessions-{label}");
+    window_number(&name).map(|_| name)
+}
+
+/// The other windows (labels `win-<n>`, in order) that had tabs when the app
+/// last quit. Files of windows without tabs are deleted.
+pub fn saved_windows(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut found: Vec<(u32, String)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.strip_suffix(".json")?.to_owned();
+            let n = window_number(&name)?;
+            let tabs = load(dir, &name).ok().flatten().and_then(|v| v["sessions"].as_array().map(Vec::len)).unwrap_or(0);
+            if tabs == 0 {
+                let _ = remove(dir, &name);
+                return None;
+            }
+            Some((n, format!("win-{n}")))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, label)| label).collect()
+}
+
+/// Deletes a state file (gone already is fine).
+pub fn remove(dir: &Path, name: &str) -> anyhow::Result<()> {
+    match std::fs::remove_file(file(dir, name)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Returns the stored value, or `None` if there is no file yet.
@@ -137,4 +182,26 @@ mod tests {
         let _watcher = watch(&dir, || {}).unwrap();
         assert!(dir.is_dir());
     }
+
+    #[test]
+    fn each_window_has_its_own_tabs_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!(window_state("main").as_deref(), Some("sessions"));
+        assert_eq!(window_state("win-3").as_deref(), Some("sessions-win-3"));
+        for bad in ["win-", "win-x", "../x", "win-12345", "other"] {
+            assert_eq!(window_state(bad), None, "{bad}");
+        }
+        assert!(save(dir, "sessions-../evil", &serde_json::json!({})).is_err());
+        save(dir, "sessions-win-3", &serde_json::json!({ "sessions": [{}] })).unwrap();
+        save(dir, "sessions-win-2", &serde_json::json!({ "sessions": [{}, {}] })).unwrap();
+        save(dir, "sessions-win-5", &serde_json::json!({ "sessions": [] })).unwrap();
+        save(dir, "sessions", &serde_json::json!({ "sessions": [{}] })).unwrap();
+        assert_eq!(saved_windows(dir), ["win-2", "win-3"]);
+        assert!(!dir.join("sessions-win-5.json").exists(), "a window without tabs isn't kept");
+        remove(dir, "sessions-win-2").unwrap();
+        remove(dir, "sessions-win-2").unwrap();
+        assert_eq!(saved_windows(dir), ["win-3"]);
+    }
 }
+

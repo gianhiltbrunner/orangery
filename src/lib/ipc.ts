@@ -131,8 +131,10 @@ export const sandboxRemove = (name: string) => invoke<void>("sandbox_remove", { 
 /** Whether Pitwall's MCP server runs (it can be turned off in settings). */
 export const mcpRunning = () => invoke<boolean>("mcp_running");
 
-export const loadState = (name: "settings" | "sessions") => invoke<unknown>("load_state", { name });
-export const saveState = (name: "settings" | "sessions", value: unknown) =>
+/** `sessions` is the main window's tabs, `sessions-win-<n>` another window's. */
+export type StateName = "settings" | "sessions" | `sessions-win-${number}`;
+export const loadState = (name: StateName) => invoke<unknown>("load_state", { name });
+export const saveState = (name: StateName, value: unknown) =>
   invoke<void>("save_state", { name, value });
 
 export interface Selection {
@@ -154,3 +156,6 @@ export const ptyWrite = (id: number, data: string) => invoke<void>("pty_write", 
 export const ptyResize = (id: number, cols: number, rows: number) =>
   invoke<void>("pty_resize", { id, cols, rows });
 export const ptyKill = (id: number) => invoke<void>("pty_kill", { id });
+
+/** The user closes this window: forget its tabs, unless it's the last window. */
+export const forgetWindow = () => invoke<void>("forget_window");
