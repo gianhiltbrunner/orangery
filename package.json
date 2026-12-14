@@ -1,7 +1,7 @@
 {
   "name": "orangery",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Watch your coding agents work: file tree, live read-only preview and parallel agent terminals.",
   "type": "module",
   "scripts": {
