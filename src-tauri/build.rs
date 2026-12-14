@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "file_diff",
     "git_worktrees",
     "edit_done",
+    "set_app_icon",
     "load_state",
     "save_state",
     "set_selection",

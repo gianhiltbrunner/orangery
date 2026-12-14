@@ -32,6 +32,8 @@ export interface SettingsData {
   terminalFontSize: number;
   /** Interface text size in percent; the terminal has its own size. */
   uiScale: number;
+  /** Vim keys in the editor and the preview. */
+  editorVim: boolean;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
   /** Built-in profile ids already offered, so removed ones aren't re-added. */
@@ -215,6 +217,7 @@ export const DEFAULTS: SettingsData = {
   uiFont: "geist",
   terminalFontSize: 13,
   uiScale: 100,
+  editorVim: false,
   notifications: true,
   builtins: BUILTIN_PROFILES.map((p) => p.id),
 };
@@ -273,6 +276,7 @@ export function normalize(raw: unknown): SettingsData {
     uiScale: Number.isFinite(scale)
       ? Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, Math.round(scale)))
       : DEFAULTS.uiScale,
+    editorVim: data.editorVim === true,
     notifications: typeof data.notifications === "boolean" ? data.notifications : DEFAULTS.notifications,
     builtins: [...new Set([...BUILTIN_PROFILES.map((p) => p.id), ...seen])],
   };
@@ -327,6 +331,7 @@ export class Settings {
   uiFont = $state<UiFont>(DEFAULTS.uiFont);
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
   uiScale = $state(DEFAULTS.uiScale);
+  editorVim = $state(DEFAULTS.editorVim);
   notifications = $state(DEFAULTS.notifications);
   builtins: string[] = [...DEFAULTS.builtins];
   error = $state<string | null>(null);
@@ -380,6 +385,7 @@ export class Settings {
       uiFont: this.uiFont,
       terminalFontSize: this.terminalFontSize,
       uiScale: this.uiScale,
+      editorVim: this.editorVim,
       notifications: this.notifications,
       builtins: [...this.builtins],
     });
@@ -408,6 +414,7 @@ export class Settings {
     this.uiFont = data.uiFont;
     this.terminalFontSize = data.terminalFontSize;
     this.uiScale = data.uiScale;
+    this.editorVim = data.editorVim;
     this.notifications = data.notifications;
     this.builtins = data.builtins;
   }

@@ -14,6 +14,7 @@
   import {
     editDone,
     loadState,
+    setAppIcon,
     openRoot,
     quitApp,
     resolveFolder,
@@ -274,6 +275,9 @@
 
   $effect(() => setBadge(store.attentionCount()));
 
+  // The Dock icon follows the theme: light icon for light schemes.
+  $effect(() => void setAppIcon(!appearance.dark).catch(() => {}));
+
   onMount(() => {
     const unlisten = listen<string[]>("fs-changed", (e) => {
       changes.apply(e.payload);
@@ -423,6 +427,7 @@
           path={selected}
           editFor={agentEdit}
           oneditdone={finishEdit}
+          vim={settings.editorVim}
           {version}
           lines={highlight}
           mode={previewMode}

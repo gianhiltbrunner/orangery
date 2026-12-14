@@ -4,7 +4,23 @@
 
   /** `text` is the initial content; remount (e.g. `{#key}`) to load new text.
    *  Saving and Esc are handled by the parent (Preview). */
-  let { text, onchange }: { text: string; onchange: (text: string) => void } = $props();
+  import type { EditorActions } from "../codemirror";
+
+  let {
+    text,
+    path = "",
+    vim = false,
+    actions,
+    onchange,
+  }: {
+    text: string;
+    /** Picks the syntax highlighting. */
+    path?: string;
+    /** Vim keys; `:w` / `:q` call `actions`. */
+    vim?: boolean;
+    actions?: EditorActions;
+    onchange: (text: string) => void;
+  } = $props();
 
   let host: HTMLDivElement;
   let error = $state<string | null>(null);
@@ -17,7 +33,13 @@
     import("../codemirror").then(
       (m) => {
         if (gone) return;
-        view = m.createEditor(host, initial, (t) => onchange(t));
+        view = m.createEditor(
+          host,
+          initial,
+          (t) => onchange(t),
+          untrack(() => path),
+          untrack(() => ({ vim, actions })),
+        );
         view.focus();
       },
       (e) => (error = String(e)),

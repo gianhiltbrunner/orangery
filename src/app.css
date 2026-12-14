@@ -28,6 +28,29 @@
   background: var(--bg);
 }
 
+/* Editor syntax colours (lib/codemirror.ts): GitHub's palettes, like Shiki's
+   in the read-only preview. */
+:root {
+  --syn-keyword: #cf222e;
+  --syn-string: #0a3069;
+  --syn-comment: #6e7781;
+  --syn-constant: #0550ae;
+  --syn-function: #8250df;
+  --syn-type: #953800;
+  --syn-property: #0550ae;
+  --syn-tag: #116329;
+}
+:root[data-scheme="dark"] {
+  --syn-keyword: #ff7b72;
+  --syn-string: #a5d6ff;
+  --syn-comment: #8b949e;
+  --syn-constant: #79c0ff;
+  --syn-function: #d2a8ff;
+  --syn-type: #ffa657;
+  --syn-property: #79c0ff;
+  --syn-tag: #7ee787;
+}
+
 /* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
 :root[data-scheme="dark"] .shiki,
 :root[data-scheme="dark"] .shiki span {

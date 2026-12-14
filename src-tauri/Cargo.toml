@@ -45,6 +45,13 @@ similar = "=3.3.0"
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 
+# Already in the tree through Tauri (muda); used directly to switch the Dock
+# icon to the light one (see app_icon.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData"] }
+
 [dev-dependencies]
 tempfile = "=3.27.0"
 

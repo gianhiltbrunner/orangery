@@ -94,6 +94,16 @@ describe("settings", () => {
     expect(normalize({ terminalFontSize: size }).terminalFontSize).toBe(DEFAULTS.terminalFontSize);
   });
 
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+    ["yes", false],
+    [1, false],
+  ])("editorVim %j loads as %j", (editorVim, expected) => {
+    expect(normalize({ editorVim }).editorVim).toBe(expected);
+  });
+
   it("keeps the interface scale apart from the terminal font size", () => {
     const s = normalize({ uiScale: 140, terminalFontSize: 11 });
     expect(s.uiScale).toBe(140);

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Pitwall, light: the same circuit and three cars (agents) on a light tile,
+       for light mode. The cars are a shade deeper than in the dark icon so
+       they keep their contrast on white. -->
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e4e8ed"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#000" stroke-opacity=".08" stroke-width="2"/>
+  <g transform="translate(512 512) scale(1.1638) translate(-512.0 -512.0)">
+    <path d="M280 512 C280 400 330 360 420 360 L604 360 C694 360 744 400 744 512 C744 624 694 664 604 664 L420 664 C330 664 280 624 280 512 Z" fill="none" stroke="#1f2328" stroke-width="37.8" stroke-linejoin="round"/>
+    <circle cx="353.4" cy="370.4" r="27.5" fill="#d4951c"/>
+    <circle cx="739.0" cy="457.5" r="27.5" fill="#2f7fe6"/>
+    <circle cx="462.9" cy="664.0" r="27.5" fill="#2ea043"/>
+  </g>
+</svg>

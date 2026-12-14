@@ -23,6 +23,7 @@
     onclose,
     editFor = null,
     oneditdone,
+    vim = false,
   }: {
     root: string;
     path: string;
@@ -39,6 +40,8 @@
     editFor?: { id: number; path: string; label: string } | null;
     /** The edit `editFor` started has ended (Done, Esc, or dropped). */
     oneditdone?: (id: number) => void;
+    /** Vim keys: `i` edits, j/k/gg/G/Ctrl-d/u move; in the editor `:w` / `:q`. */
+    vim?: boolean;
   } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
@@ -187,9 +190,63 @@
     }
   }
 
+  /** What vim's `:w` / `:q` do in the editor. */
+  const vimActions = {
+    save: () => save(),
+    quit: (force: boolean) => {
+      if (force) {
+        edit = null;
+        host.focus();
+      } else stopEdit();
+    },
+  };
+
+  /** Vim keys in the read-only preview; true if handled. */
+  let lastKey = "";
+  function vimKey(e: KeyboardEvent) {
+    const key = e.ctrlKey ? `C-${e.key}` : e.key;
+    const prev = lastKey;
+    lastKey = key;
+    if (e.metaKey || e.altKey || (e.ctrlKey && !["d", "u"].includes(e.key))) return false;
+    const page = host.clientHeight;
+    switch (key) {
+      case "i":
+      case "e":
+        if (!editable) return false;
+        startEdit();
+        return true;
+      case "j":
+        host.scrollBy({ top: 40 });
+        return true;
+      case "k":
+        host.scrollBy({ top: -40 });
+        return true;
+      case "G":
+        host.scrollTop = host.scrollHeight;
+        return true;
+      case "g":
+        if (prev !== "g") return true;
+        lastKey = "";
+        host.scrollTop = 0;
+        return true;
+      case "C-d":
+        host.scrollBy({ top: page / 2 });
+        return true;
+      case "C-u":
+        host.scrollBy({ top: -page / 2 });
+        return true;
+    }
+    return false;
+  }
+
   // Esc closes the preview (asking about unsaved edits); while editing, Esc
-  // and Cmd/Ctrl+S belong to the editor.
+  // and Cmd/Ctrl+S belong to the editor (with vim, Esc is vim's: leave with :q).
   function onKey(e: KeyboardEvent) {
+    if (!editing && vim && e.key !== "Escape" && vimKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!editing) {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -199,8 +256,8 @@
     }
     if (e.key === "Escape") {
       e.stopPropagation();
-      // CodeMirror handled it (e.g. closed its search panel).
-      if (!e.defaultPrevented) stopEdit();
+      // CodeMirror handled it (e.g. closed its search panel); vim uses Esc itself.
+      if (!e.defaultPrevented && !vim) stopEdit();
     } else if ((isMac ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       e.stopPropagation();
@@ -261,7 +318,13 @@
   <div class="scroll-host" class:fill={!!editing} bind:this={host} tabindex="-1">
     {#if editing}
       {#key editing.generation}
-        <EditView text={editing.text} onchange={(t) => editing && (editing.text = t)} />
+        <EditView
+          {path}
+          {vim}
+          actions={vimActions}
+          text={editing.text}
+          onchange={(t) => editing && (editing.text = t)}
+        />
       {/key}
     {:else if view === "diff"}
       <DiffView {root} {path} {version} />

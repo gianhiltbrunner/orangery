@@ -406,4 +406,91 @@ describe("Preview editing", () => {
       await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(8));
     });
   });
+
+  describe("vim keys", () => {
+    const key = (k: string, opts: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts });
+      document.querySelector(".scroll-host")!.dispatchEvent(e);
+      return e;
+    };
+
+    it("i or e starts editing, only with vim on", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      const { rerender } = setup("/r/a.ts");
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      expect(key("i").defaultPrevented).toBe(false);
+      expect(shown()).toBe("code");
+      await rerender({ vim: true });
+      expect(key("i").defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      expect(views.get("edit")).toMatchObject({ vim: true, path: "/r/a.ts" });
+    });
+
+    it("e edits too, but not files that can't be edited", async () => {
+      disk["/r/a.bin"] = { text: "", binary: true };
+      setup("/r/a.bin", { vim: true });
+      await vi.waitFor(() => expect(screen.getByText(/Binary file/)).toBeTruthy());
+      expect(key("e").defaultPrevented).toBe(false);
+    });
+
+    it("j/k scroll, gg/G jump, Ctrl-d/u scroll half a page", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts", { vim: true });
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      const host = document.querySelector<HTMLElement>(".scroll-host")!;
+      const by = vi.spyOn(host, "scrollBy").mockImplementation(() => {});
+      Object.defineProperty(host, "clientHeight", { value: 400 });
+      Object.defineProperty(host, "scrollHeight", { value: 5000 });
+      key("j");
+      key("k");
+      key("d", { ctrlKey: true });
+      key("u", { ctrlKey: true });
+      expect(by.mock.calls.map((c) => (c[0] as ScrollToOptions).top)).toEqual([40, -40, 200, -200]);
+      key("G");
+      expect(host.scrollTop).toBe(5000);
+      key("g");
+      expect(host.scrollTop).toBe(5000); // one g isn't enough
+      key("g");
+      expect(host.scrollTop).toBe(0);
+      // Other keys and app shortcuts pass through.
+      expect(key("x").defaultPrevented).toBe(false);
+      expect(key("j", { metaKey: true }).defaultPrevented).toBe(false);
+      expect(key("c", { ctrlKey: true }).defaultPrevented).toBe(false);
+    });
+
+    it("Esc in the editor belongs to vim; the preview stays in edit mode", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts", { vim: true });
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      key("i");
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      screen.getByTestId("view").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await tick();
+      expect(shown()).toBe("edit");
+    });
+
+    it(":w saves and :q leaves through the editor's actions; :q! drops edits", async () => {
+      disk["/r/a.ts"] = { text: "old" };
+      setup("/r/a.ts", { vim: true });
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      key("i");
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      const actions = () => views.get("edit")!.actions as { save: () => Promise<void>; quit: (f: boolean) => void };
+      (views.get("edit")!.onchange as (t: string) => void)("new");
+      await tick();
+      await actions().save();
+      expect(writes.map((w) => w.contents)).toEqual(["new"]);
+      actions().quit(false);
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      expect(askMock).not.toHaveBeenCalled();
+      key("i");
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      (views.get("edit")!.onchange as (t: string) => void)("unsaved");
+      await tick();
+      actions().quit(true);
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      expect(askMock).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(1);
+    });
+  });
 });

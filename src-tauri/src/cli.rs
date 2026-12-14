@@ -46,8 +46,8 @@ Inside a Pitwall session:
 Settings (applied to the running app at once):
   settings [get [key]]               Print all settings, or one
   settings set <key> <value>         Change one: theme, uiFont, uiScale,
-                                     terminalFontSize, notifications,
-                                     reopenLastFolder, startup
+                                     terminalFontSize, editorVim,
+                                     notifications, reopenLastFolder, startup
   settings keys                      List keys and allowed values
   settings path                      Print the settings file's path
   profile list [--json]              List session profiles
@@ -375,6 +375,7 @@ const KEYS: &[(&str, &str)] = &[
     ("uiFont", "geist, system or mono"),
     ("uiScale", "interface text size in percent, 80-150"),
     ("terminalFontSize", "terminal font size in px, 9-24"),
+    ("editorVim", "vim keys in the editor and preview: true or false"),
     ("notifications", "true or false"),
     ("reopenLastFolder", "true or false"),
     ("startup", "profile id to open on start, or none"),
@@ -454,7 +455,7 @@ fn parse_setting(key: &str, raw: &str, profile_ids: &[String]) -> Result<Value> 
         "uiFont" => one_of(UI_FONTS),
         "uiScale" => int(UI_SCALE),
         "terminalFontSize" => int(FONT_SIZE),
-        "notifications" | "reopenLastFolder" => match raw {
+        "notifications" | "reopenLastFolder" | "editorVim" => match raw {
             "true" | "on" | "yes" => Ok(json!(true)),
             "false" | "off" | "no" => Ok(json!(false)),
             _ => usage(format!("{key} must be true or false, not {raw:?}")),
@@ -719,6 +720,7 @@ mod tests {
             ("uifont", "mono", json!("mono")),
             ("notifications", "off", json!(false)),
             ("reopenLastFolder", "true", json!(true)),
+            ("editor-vim", "on", json!(true)),
             ("startup", "codex", json!("codex")),
             ("startup", "none", Value::Null),
         ] {

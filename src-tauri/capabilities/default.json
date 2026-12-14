@@ -21,6 +21,7 @@
     "allow-file-diff",
     "allow-git-worktrees",
     "allow-edit-done",
+    "allow-set-app-icon",
     "allow-load-state",
     "allow-save-state",
     "allow-set-selection",

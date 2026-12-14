@@ -1,4 +1,5 @@
 mod agents;
+mod app_icon;
 pub mod cli;
 mod fs;
 mod git;
@@ -293,6 +294,12 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// Light or dark Dock icon, following the theme's scheme (macOS only).
+#[tauri::command]
+fn set_app_icon(app: tauri::AppHandle, light: bool) -> Result<(), String> {
+    app.run_on_main_thread(move || app_icon::set(light)).map_err(err)
+}
+
 /// The user is done with a file `pitwall edit` opened: a waiting
 /// `pitwall edit --wait` returns, and the preview loses access to the file.
 #[tauri::command]
@@ -519,6 +526,7 @@ pub fn run() {
             file_diff,
             git_worktrees,
             edit_done,
+            set_app_icon,
             load_state,
             save_state,
             set_selection,
