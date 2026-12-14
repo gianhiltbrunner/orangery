@@ -31,7 +31,11 @@ pub const FONT_SIZE: (i64, i64) = (9, 24);
 /// Built-in profile ids, as `BUILTIN_PROFILES` in src/lib/settings.svelte.ts.
 pub const BUILTIN_PROFILES: &[&str] = &["claude", "codex", "opencode", "pi", "shell"];
 
-const COMMANDS: &[&str] = &["open", "edit", "selection", "status", "settings", "profile", "sandbox", "help"];
+/// Every command `run` answers. A name missing here starts the whole app
+/// instead (a hook calling it would open a window each time), so a test
+/// checks `run`'s match against this list.
+const COMMANDS: &[&str] =
+    &["open", "edit", "selection", "status", "settings", "profile", "sandbox", "claude-session", "help"];
 
 const HELP: &str = "\
 Usage: pitwall <command> [args]
@@ -134,6 +138,15 @@ pub fn is_cli(args: &[String]) -> bool {
 pub fn main() -> Option<i32> {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if !is_cli(&args) {
+        // Inside a Pitwall session (a tab, or a hook an agent runs there) a
+        // command Pitwall doesn't know is an error, never a second app that
+        // restores the same tabs, whose agents run the same hooks again.
+        // (No arguments still starts the app: `npm run tauri dev` in a tab.)
+        let inside = std::env::var_os("PITWALL_TAB_ID").is_some() || std::env::var_os("PITWALL_MCP_TOKEN").is_some();
+        if let Some(cmd) = args.first().filter(|a| inside && !a.starts_with("-psn")) {
+            eprintln!("pitwall: unknown command {cmd:?}\nRun `pitwall help` for usage.");
+            return Some(2);
+        }
         return None;
     }
     #[cfg(windows)]
@@ -1577,6 +1590,24 @@ mod tests {
         env.input = Some(json!({ "session_id": other, "source": "clear" }).to_string());
         assert_eq!(cli(&env, &["claude-session"]).0, 0);
         assert_eq!(crate::settings::read_claude_session(tmp.path(), tab).as_deref(), Some(other));
+    }
+
+    /// Each command `dispatch` matches is a CLI call, never an app start.
+    #[test]
+    fn every_command_is_recognised_as_a_cli_call() {
+        let src = include_str!("cli.rs");
+        let body = &src[src.find("fn dispatch(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let mut found = 0;
+        for line in body.lines() {
+            if let Some(rest) = line.trim().strip_prefix("Some(\"") {
+                let name = &rest[..rest.find('"').unwrap()];
+                assert!(is_cli(&[name.to_string()]), "{name} would start the app instead of the CLI");
+                found += 1;
+            }
+        }
+        assert!(found >= 8, "found {found} commands in run()");
+        assert!(is_cli(&["claude-session".to_string()]));
     }
 }
 
