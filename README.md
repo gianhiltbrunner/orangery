@@ -26,7 +26,7 @@ See [docs/HANDOVER.md](docs/HANDOVER.md) for the full spec, MVP order and accept
 brew install --cask gianhiltbrunner/tap/orangery
 ```
 
-Update with `brew upgrade --cask orangery`. You can also download the zip from [Releases](https://github.com/gianhiltbrunner/pitwall/releases) and drag `Orangery.app` to Applications. It's a universal build for Apple Silicon and Intel.
+Update with `brew upgrade --cask orangery`. You can also download the zip from [Releases](https://github.com/gianhiltbrunner/orangery/releases) and drag `Orangery.app` to Applications. It's a universal build for Apple Silicon and Intel.
 
 The app isn't notarized by Apple. The cask removes the quarantine flag for you. If you installed from the zip and macOS says it can't verify the app, run `xattr -dr com.apple.quarantine /Applications/Orangery.app` once.
 
