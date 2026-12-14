@@ -1,6 +1,6 @@
 //! Opt-in timing mode for measuring the real app (see docs/PERFORMANCE.md).
 //!
-//! `PITWALL_PERF=<dir>` makes the app read its settings from `<dir>` instead
+//! `ORANGERY_PERF=<dir>` makes the app read its settings from `<dir>` instead
 //! of the user's config, open its window unfocused and off-screen, record
 //! timestamps (epoch ms) from Rust and the frontend, write them to
 //! `<dir>/report.json` and quit. Off by default; when the variable is unset
@@ -19,10 +19,10 @@ pub struct Perf {
 
 static PERF: OnceLock<Option<Perf>> = OnceLock::new();
 
-/// The perf session, if `PITWALL_PERF` is set.
+/// The perf session, if `ORANGERY_PERF` is set.
 pub fn get() -> Option<&'static Perf> {
     PERF.get_or_init(|| {
-        let dir = PathBuf::from(std::env::var_os("PITWALL_PERF")?);
+        let dir = PathBuf::from(std::env::var_os("ORANGERY_PERF")?);
         let perf = Perf { dir, marks: Mutex::new(Map::new()) };
         if let Some(t) = process_start_ms() {
             perf.marks.lock().unwrap().insert("process_start".into(), json!(t));
@@ -36,14 +36,14 @@ pub fn now_ms() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// What the page's scenario needs: `PITWALL_PERF_SCENARIO` (startup, full or
-/// idle), `PITWALL_PERF_IDLE_MS` and `PITWALL_PERF_FILL` (lines per tab).
+/// What the page's scenario needs: `ORANGERY_PERF_SCENARIO` (startup, full or
+/// idle), `ORANGERY_PERF_IDLE_MS` and `ORANGERY_PERF_FILL` (lines per tab).
 pub fn page_config() -> Value {
     let num = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
     json!({
-        "scenario": std::env::var("PITWALL_PERF_SCENARIO").unwrap_or_else(|_| "startup".into()),
-        "idleMs": num("PITWALL_PERF_IDLE_MS"),
-        "fill": num("PITWALL_PERF_FILL"),
+        "scenario": std::env::var("ORANGERY_PERF_SCENARIO").unwrap_or_else(|_| "startup".into()),
+        "idleMs": num("ORANGERY_PERF_IDLE_MS"),
+        "fill": num("ORANGERY_PERF_FILL"),
     })
 }
 

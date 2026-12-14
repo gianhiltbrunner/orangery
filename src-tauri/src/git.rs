@@ -81,7 +81,7 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::io::Result<
     Command::new("git")
         // A repository's config can name programs for git to run. The folder
         // may be shared with a sandboxed agent, which can write its `.git`:
-        // Pitwall's own git calls must never run them. Only `status` reads
+        // Orangery's own git calls must never run them. Only `status` reads
         // the index in a way that runs any (see [`git_status`]); this is a
         // second line of defence for the rest.
         .args(["-c", "core.fsmonitor=false"])
@@ -117,7 +117,7 @@ fn git_status(dir: &Path, args: &[&str]) -> anyhow::Result<Output> {
     let (Some(git_dir), Some(common), Some(top)) = (lines.next(), lines.next(), lines.next()) else {
         anyhow::bail!("unexpected git rev-parse output");
     };
-    let shadow = tempfile::Builder::new().prefix("pitwall-git-").tempdir()?;
+    let shadow = tempfile::Builder::new().prefix("orangery-git-").tempdir()?;
     for entry in std::fs::read_dir(&common)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -1117,7 +1117,7 @@ mod tests {
 
     /// What a sandboxed agent can write into a shared repository's `.git` to
     /// have programs run: fsmonitor, a clean filter and a long-running
-    /// filter process, picked by both kinds of attributes file. Pitwall's
+    /// filter process, picked by both kinds of attributes file. Orangery's
     /// status must run none of them and still see the change.
     #[cfg(unix)]
     fn plant_programs(top: &Path, common: &Path, marker: &Path) {
@@ -1161,7 +1161,7 @@ mod tests {
         assert!(changes.contains(&("a.txt".into(), Status::Modified)), "{changes:?}");
         assert!(changes.contains(&("b.md".into(), Status::Modified)), "{changes:?}");
         assert!(change_of(&root, &root, Path::new("a.txt")).unwrap().is_some());
-        assert_eq!(ran(&marker), Vec::<String>::new(), "Pitwall's status ran a program the repository named");
+        assert_eq!(ran(&marker), Vec::<String>::new(), "Orangery's status ran a program the repository named");
     }
 
     #[test]

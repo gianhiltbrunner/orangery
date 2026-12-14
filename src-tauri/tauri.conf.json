@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Pitwall",
-  "mainBinaryName": "Pitwall",
+  "productName": "Orangery",
+  "mainBinaryName": "Orangery",
   "version": "0.1.0",
-  "identifier": "ch.hiltbrunner.pitwall",
+  "identifier": "ch.hiltbrunner.orangery",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Pitwall",
+        "title": "Orangery",
         "create": false,
         "width": 1400,
         "height": 900

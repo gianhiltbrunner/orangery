@@ -21,10 +21,10 @@ import { THEME_IDS } from "./themes";
 const CLAUDE = "claude";
 const CLAUDE_RESUME = "claude --resume";
 // ... and what a tab runs.
-const MCP = '--mcp-config "$PITWALL_MCP_CONFIG"';
-const HOOK = '--settings "$PITWALL_CLAUDE_SETTINGS"';
-const CLAUDE_RUN = `claude ${MCP} ${HOOK} --session-id "$PITWALL_TAB_ID"`;
-const CLAUDE_RESUME_RUN = `claude ${MCP} ${HOOK} --resume "$PITWALL_CLAUDE_SESSION" || ${CLAUDE_RUN}`;
+const MCP = '--mcp-config "$ORANGERY_MCP_CONFIG"';
+const HOOK = '--settings "$ORANGERY_CLAUDE_SETTINGS"';
+const CLAUDE_RUN = `claude ${MCP} ${HOOK} --session-id "$ORANGERY_TAB_ID"`;
+const CLAUDE_RESUME_RUN = `claude ${MCP} ${HOOK} --resume "$ORANGERY_CLAUDE_SESSION" || ${CLAUDE_RUN}`;
 
 describe("settings", () => {
   it("fills defaults for a missing file", () => {
@@ -158,7 +158,7 @@ describe("settings", () => {
 
   it("adds a fresh-start fallback to resume commands saved without one", () => {
     const s = normalize({
-      profiles: [{ id: "pi", name: "pi", command: 'pi -e "$PITWALL_PI_EXTENSION"', resume: 'pi --continue -e "$PITWALL_PI_EXTENSION"', enabled: true }],
+      profiles: [{ id: "pi", name: "pi", command: 'pi -e "$ORANGERY_PI_EXTENSION"', resume: 'pi --continue -e "$ORANGERY_PI_EXTENSION"', enabled: true }],
       builtins: ["claude", "codex", "opencode", "pi", "shell"],
     });
     expect(s.profiles[0]).toMatchObject({ command: "pi", resume: "pi --continue || pi", mcp: true, enabled: true });
@@ -167,13 +167,28 @@ describe("settings", () => {
   it("upgrades saved tabs that still carry an old built-in resume command", () => {
     const old = {
       name: "Claude",
-      command: 'claude --mcp-config "$PITWALL_MCP_CONFIG"',
-      resume: 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"',
+      command: 'claude --mcp-config "$ORANGERY_MCP_CONFIG"',
+      resume: 'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG"',
     };
     expect(upgradeSnapshot(old)).toEqual({ ...old, command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN });
     const custom = { name: "Mine", command: "claude --model opus", resume: "claude --continue" };
     expect(upgradeSnapshot(custom)).toBe(custom);
     expect(upgradeSnapshot(custom, true)).toBe(custom);
+  });
+
+  it("renames the variables of commands saved before the app was called Orangery", () => {
+    // A built-in from then upgrades like any old default...
+    const old = {
+      name: "Claude",
+      command: 'claude --mcp-config "$PITWALL_MCP_CONFIG"',
+      resume: 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"',
+    };
+    expect(upgradeSnapshot(old)).toEqual({ ...old, command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN });
+    // ...and the user's own commands keep working.
+    const mine = { name: "Mine", command: 'codex -c mcp_servers.pitwall.url="$PITWALL_MCP_URL" --x', resume: 'echo "$PITWALL_TAB_ID"' };
+    expect(upgradeSnapshot(mine)).toEqual({ name: "Mine", command: 'codex -c mcp_servers.orangery.url="$ORANGERY_MCP_URL" --x', resume: 'echo "$ORANGERY_TAB_ID"' });
+    const s = normalize({ profiles: [{ id: "x1", name: "Mine", command: 'my-agent --tab "$PITWALL_TAB_ID"', resume: "" }] });
+    expect(s.profiles[0].command).toBe('my-agent --tab "$ORANGERY_TAB_ID"');
   });
 
   describe("Claude tabs resume their own conversation", () => {
@@ -189,10 +204,10 @@ describe("settings", () => {
     it.each([
       ["claude", ""],
       ["claude", "claude --continue"],
-      ['claude --mcp-config "$PITWALL_MCP_CONFIG"', 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"'],
+      ['claude --mcp-config "$ORANGERY_MCP_CONFIG"', 'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG"'],
       [
-        'claude --mcp-config "$PITWALL_MCP_CONFIG"',
-        'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
+        'claude --mcp-config "$ORANGERY_MCP_CONFIG"',
+        'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG" || claude --mcp-config "$ORANGERY_MCP_CONFIG"',
       ],
     ])("tabs saved before tab ids (%s / %s) keep resuming the folder's latest conversation", (command, resume) => {
       const p = { name: "Claude", command, resume };
@@ -212,8 +227,8 @@ describe("settings", () => {
     it("brings tab-id snapshots from before the MCP toggle to the same conversation", () => {
       const p = {
         name: "Claude",
-        command: `claude --session-id "$PITWALL_TAB_ID" ${MCP}`,
-        resume: `claude --resume "$PITWALL_TAB_ID" ${MCP} || claude --session-id "$PITWALL_TAB_ID" ${MCP}`,
+        command: `claude --session-id "$ORANGERY_TAB_ID" ${MCP}`,
+        resume: `claude --resume "$ORANGERY_TAB_ID" ${MCP} || claude --session-id "$ORANGERY_TAB_ID" ${MCP}`,
       };
       expect(upgradeSnapshot(p)).toEqual({ ...p, command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN });
     });
@@ -224,8 +239,8 @@ describe("settings", () => {
           {
             id: "claude",
             name: "Claude",
-            command: 'claude --mcp-config "$PITWALL_MCP_CONFIG"',
-            resume: 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
+            command: 'claude --mcp-config "$ORANGERY_MCP_CONFIG"',
+            resume: 'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG" || claude --mcp-config "$ORANGERY_MCP_CONFIG"',
             enabled: true,
           },
         ],
@@ -242,9 +257,9 @@ describe("settings", () => {
   });
 
   describe("Claude's per-tab conversation", () => {
-    const TAB = '"$PITWALL_TAB_ID"';
+    const TAB = '"$ORANGERY_TAB_ID"';
     // The conversation Claude last reported for the tab (its SessionStart hook).
-    const CS = '"$PITWALL_CLAUDE_SESSION"';
+    const CS = '"$ORANGERY_CLAUDE_SESSION"';
     const H = HOOK;
     const run = (command: string, resume = "", mcp = false) => launch("claude", command, resume, mcp);
 
@@ -283,8 +298,8 @@ describe("settings", () => {
       expect(resumesTab(run("claude", "claude --resume").resume)).toBe(true);
       expect(resumesTab(run("claude", "claude --continue").resume)).toBe(false);
       expect(resumesTab(`claude --continue || claude --session-id ${TAB}`)).toBe(false);
-      expect(resumesTab('claude --resume "$env:PITWALL_TAB_ID"; if (-not $?) { claude }')).toBe(true);
-      expect(resumesTab('claude --resume "$env:PITWALL_CLAUDE_SESSION"; if (-not $?) { claude }')).toBe(true);
+      expect(resumesTab('claude --resume "$env:ORANGERY_TAB_ID"; if (-not $?) { claude }')).toBe(true);
+      expect(resumesTab('claude --resume "$env:ORANGERY_CLAUDE_SESSION"; if (-not $?) { claude }')).toBe(true);
     });
 
     it("leaves other agents' commands alone", () => {
@@ -339,10 +354,10 @@ describe("settings", () => {
       [
         "codex",
         "codex resume --last || codex",
-        'codex -c mcp_servers.pitwall.url=$PITWALL_MCP_URL -c mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN resume --last || codex -c mcp_servers.pitwall.url=$PITWALL_MCP_URL -c mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN',
+        'codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN resume --last || codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN',
       ],
-      ["opencode", "opencode --continue", 'OPENCODE_CONFIG_CONTENT="$PITWALL_OPENCODE_CONFIG" opencode --continue'],
-      ["pi", "pi --continue || pi", 'pi -e "$PITWALL_PI_EXTENSION" --continue || pi -e "$PITWALL_PI_EXTENSION"'],
+      ["opencode", "opencode --continue", 'OPENCODE_CONFIG_CONTENT="$ORANGERY_OPENCODE_CONFIG" opencode --continue'],
+      ["pi", "pi --continue || pi", 'pi -e "$ORANGERY_PI_EXTENSION" --continue || pi -e "$ORANGERY_PI_EXTENSION"'],
       ["pi", "pip install x", "pip install x"],
       ["shell", "claude", "claude"],
       ["mine", "claude", "claude"],
@@ -353,8 +368,8 @@ describe("settings", () => {
     it("adds the flags only while the toggle is on", () => {
       expect(sessionProfile(profile("pi", "pi", "pi --continue"))).toEqual({
         name: "pi",
-        command: 'pi -e "$PITWALL_PI_EXTENSION"',
-        resume: 'pi -e "$PITWALL_PI_EXTENSION" --continue',
+        command: 'pi -e "$ORANGERY_PI_EXTENSION"',
+        resume: 'pi -e "$ORANGERY_PI_EXTENSION" --continue',
       });
       expect(sessionProfile(profile("pi", "pi", "pi --continue", false))).toEqual({
         name: "pi",
@@ -367,7 +382,7 @@ describe("settings", () => {
 
     it("shows built-ins without MCP flags and with the toggle on", () => {
       for (const p of BUILTIN_PROFILES) {
-        expect(p.command + p.resume, p.id).not.toMatch(/PITWALL_MCP|PITWALL_PI_EXTENSION|PITWALL_OPENCODE|mcp_servers/);
+        expect(p.command + p.resume, p.id).not.toMatch(/ORANGERY_MCP|ORANGERY_PI_EXTENSION|ORANGERY_OPENCODE|mcp_servers/);
         expect(p.mcp, p.id).toBe(MCP_AGENTS.includes(p.id));
       }
       expect(MCP_AGENTS).toEqual(["claude", "codex", "opencode", "pi"]);
@@ -465,14 +480,14 @@ describe("settings", () => {
       expect(sandboxRun(p(command, resume)).error).toMatch(why);
     });
 
-    it("sessionProfile: sandboxed profiles get an sbx run, with Pitwall along while its server runs", () => {
+    it("sessionProfile: sandboxed profiles get an sbx run, with Orangery along while its server runs", () => {
       const claude = BUILTIN_PROFILES.find((b) => b.id === "claude")!;
       const run = sessionProfile({ ...claude, sandbox: "sbx" });
       expect(run.sandbox).toMatchObject({ agent: "claude", args: [], inject: true, mcp: true });
       expect(run.command).toBe("claude");
-      // The agent's toggle off: Pitwall still comes along, the agent isn't connected.
+      // The agent's toggle off: Orangery still comes along, the agent isn't connected.
       expect(sessionProfile({ ...claude, sandbox: "sbx", mcp: false }).sandbox).toMatchObject({ inject: true, mcp: false });
-      // The server off: nothing of Pitwall goes in.
+      // The server off: nothing of Orangery goes in.
       expect(sessionProfile({ ...claude, sandbox: "sbx" }, { mcp: false }).sandbox).toMatchObject({ inject: false, mcp: false });
       // A plain shell gets the editor and CLI, no agent to connect.
       const shell = BUILTIN_PROFILES.find((b) => b.id === "shell")!;
@@ -481,7 +496,7 @@ describe("settings", () => {
       expect(sessionProfile(claude).command).toBe(CLAUDE_RUN);
     });
 
-    it("brings AWS along as the chosen host profile, only with Pitwall's server on", () => {
+    it("brings AWS along as the chosen host profile, only with Orangery's server on", () => {
       const claude = { ...BUILTIN_PROFILES.find((b) => b.id === "claude")!, sandbox: "sbx" as const };
       const withAws = { ...claude, awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" };
       expect(sessionProfile(withAws).sandbox?.aws).toEqual({ profile: "bafu-agent-test", region: "eu-central-2" });
@@ -544,7 +559,7 @@ describe("settings", () => {
 
     it("mcp: false leaves the MCP flags off even where the toggle is on", () => {
       const claude = BUILTIN_PROFILES.find((b) => b.id === "claude")!;
-      expect(sessionProfile(claude, { mcp: false }).command).toBe(`claude ${HOOK} --session-id "$PITWALL_TAB_ID"`);
+      expect(sessionProfile(claude, { mcp: false }).command).toBe(`claude ${HOOK} --session-id "$ORANGERY_TAB_ID"`);
     });
 
     it.each(["api.anthropic.com", "*.npmjs.org", "192.168.1.10", "192.168.1.10:1234", "localhost", "[::1]", "[::1]:8080"])(

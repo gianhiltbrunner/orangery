@@ -1,12 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Pitwall: a circuit with three cars (agents) in the app's status colours. -->
+  <!-- Orangery: an empty orange circle. -->
   <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262b33"/><stop offset="1" stop-color="#0d1014"/></linearGradient></defs>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
   <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#fff" stroke-opacity=".09" stroke-width="2"/>
-  <g transform="translate(512 512) scale(1.1638) translate(-512.0 -512.0)">
-    <path d="M280 512 C280 400 330 360 420 360 L604 360 C694 360 744 400 744 512 C744 624 694 664 604 664 L420 664 C330 664 280 624 280 512 Z" fill="none" stroke="#e6edf3" stroke-width="37.8" stroke-linejoin="round"/>
-    <circle cx="353.4" cy="370.4" r="27.5" fill="#e3a62b"/>
-    <circle cx="739.0" cy="457.5" r="27.5" fill="#4493f8"/>
-    <circle cx="462.9" cy="664.0" r="27.5" fill="#3fb950"/>
-  </g>
+  <circle cx="512" cy="512" r="232" fill="none" stroke="#f5871f" stroke-width="72"/>
 </svg>

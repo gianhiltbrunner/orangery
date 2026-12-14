@@ -1,10 +1,10 @@
-// Timing hooks for perf runs (PITWALL_PERF, see docs/PERFORMANCE.md). The
-// Rust side injects `__PITWALL_PERF__` only in that mode; otherwise every hook
+// Timing hooks for perf runs (ORANGERY_PERF, see docs/PERFORMANCE.md). The
+// Rust side injects `__ORANGERY_PERF__` only in that mode; otherwise every hook
 // is a single falsy check and the scenario code is never loaded.
 
 import type { Terminal } from "@xterm/xterm";
 
-export const perfOn = typeof window !== "undefined" && "__PITWALL_PERF__" in window;
+export const perfOn = typeof window !== "undefined" && "__ORANGERY_PERF__" in window;
 
 /** Epoch-ms timestamps, first occurrence only. */
 export const marks: Record<string, number> = {};

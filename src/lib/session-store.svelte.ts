@@ -38,7 +38,7 @@ export interface Session {
   /** Start with the profile's resume command instead of its command. */
   resume: boolean;
   /**
-   * Stable across restarts and given to the shell as `$PITWALL_TAB_ID`, so a
+   * Stable across restarts and given to the shell as `$ORANGERY_TAB_ID`, so a
    * profile can tie the tab to one conversation (`claude --session-id` /
    * `--resume`).
    */
@@ -46,9 +46,11 @@ export interface Session {
   /**
    * The conversation Claude last reported for this tab (its SessionStart
    * hook: after `/clear`, `/resume` or compaction it's another one). A
-   * restart resumes it, as `$PITWALL_CLAUDE_SESSION`.
+   * restart resumes it, as `$ORANGERY_CLAUDE_SESSION`.
    */
   claudeSession?: string;
+  /** Its sandbox's name when that isn't `sandboxName(tabId)`: a tab from before the rename. */
+  sandboxName?: string;
 }
 
 export interface SavedSession {
@@ -59,6 +61,8 @@ export interface SavedSession {
   tabId?: string;
   /** The conversation Claude last reported (see `Session.claudeSession`). */
   claudeSession?: string;
+  /** A sandboxed tab's sandbox. Missing in files from before the rename: `pitwall-<tab id>`. */
+  sandboxName?: string;
 }
 
 export interface SavedState {
@@ -287,6 +291,7 @@ export class SessionStore {
         name: s.name,
         tabId: s.tabId,
         ...(s.claudeSession && { claudeSession: s.claudeSession }),
+        ...(s.profile.sandbox && { sandboxName: sandboxOf(s) }),
       })),
       active,
     };
@@ -294,7 +299,7 @@ export class SessionStore {
 
   /**
    * Recreates saved tabs without starting them. A resume command that names
-   * the tab (`$PITWALL_TAB_ID`), or a tab's own sandbox, resumes every tab,
+   * the tab (`$ORANGERY_TAB_ID`), or a tab's own sandbox, resumes every tab,
    * each its own conversation.
    * Others usually pick up the folder's latest conversation, which two tabs
    * would share, so only the first tab per folder and profile resumes.
@@ -311,6 +316,7 @@ export class SessionStore {
       const opts: Partial<Session> = { name: saved.name, started: false, resume };
       if (saved.tabId) opts.tabId = saved.tabId;
       if (saved.claudeSession) opts.claudeSession = saved.claudeSession;
+      if (saved.sandboxName && saved.tabId && saved.sandboxName !== sandboxName(saved.tabId)) opts.sandboxName = saved.sandboxName;
       this.add(saved.profile, saved.folder, opts);
     }
     for (const [k, i] of Object.entries(state.active)) {
@@ -326,7 +332,10 @@ export const usesTabId = resumesTab;
 const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The Docker Sandbox of a tab: one per tab, so resuming continues its own conversation. */
-export const sandboxName = (tabId: string) => `pitwall-${tabId.toLowerCase()}`;
+export const sandboxName = (tabId: string) => `orangery-${tabId.toLowerCase()}`;
+/** A tab's sandbox: its own name if it has one from before the rename, else `sandboxName`. */
+export const sandboxOf = (s: { tabId: string; sandboxName?: string }) => s.sandboxName ?? sandboxName(s.tabId);
+const SANDBOX_NAME = /^(orangery|pitwall)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A saved tab's sandbox spec, if well-formed (it becomes `sbx run`'s arguments). */
 function validSandbox(v: unknown): v is SandboxRun {
@@ -374,6 +383,12 @@ export function parseSaved(raw: unknown): SavedState | null {
       ...(typeof s.claudeSession === "string" && TAB_ID.test(s.claudeSession)
         ? { claudeSession: s.claudeSession.toLowerCase() }
         : {}),
+      // Sandboxed tabs saved before the rename have no name: theirs is `pitwall-<tab id>`.
+      ...(typeof s.sandboxName === "string" && SANDBOX_NAME.test(s.sandboxName)
+        ? { sandboxName: s.sandboxName }
+        : validSandbox(s.profile.sandbox) && typeof s.tabId === "string" && TAB_ID.test(s.tabId)
+          ? { sandboxName: `pitwall-${s.tabId.toLowerCase()}` }
+          : {}),
     }));
   const active: Record<string, number> = {};
   for (const [k, v] of Object.entries(d.active ?? {})) if (Number.isInteger(v)) active[k] = v as number;

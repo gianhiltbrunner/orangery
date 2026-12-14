@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Measures the real app (release build) with PITWALL_PERF; see docs/PERFORMANCE.md.
+// Measures the real app (release build) with ORANGERY_PERF; see docs/PERFORMANCE.md.
 //
 //   npm run tauri build -- --no-bundle
 //   node scripts/perf.mjs --scenario startup --runs 7
 //   node scripts/perf.mjs --scenario full --runs 3
 //   node scripts/perf.mjs --scenario idle --runs 2
 //
-// Options: --bin <path> (default src-tauri/target/release/Pitwall),
+// Options: --bin <path> (default src-tauri/target/release/Orangery),
 // --files <n> (generate an n-file source tree in the fixture), --ignored <n>
 // (n files in a gitignored node_modules), --fill <lines> (idle: output per
 // tab), --idle-ms <ms>, --shell <path> (SHELL for the terminals; defaults to
@@ -30,7 +30,7 @@ const opt = (name, fallback) => {
 };
 const flag = (name) => args.includes(`--${name}`);
 
-const bin = path.resolve(opt("bin", path.join(repo, "src-tauri/target/release/Pitwall")));
+const bin = path.resolve(opt("bin", path.join(repo, "src-tauri/target/release/Orangery")));
 const scenario = opt("scenario", "startup");
 const runs = Number(opt("runs", scenario === "startup" ? 7 : 3));
 const files = Number(opt("files", 0));
@@ -39,7 +39,7 @@ const shell = opt("shell", process.env.SHELL || "/bin/zsh");
 const idleMs = Number(opt("idle-ms", 20000));
 const fill = Number(opt("fill", 20000));
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "pitwall-perf-"));
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "orangery-perf-"));
 const fixture = path.join(work, "project");
 
 function makeFixture() {
@@ -149,10 +149,10 @@ async function runOnce(i) {
   const child = spawn(bin, [], {
     env: {
       ...process.env,
-      PITWALL_PERF: dir,
-      PITWALL_PERF_SCENARIO: scenario,
-      PITWALL_PERF_IDLE_MS: String(idleMs),
-      PITWALL_PERF_FILL: String(fill),
+      ORANGERY_PERF: dir,
+      ORANGERY_PERF_SCENARIO: scenario,
+      ORANGERY_PERF_IDLE_MS: String(idleMs),
+      ORANGERY_PERF_FILL: String(fill),
       SHELL: shell,
     },
     stdio: "ignore",
@@ -213,7 +213,7 @@ function startupRow({ spawnAt, report }) {
 async function main() {
   if (!fs.existsSync(bin)) throw new Error(`no binary at ${bin}; run \`npm run tauri build -- --no-bundle\``);
   makeFixture();
-  console.log(`pitwall perf: ${scenario} x${runs}, shell ${shell}, fixture ${fixture}${files ? ` (+${files} files)` : ""}${ignored ? ` (+${ignored} ignored)` : ""}`);
+  console.log(`orangery perf: ${scenario} x${runs}, shell ${shell}, fixture ${fixture}${files ? ` (+${files} files)` : ""}${ignored ? ` (+${ignored} ignored)` : ""}`);
   const results = [];
   for (let i = 0; i < runs; i++) {
     const r = await runOnce(i);

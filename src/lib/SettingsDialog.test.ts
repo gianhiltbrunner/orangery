@@ -248,13 +248,13 @@ describe("SettingsDialog", () => {
     const { settings, saveButton, onclose, pick } = setup("sessions");
     for (const name of ["Claude", "Codex", "opencode", "pi"]) {
       await pick(name);
-      expect(screen.getByLabelText<HTMLInputElement>(`Connect ${name} to Pitwall's MCP server`).checked).toBe(true);
+      expect(screen.getByLabelText<HTMLInputElement>(`Connect ${name} to Orangery's MCP server`).checked).toBe(true);
     }
     await pick("Shell");
-    expect(screen.queryByLabelText(/^Connect .* to Pitwall's MCP server$/)).toBeNull();
+    expect(screen.queryByLabelText(/^Connect .* to Orangery's MCP server$/)).toBeNull();
     expect(screen.queryByLabelText("About MCP for this agent")).toBeNull();
     await pick("Codex");
-    await fireEvent.click(screen.getByLabelText("Connect Codex to Pitwall's MCP server"));
+    await fireEvent.click(screen.getByLabelText("Connect Codex to Orangery's MCP server"));
     await fireEvent.click(saveButton());
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(saved[0].profiles.map((p) => p.mcp)).toEqual([true, false, true, true, false]);
@@ -266,19 +266,19 @@ describe("SettingsDialog", () => {
     const runs = (name: string) =>
       [...screen.getByLabelText(`What a new ${name} tab runs`).querySelectorAll("code")].map((c) => c.textContent);
     expect(runs("Claude")).toEqual([
-      'claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"',
-      'claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --resume "$PITWALL_CLAUDE_SESSION" || claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"',
+      'claude --mcp-config "$ORANGERY_MCP_CONFIG" --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"',
+      'claude --mcp-config "$ORANGERY_MCP_CONFIG" --settings "$ORANGERY_CLAUDE_SETTINGS" --resume "$ORANGERY_CLAUDE_SESSION" || claude --mcp-config "$ORANGERY_MCP_CONFIG" --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"',
     ]);
-    await fireEvent.click(screen.getByLabelText("Connect Claude to Pitwall's MCP server"));
-    expect(runs("Claude")[0]).toBe('claude --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"');
+    await fireEvent.click(screen.getByLabelText("Connect Claude to Orangery's MCP server"));
+    expect(runs("Claude")[0]).toBe('claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"');
     await fireEvent.input(field("Command"), { target: { value: "claude --model opus" } });
-    expect(runs("Claude")[0]).toBe('claude --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID" --model opus');
+    expect(runs("Claude")[0]).toBe('claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID" --model opus');
     await pick("Shell");
     expect(runs("Shell")).toEqual(["(plain shell)", "(plain shell)"]);
   });
 
   describe("sandbox per profile", () => {
-    it("runs a profile in a Docker Sandbox with Pitwall along, showing the sbx command", async () => {
+    it("runs a profile in a Docker Sandbox with Orangery along, showing the sbx command", async () => {
       const { pick } = setup("sessions");
       await pick("Codex");
       expect(runsIn("This computer").getAttribute("aria-checked")).toBe("true");
@@ -287,25 +287,25 @@ describe("SettingsDialog", () => {
       const codes = () =>
         [...screen.getByLabelText("What a new Codex tab runs").querySelectorAll("code")].map((c) => c.textContent);
       expect(codes()).toEqual([
-        "sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro -- <Pitwall's MCP config>",
-        "sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro -- <Pitwall's MCP config> resume --last",
+        "sbx run --name orangery-<tab id> codex <folder> <Orangery's files>:ro -- <Orangery's MCP config>",
+        "sbx run --name orangery-<tab id> codex <folder> <Orangery's files>:ro -- <Orangery's MCP config> resume --last",
       ]);
-      expect(screen.getByText(/Pitwall comes along/)).toBeTruthy();
-      // The agent's own MCP connection can be turned off; Pitwall's files stay.
-      await fireEvent.click(screen.getByLabelText("Connect Codex to Pitwall's MCP server"));
-      expect(codes()[0]).toBe("sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro");
+      expect(screen.getByText(/Orangery comes along/)).toBeTruthy();
+      // The agent's own MCP connection can be turned off; Orangery's files stay.
+      await fireEvent.click(screen.getByLabelText("Connect Codex to Orangery's MCP server"));
+      expect(codes()[0]).toBe("sbx run --name orangery-<tab id> codex <folder> <Orangery's files>:ro");
       expect(document.querySelector(".plist li.on .boxed")).toBeTruthy();
     });
 
-    it("brings nothing of Pitwall into the sandbox while its MCP server is off", async () => {
+    it("brings nothing of Orangery into the sandbox while its MCP server is off", async () => {
       const { pick } = setup("sessions", (s) => (s.mcpServer = false));
       await pick("Claude");
       await fireEvent.click(runsIn("Docker Sandbox"));
-      expect(screen.getByText("Pitwall's MCP server is off (General)")).toBeTruthy();
-      expect(screen.getByText("needs Pitwall's MCP server")).toBeTruthy();
+      expect(screen.getByText("Orangery's MCP server is off (General)")).toBeTruthy();
+      expect(screen.getByText("needs Orangery's MCP server")).toBeTruthy();
       const codes = [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
-      expect(codes[0]).toBe("sbx run --name pitwall-<tab id> claude <folder>");
-      expect(screen.getByLabelText<HTMLInputElement>("Connect Claude to Pitwall's MCP server").disabled).toBe(true);
+      expect(codes[0]).toBe("sbx run --name orangery-<tab id> claude <folder>");
+      expect(screen.getByLabelText<HTMLInputElement>("Connect Claude to Orangery's MCP server").disabled).toBe(true);
     });
 
     it("explains what can't run in a sandbox", async () => {
@@ -526,7 +526,7 @@ describe("SettingsDialog", () => {
       expect(box("Agents must run in a sandbox").checked).toBe(false);
       await fireEvent.click(box("Agents must run in a sandbox"));
       await fireEvent.click(screen.getByRole("button", { name: "General" }));
-      await fireEvent.click(box("Pitwall's MCP server"));
+      await fireEvent.click(box("Orangery's MCP server"));
       expect(screen.getByText("applies after a restart")).toBeTruthy();
       await fireEvent.click(saveButton());
       await vi.waitFor(() => expect(onclose).toHaveBeenCalled());

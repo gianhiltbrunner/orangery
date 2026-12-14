@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ask } from "@tauri-apps/plugin-dialog";
   import type { Signal } from "./osc";
-  import { sandboxName, sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
+  import { sandboxOf, sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import { sessionProfile, type Profile, type Settings } from "./settings.svelte";
   import { sandboxRemove } from "./ipc";
 
@@ -61,7 +61,7 @@
     }
     store.remove(s.key);
     // One sandbox per tab: it goes with the tab (its conversation can't come back anyway).
-    if (sandboxed) sandboxRemove(sandboxName(s.tabId)).catch(() => {});
+    if (sandboxed) sandboxRemove(sandboxOf(s)).catch(() => {});
   }
 
   function signal(key: number, sig: Signal) {
@@ -260,7 +260,7 @@
           class:sandboxed={!!s.profile.sandbox}
         >
           {#if s.profile.sandbox}
-            <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxName(s.tabId)}: sees only this folder">
+            <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxOf(s)}: sees only this folder">
               Docker Sandbox
             </span>
           {/if}
@@ -285,6 +285,7 @@
                   aws: s.profile.sandbox.aws,
                   mounts: s.profile.sandbox.mounts,
                   fresh: s.resume ? s.profile.sandbox.args : undefined,
+                  name: s.sandboxName,
                   error: s.profile.sandbox.error,
                 }
               : null}

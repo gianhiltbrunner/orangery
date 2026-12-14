@@ -61,7 +61,7 @@
   const settings = new Settings();
   const store = new SessionStore();
   let showSettings = $state(false);
-  /** A file `pitwall edit` (a session's $EDITOR) asked to edit, until the user is done. */
+  /** A file `orangery edit` (a session's $EDITOR) asked to edit, until the user is done. */
   let agentEdit = $state<{ id: number; path: string; label: string } | null>(null);
 
   function finishEdit(id: number) {
@@ -348,13 +348,13 @@
       changes.apply(e.payload);
       if (selected && changes.paths.has(selected)) version++;
     });
-    // `pitwall settings …` / `pitwall profile …` (or a hand edit) changed the file.
+    // `orangery settings …` / `orangery profile …` (or a hand edit) changed the file.
     const unlistenSettings = listen("settings-changed", async () => {
       const added = await settings.reload();
       if (!showSettings) applyAppearance();
       if (added.length) {
         const names = added.map((p) => `"${p.name}"`).join(", ");
-        flash(`Profile ${names} added outside Pitwall (${added.map((p) => p.command || "shell").join(", ")})`, 6000);
+        flash(`Profile ${names} added outside Orangery (${added.map((p) => p.command || "shell").join(", ")})`, 6000);
       }
     });
     // The native macOS menu's "Settings…" item.
@@ -393,12 +393,12 @@
         openFile(p.path, p.line ? { start: p.line, end: p.endLine ?? p.line } : null, p.mode);
       },
     );
-    // `pitwall edit` (git commit, Claude's Ctrl+G, ...): open it in the editor.
+    // `orangery edit` (git commit, Claude's Ctrl+G, ...): open it in the editor.
     const unlistenEdit = listen<{ session: number; path: string; id: number }>("agent-edit-file", ({ payload: p }) => {
       if (agentEdit) finishEdit(agentEdit.id);
       if (!root) {
         finishEdit(p.id);
-        return flash("Open a folder to edit files in Pitwall");
+        return flash("Open a folder to edit files in Orangery");
       }
       const s = store.find(p.session);
       agentEdit = { id: p.id, path: p.path, label: s ? sessionLabel(s) : "A session" };

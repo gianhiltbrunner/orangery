@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { BUILTIN_PROFILES, FONT_SIZE, UI_SCALE } from "./settings.svelte";
 import { THEME_IDS } from "./themes";
 
-// `pitwall settings set` checks values in Rust (src-tauri/src/cli.rs) with
+// `orangery settings set` checks values in Rust (src-tauri/src/cli.rs) with
 // copies of the app's lists and limits. Keep them in step, or the CLI would
 // accept values the app drops (or refuse ones it takes).
 

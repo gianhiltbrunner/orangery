@@ -1,6 +1,6 @@
 <p align="center"><img src="design/icon.png" width="128" alt=""></p>
 
-# Pitwall
+# Orangery
 
 A small, snappy, open-source desktop app for one workflow: browse a folder, preview files, review what changed, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
 
@@ -10,9 +10,9 @@ A small, snappy, open-source desktop app for one workflow: browse a folder, prev
 
 - **Folders:** the folder name in the sidebar is a switcher. Each folder keeps its own tabs, which keep running while you look at another folder.
 - **Attention:** a tab turns amber when its program needs you (terminal notifications OSC 9/777/99, the bell, progress reports, or output going quiet after real work). If you can't see that tab, you also get a desktop notification and a Dock badge.
-- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs start when you first open them, using the profile's *resume* command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Pitwall which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
+- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs start when you first open them, using the profile's *resume* command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Orangery which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
 
-- **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Pitwall's small MCP server (via flags/env in their default command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
+- **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Orangery's small MCP server (via flags/env in their default command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
 
 Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **L** send selection to session, **B** show/hide files, **T** new session from the first profile, **1–9** switch session, **,** settings. **Esc** in the preview closes it.
 
@@ -23,54 +23,54 @@ See [docs/HANDOVER.md](docs/HANDOVER.md) for the full spec, MVP order and accept
 ## Install (macOS)
 
 ```sh
-brew install --cask gianhiltbrunner/tap/pitwall
+brew install --cask gianhiltbrunner/tap/orangery
 ```
 
-Update with `brew upgrade --cask pitwall`. You can also download the zip from [Releases](https://github.com/gianhiltbrunner/pitwall/releases) and drag `Pitwall.app` to Applications. It's a universal build for Apple Silicon and Intel.
+Update with `brew upgrade --cask orangery`. You can also download the zip from [Releases](https://github.com/gianhiltbrunner/pitwall/releases) and drag `Orangery.app` to Applications. It's a universal build for Apple Silicon and Intel.
 
-The app isn't notarized by Apple. The cask removes the quarantine flag for you. If you installed from the zip and macOS says it can't verify the app, run `xattr -dr com.apple.quarantine /Applications/Pitwall.app` once.
+The app isn't notarized by Apple. The cask removes the quarantine flag for you. If you installed from the zip and macOS says it can't verify the app, run `xattr -dr com.apple.quarantine /Applications/Orangery.app` once.
 
 Windows and Linux: build from source (below).
 
 ## Getting started
 
 1. Open a folder (⌘O).
-2. Open **Settings** (⌘,) → **Sessions** and turn on the agents you use. None are on by default, and Pitwall doesn't install them: `claude`, `codex`, `opencode` or `pi` must already be on your `PATH`. You can also add your own profile (any command, e.g. `aider` or a plain shell).
+2. Open **Settings** (⌘,) → **Sessions** and turn on the agents you use. None are on by default, and Orangery doesn't install them: `claude`, `codex`, `opencode` or `pi` must already be on your `PATH`. You can also add your own profile (any command, e.g. `aider` or a plain shell).
 3. Click **+** in the tab bar to start a session.
 
-Pitwall has no telemetry and makes no network calls of its own. The MCP server listens on 127.0.0.1 only, with a separate token for each session.
+Orangery has no telemetry and makes no network calls of its own. The MCP server listens on 127.0.0.1 only, with a separate token for each session.
 
 ## Sandboxed agents (Docker Sandboxes)
 
-Agents can run in a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Pitwall doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
+Agents can run in a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Orangery doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
 
 - **Per profile:** Settings → Sessions → a profile → *Runs in: Docker Sandbox*, with the agent's own allowed and blocked hosts. Claude, Codex, opencode and plain shells can run in one. Tabs show a *sandbox* badge and a green edge.
-- **Settings → Sandbox:** whether `sbx` is installed, **Agents must run in a sandbox** (agents never start on the host, plain shells still do), **Pitwall's MCP server** (turn it off where local MCP servers must run in a sandbox; it then isn't started at all), and `sbx`'s global network rules.
-- Each tab gets its own sandbox (`pitwall-<tab id>`), so a restored tab continues its own conversation; closing the tab removes it.
-- Pitwall comes along: a read-only folder in each sandbox holds a small `pitwall` script (`open`, `edit`, `selection`, `status`) that is also `$EDITOR`, plus the agent's MCP config. It reaches Pitwall through `sbx`'s proxy (`host.docker.internal`), with an allow rule for Pitwall's port on that sandbox only and a token per tab. Turning off **Pitwall's MCP server** turns all of this off.
-- **The folder is shared, `.git` included.** Pitwall's own git calls (the file tree's status and diffs) ignore anything in a repository's config that would run a program, so an agent can't use them to get out. Your own git on this computer doesn't: after a sandboxed agent has worked in a repository, check `.git/config` and `.git/hooks` before running git commands there outside the sandbox.
-- **More folders:** a sandboxed profile can add folders besides the session's, read-only unless you allow writing (`pitwall profile edit <id> --folder <path>[:rw]`). They're given when a tab's sandbox is created; the whole disk and your home folder can't be added.
-- **Claude without logging in each time:** every tab gets a fresh sandbox, so Claude would start signed out. Run `claude setup-token` once on your computer and store the token under Settings › Sandbox (or `pbpaste | pitwall sandbox claude-login set`). Pitwall keeps it in a file only you can read and hands it to each Claude sandbox through `sbx run --env-file`, never on a command line. Like a `/login`, the token is then inside the sandbox; revoke it on claude.ai if one may have leaked it.
-- **AWS without the secret in the sandbox:** pick a host AWS profile (ideally a dedicated, minimal role) on a sandboxed profile's page. The sandbox gets an AWS config that points at Pitwall and a placeholder key; Pitwall signs each request again on your computer with that profile's credentials (from `aws configure export-credentials`, so SSO and roles work) and forwards it to the real AWS endpoint, derived from the request's service and region only. Calls that would hand the sandbox AWS credentials of its own (`sts:GetSessionToken`, `sts:AssumeRole`, `iam:CreateAccessKey`, …) are refused; everything else the profile allows works, so give it only what the agent needs. Plain header secrets (GitHub, OpenAI, internal APIs) are what `sbx secret` already handles.
+- **Settings → Sandbox:** whether `sbx` is installed, **Agents must run in a sandbox** (agents never start on the host, plain shells still do), **Orangery's MCP server** (turn it off where local MCP servers must run in a sandbox; it then isn't started at all), and `sbx`'s global network rules.
+- Each tab gets its own sandbox (`orangery-<tab id>`), so a restored tab continues its own conversation; closing the tab removes it.
+- Orangery comes along: a read-only folder in each sandbox holds a small `orangery` script (`open`, `edit`, `selection`, `status`) that is also `$EDITOR`, plus the agent's MCP config. It reaches Orangery through `sbx`'s proxy (`host.docker.internal`), with an allow rule for Orangery's port on that sandbox only and a token per tab. Turning off **Orangery's MCP server** turns all of this off.
+- **The folder is shared, `.git` included.** Orangery's own git calls (the file tree's status and diffs) ignore anything in a repository's config that would run a program, so an agent can't use them to get out. Your own git on this computer doesn't: after a sandboxed agent has worked in a repository, check `.git/config` and `.git/hooks` before running git commands there outside the sandbox.
+- **More folders:** a sandboxed profile can add folders besides the session's, read-only unless you allow writing (`orangery profile edit <id> --folder <path>[:rw]`). They're given when a tab's sandbox is created; the whole disk and your home folder can't be added.
+- **Claude without logging in each time:** every tab gets a fresh sandbox, so Claude would start signed out. Run `claude setup-token` once on your computer and store the token under Settings › Sandbox (or `pbpaste | orangery sandbox claude-login set`). Orangery keeps it in a file only you can read and hands it to each Claude sandbox through `sbx run --env-file`, never on a command line. Like a `/login`, the token is then inside the sandbox; revoke it on claude.ai if one may have leaked it.
+- **AWS without the secret in the sandbox:** pick a host AWS profile (ideally a dedicated, minimal role) on a sandboxed profile's page. The sandbox gets an AWS config that points at Orangery and a placeholder key; Orangery signs each request again on your computer with that profile's credentials (from `aws configure export-credentials`, so SSO and roles work) and forwards it to the real AWS endpoint, derived from the request's service and region only. Calls that would hand the sandbox AWS credentials of its own (`sts:GetSessionToken`, `sts:AssumeRole`, `iam:CreateAccessKey`, …) are refused; everything else the profile allows works, so give it only what the agent needs. Plain header secrets (GitHub, OpenAI, internal APIs) are what `sbx secret` already handles.
 
 ## CLI
 
-Every Pitwall session has a `pitwall` command on its `PATH`, so agents and scripts can drive the app from a shell (run `pitwall help`):
+Every Orangery session has a `orangery` command on its `PATH`, so agents and scripts can drive the app from a shell (run `orangery help`):
 
 ```sh
-pitwall open docs/plan.md:10-20         # show a file in the preview (--diff for its changes)
-pitwall edit --wait msg.txt             # edit a file in Pitwall, return when you click Done
-pitwall selection                       # print what's selected in the preview
-pitwall status attention "Allow edit?"  # report this session's state, e.g. from agent hooks
-pitwall settings set theme nord         # theme, uiFont, uiScale, terminalFontSize, ... (`settings keys`)
-pitwall profile add --name Aider --command aider
-pitwall profile enable codex
-pitwall profile edit codex --sandbox sbx --allow-host registry.npmjs.org
-pitwall sandbox status                  # sbx installed? agents forced into sandboxes? MCP server on?
-pitwall sandbox allow 192.168.1.10      # sbx's global network rules: allow, block, remove, rules
+orangery open docs/plan.md:10-20         # show a file in the preview (--diff for its changes)
+orangery edit --wait msg.txt             # edit a file in Orangery, return when you click Done
+orangery selection                       # print what's selected in the preview
+orangery status attention "Allow edit?"  # report this session's state, e.g. from agent hooks
+orangery settings set theme nord         # theme, uiFont, uiScale, terminalFontSize, ... (`settings keys`)
+orangery profile add --name Aider --command aider
+orangery profile enable codex
+orangery profile edit codex --sandbox sbx --allow-host registry.npmjs.org
+orangery sandbox status                  # sbx installed? agents forced into sandboxes? MCP server on?
+orangery sandbox allow 192.168.1.10      # sbx's global network rules: allow, block, remove, rules
 ```
 
-`open`, `edit`, `selection` and `status` work inside Pitwall sessions only (they use the session's token). Sessions set `EDITOR="pitwall edit --wait"`, so `git commit`, Claude Code's Ctrl+G and other programs that open an editor use Pitwall's; an `export EDITOR=…` in your shell config still wins. `settings` and `profile` edit the settings file with the same checks as the Settings dialog, and the running app picks changes up at once. A profile added from outside is announced in the app, since profiles are commands Pitwall runs. Outside a session the CLI is the app's executable itself (`/Applications/Pitwall.app/Contents/MacOS/Pitwall settings …`), and `$PITWALL_BIN` points to it inside one.
+`open`, `edit`, `selection` and `status` work inside Orangery sessions only (they use the session's token). Sessions set `EDITOR="orangery edit --wait"`, so `git commit`, Claude Code's Ctrl+G and other programs that open an editor use Orangery's; an `export EDITOR=…` in your shell config still wins. `settings` and `profile` edit the settings file with the same checks as the Settings dialog, and the running app picks changes up at once. A profile added from outside is announced in the app, since profiles are commands Orangery runs. Outside a session the CLI is the app's executable itself (`/Applications/Orangery.app/Contents/MacOS/Orangery settings …`), and `$ORANGERY_BIN` points to it inside one.
 
 ## Build from source
 
@@ -103,7 +103,7 @@ Bump `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `packa
 scripts/release.sh --publish
 ```
 
-This builds a universal `Pitwall.app` and zips it. It tags `v<version>`, creates the GitHub release and updates the cask in [gianhiltbrunner/homebrew-tap](https://github.com/gianhiltbrunner/homebrew-tap). Without `--publish` it only builds the zip, in `release/`.
+This builds a universal `Orangery.app` and zips it. It tags `v<version>`, creates the GitHub release and updates the cask in [gianhiltbrunner/homebrew-tap](https://github.com/gianhiltbrunner/homebrew-tap). Without `--publish` it only builds the zip, in `release/`.
 
 ## License
 

@@ -333,16 +333,16 @@
           </label>
           <label class="row check">
             <input type="checkbox" bind:checked={draft.mcpServer} />
-            <span>Pitwall's MCP server</span>
+            <span>Orangery's MCP server</span>
             {#if settings.mcpRunning !== draft.mcpServer}<span class="muted">applies after a restart</span>{/if}
-            <Info label="About Pitwall's MCP server">
+            <Info label="About Orangery's MCP server">
               Lets agents read what you selected in the preview and show you files, on 127.0.0.1 with a
-              token per tab. It also brings <code>$EDITOR</code> and the <code>pitwall</code> command into
+              token per tab. It also brings <code>$EDITOR</code> and the <code>orangery</code> command into
               sandboxes, and AWS for them. Off: none of it, here or in any sandbox (for policies that
               allow local MCP servers only in a sandbox). For other agents on this computer, point their
-              MCP settings at <code>$PITWALL_MCP_URL</code> with the header
-              <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>, or pass the config file
-              <code>$PITWALL_MCP_CONFIG</code>; every session has these variables.
+              MCP settings at <code>$ORANGERY_MCP_URL</code> with the header
+              <code>Authorization: Bearer $ORANGERY_MCP_TOKEN</code>, or pass the config file
+              <code>$ORANGERY_MCP_CONFIG</code>; every session has these variables.
             </Info>
           </label>
 
@@ -351,7 +351,7 @@
             <input type="checkbox" bind:checked={draft.notifications} />
             <span>Notify me when a session I can't see needs me</span>
             <Info label="About notifications">
-              Pitwall understands the signals agents send: terminal notifications (OSC 9, 777 and 99), the
+              Orangery understands the signals agents send: terminal notifications (OSC 9, 777 and 99), the
               bell, and progress reports (OSC 9;4). For programs that send none, a long burst of output
               followed by silence counts too. In Claude Code, set <code>/config</code> → Notifications to
               “iTerm2” or “Terminal bell” so its questions reach you.
@@ -439,9 +439,9 @@
                     <Info label="About running in a sandbox">
                       A Docker Sandbox is a microVM per tab that sees only the session's folder (and the folders
                       you add), with network access set by rules (<code>sbx</code>, installed separately; see
-                      Sandbox). While Pitwall's MCP server is on, Pitwall comes along: <code>$EDITOR</code> and a
-                      <code>pitwall</code> command (open, edit, selection, status) from a read-only folder, plus
-                      an allow rule for Pitwall's port on that sandbox only.
+                      Sandbox). While Orangery's MCP server is on, Orangery comes along: <code>$EDITOR</code> and a
+                      <code>orangery</code> command (open, edit, selection, status) from a read-only folder, plus
+                      an allow rule for Orangery's port on that sandbox only.
                     </Info></span
                   >
                   <div class="segmented" role="radiogroup" aria-label="Runs in">
@@ -546,7 +546,7 @@
                         and roles work); the sandbox only gets a placeholder key. Calls that would hand it
                         credentials of its own (<code>sts:AssumeRole</code>, <code>iam:CreateAccessKey</code>, …)
                         are refused. Everything else the profile allows works, so use a dedicated, minimal role.
-                        Needs Pitwall's MCP server (General).
+                        Needs Orangery's MCP server (General).
                       </Info></span
                     >
                     <div class="aws">
@@ -569,7 +569,7 @@
                         />
                       {/if}
                       {#if !draft.mcpServer}
-                        <span class="muted">needs Pitwall's MCP server</span>
+                        <span class="muted">needs Orangery's MCP server</span>
                       {:else if awsList === null}
                         <span class="muted">no AWS profiles on this computer</span>
                       {:else if p.awsProfile && !validAwsRegion(p.awsRegion)}
@@ -594,7 +594,7 @@
                       {/if}
                     </div>
                   {/if}
-                  <h4 class="perm">Pitwall</h4>
+                  <h4 class="perm">Orangery</h4>
                 {/if}
                 {#if boxed ? MCP_AGENTS.includes(p.id) && p.id !== "pi" : MCP_AGENTS.includes(p.id)}
                   <label class="field check">
@@ -603,11 +603,11 @@
                       type="checkbox"
                       bind:checked={p.mcp}
                       disabled={!draft.mcpServer}
-                      aria-label="Connect {p.name || 'profile'} to Pitwall's MCP server"
+                      aria-label="Connect {p.name || 'profile'} to Orangery's MCP server"
                     />
-                    {#if !draft.mcpServer}<span class="muted">Pitwall's MCP server is off (General)</span>{/if}
+                    {#if !draft.mcpServer}<span class="muted">Orangery's MCP server is off (General)</span>{/if}
                     <Info label="About MCP for this agent">
-                      Lets it read what you selected in the preview and show you files, through Pitwall's MCP
+                      Lets it read what you selected in the preview and show you files, through Orangery's MCP
                       server (127.0.0.1, a token per tab).
                     </Info>
                   </label>
@@ -618,18 +618,18 @@
                     <dt>Can't run</dt>
                     <dd class="error">{run.sandbox.error}</dd>
                   {:else if run.sandbox}
-                    {@const extra = run.sandbox.mcp ? ["<Pitwall's MCP config>"] : []}
+                    {@const extra = run.sandbox.mcp ? ["<Orangery's MCP config>"] : []}
                     {#if run.sandbox.aws}
                       <dt>AWS</dt>
                       <dd>signed on this computer as <code>{run.sandbox.aws.profile}</code> ({run.sandbox.aws.region})</dd>
                     {/if}
                     {@const argv = (args: string[]) =>
                       [
-                        "sbx run --name pitwall-<tab id>",
+                        "sbx run --name orangery-<tab id>",
                         run.sandbox!.agent,
                         "<folder>",
                         ...(run.sandbox!.mounts ?? []).map((m) => (m.write ? m.path : `${m.path}:ro`)),
-                        ...(run.sandbox!.inject ? ["<Pitwall's files>:ro"] : []),
+                        ...(run.sandbox!.inject ? ["<Orangery's files>:ro"] : []),
                         ...(extra.length || args.length ? ["--", ...extra, ...args] : []),
                       ].join(" ")}
                     <dt>Runs</dt>
@@ -651,7 +651,7 @@
             Sandbox
             <Info label="About Docker Sandboxes">
               Agents can run in a Docker Sandbox: a microVM per tab that sees only the session's folder, with
-              network access set by rules. Pitwall doesn't ship it, and Docker Desktop isn't needed. Choose
+              network access set by rules. Orangery doesn't ship it, and Docker Desktop isn't needed. Choose
               which profiles use it under Sessions.
             </Info>
           </h3>
@@ -718,7 +718,7 @@
                 <Info label="About Claude's login in sandboxes">
                   Each tab gets a fresh sandbox, so Claude would ask you to log in every time. Run
                   <code>claude setup-token</code> once in a terminal tab here (it opens your browser and makes a
-                  one-year token for your subscription) and paste the token. Pitwall keeps it in a file only you
+                  one-year token for your subscription) and paste the token. Orangery keeps it in a file only you
                   can read and hands it to Claude in each sandbox, never on a command line. Like a
                   <code>/login</code>, the token is then inside the sandbox: revoke it on claude.ai if one may
                   have leaked it. Stored right away, outside Save.

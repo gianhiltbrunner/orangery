@@ -5,6 +5,7 @@ import {
   IDLE_MS,
   NOTIFY_GAP_MS,
   parseSaved,
+  sandboxOf,
   usesTabId,
   type SavedSession,
   type SavedState,
@@ -128,6 +129,29 @@ describe("SessionStore", () => {
     expect(next.active).toBe(next.list[0].key);
     expect(next.list[0].started).toBe(true);
     expect(next.list[1].started).toBe(false);
+  });
+
+  it("keeps the sandbox of a tab saved before the rename, and names new ones orangery-", () => {
+    const tabId = "0c07269b-e130-4f68-a77d-5d7e022b324f";
+    const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"] };
+    const old = parseSaved({ sessions: [{ profile: { name: "Claude", command: "", resume: "", sandbox: run }, folder: "/a", name: "", tabId }], active: {} })!;
+    expect(old.sessions[0].sandboxName).toBe(`pitwall-${tabId}`);
+    const next = new SessionStore();
+    next.restore(old);
+    expect(sandboxOf(next.list[0])).toBe(`pitwall-${tabId}`);
+    // Saved again and restored: still that sandbox.
+    const again = new SessionStore();
+    again.restore(parseSaved(JSON.parse(JSON.stringify(next.serialize())))!);
+    expect(sandboxOf(again.list[0])).toBe(`pitwall-${tabId}`);
+    // A new sandboxed tab: the new name, saved as such.
+    const fresh = again.add({ name: "Claude", command: "", resume: "", sandbox: run }, "/a");
+    expect(sandboxOf(fresh)).toBe(`orangery-${fresh.tabId}`);
+    expect(again.serialize().sessions[1].sandboxName).toBe(`orangery-${fresh.tabId}`);
+    // Only names Orangery gives are kept; tabs without a sandbox get none.
+    const odd = parseSaved({ sessions: [{ profile: { name: "S", command: "", resume: "", sandbox: run }, folder: null, name: "", tabId, sandboxName: "--rm" }], active: {} })!;
+    expect(odd.sessions[0].sandboxName).toBe(`pitwall-${tabId}`);
+    const plain = parseSaved({ sessions: [{ profile: { name: "S", command: "", resume: "" }, folder: null, name: "", tabId }], active: {} })!;
+    expect(plain.sessions[0].sandboxName).toBeUndefined();
   });
 
   it("rejects malformed saved files", () => {
@@ -409,7 +433,7 @@ describe("SessionStore", () => {
   });
 
   describe("tab ids", () => {
-    const exact = { name: "Claude", command: 'claude --session-id "$PITWALL_TAB_ID"', resume: 'claude --resume "$PITWALL_TAB_ID"' };
+    const exact = { name: "Claude", command: 'claude --session-id "$ORANGERY_TAB_ID"', resume: 'claude --resume "$ORANGERY_TAB_ID"' };
     const T1 = "0c07269b-e130-4f68-a77d-5d7e022b324f";
     const T2 = "38b25fb1-e082-46c0-9d46-06a6bc984b1c";
     const state = (sessions: SavedSession[]): SavedState => ({ version: 1, root: "/a", recents: [], sessions, active: {} });
@@ -511,8 +535,8 @@ describe("SessionStore", () => {
     });
 
     it("usesTabId spots the variable in any shell syntax", () => {
-      expect(usesTabId('claude --resume "$PITWALL_TAB_ID"')).toBe(true);
-      expect(usesTabId('claude --resume "$env:PITWALL_TAB_ID"')).toBe(true);
+      expect(usesTabId('claude --resume "$ORANGERY_TAB_ID"')).toBe(true);
+      expect(usesTabId('claude --resume "$env:ORANGERY_TAB_ID"')).toBe(true);
       expect(usesTabId("claude --continue")).toBe(false);
       expect(usesTabId("")).toBe(false);
     });

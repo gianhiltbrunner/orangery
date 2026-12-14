@@ -3,12 +3,12 @@
 <!--
   Merged into the app's Info.plist by Tauri. macOS asks for microphone
   access on behalf of the app that owns a terminal, so programs running in
-  Pitwall's sessions (e.g. Claude Code's /voice) need this; without it
-  macOS refuses silently, without asking. Pitwall itself never records.
+  Orangery's sessions (e.g. Claude Code's /voice) need this; without it
+  macOS refuses silently, without asking. Orangery itself never records.
 -->
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>A program running in one of your Pitwall sessions (for example an agent's voice input) wants to use the microphone. Pitwall itself never records.</string>
+  <string>A program running in one of your Orangery sessions (for example an agent's voice input) wants to use the microphone. Orangery itself never records.</string>
 </dict>
 </plist>

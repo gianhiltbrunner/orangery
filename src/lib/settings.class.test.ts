@@ -211,29 +211,29 @@ describe("built-in commands", () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh)" });
     const { BUILTIN_PROFILES, sessionProfile } = await import("./settings.svelte");
     const byId = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, sessionProfile(p)]));
-    expect(byId.codex.command).toContain("mcp_servers.pitwall.url=$PITWALL_MCP_URL");
-    expect(byId.opencode.command).toBe('OPENCODE_CONFIG_CONTENT="$PITWALL_OPENCODE_CONFIG" opencode');
-    expect(byId.pi.resume).toBe('pi -e "$PITWALL_PI_EXTENSION" --continue || pi -e "$PITWALL_PI_EXTENSION"');
+    expect(byId.codex.command).toContain("mcp_servers.orangery.url=$ORANGERY_MCP_URL");
+    expect(byId.opencode.command).toBe('OPENCODE_CONFIG_CONTENT="$ORANGERY_OPENCODE_CONFIG" opencode');
+    expect(byId.pi.resume).toBe('pi -e "$ORANGERY_PI_EXTENSION" --continue || pi -e "$ORANGERY_PI_EXTENSION"');
   });
 
   it("use PowerShell variable syntax on Windows", async () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
     const { BUILTIN_PROFILES, sessionProfile } = await import("./settings.svelte");
     const byId = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, sessionProfile(p)]));
-    const hook = '--settings "$env:PITWALL_CLAUDE_SETTINGS"';
-    expect(byId.claude.command).toBe(`claude --mcp-config "$env:PITWALL_MCP_CONFIG" ${hook} --session-id "$env:PITWALL_TAB_ID"`);
+    const hook = '--settings "$env:ORANGERY_CLAUDE_SETTINGS"';
+    expect(byId.claude.command).toBe(`claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --session-id "$env:ORANGERY_TAB_ID"`);
     expect(byId.claude.resume).toBe(
-      `claude --mcp-config "$env:PITWALL_MCP_CONFIG" ${hook} --resume "$env:PITWALL_CLAUDE_SESSION"; if (-not $?) { claude --mcp-config "$env:PITWALL_MCP_CONFIG" ${hook} --session-id "$env:PITWALL_TAB_ID" }`,
+      `claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --resume "$env:ORANGERY_CLAUDE_SESSION"; if (-not $?) { claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --session-id "$env:ORANGERY_TAB_ID" }`,
     );
-    expect(byId.codex.resume).toContain("mcp_servers.pitwall.url=$env:PITWALL_MCP_URL");
+    expect(byId.codex.resume).toContain("mcp_servers.orangery.url=$env:ORANGERY_MCP_URL");
     expect(byId.codex.resume).toMatch(/ resume --last; if \(-not \$\?\) \{ codex .*\}$/);
     // Saved Windows profiles with the flags in their commands move them into the toggle.
     const { normalize } = await import("./settings.svelte");
     const saved = normalize({ profiles: [{ id: "opencode", name: "opencode", command: byId.opencode.command, resume: byId.opencode.resume, enabled: true }] });
     expect(saved.profiles[0]).toMatchObject({ command: "opencode", resume: "opencode --continue; if (-not $?) { opencode }", mcp: true });
-    expect(byId.opencode.command).toBe("$env:OPENCODE_CONFIG_CONTENT=$env:PITWALL_OPENCODE_CONFIG; opencode");
+    expect(byId.opencode.command).toBe("$env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode");
     expect(byId.opencode.resume).toBe(
-      "$env:OPENCODE_CONFIG_CONTENT=$env:PITWALL_OPENCODE_CONFIG; opencode --continue; if (-not $?) { $env:OPENCODE_CONFIG_CONTENT=$env:PITWALL_OPENCODE_CONFIG; opencode }",
+      "$env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode --continue; if (-not $?) { $env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode }",
     );
   });
 });

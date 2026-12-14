@@ -68,7 +68,7 @@ export const fileDiff = (path: string) => invoke<FileDiff>("file_diff", { path }
 export const gitWorktrees = () => invoke<Worktree[]>("git_worktrees");
 /** Light or dark Dock icon (macOS; a no-op elsewhere). */
 export const setAppIcon = (light: boolean) => invoke<void>("set_app_icon", { light });
-/** The user is done with a file `pitwall edit` opened (lets `--wait` return). */
+/** The user is done with a file `orangery edit` opened (lets `--wait` return). */
 export const editDone = (id: number) => invoke<void>("edit_done", { id });
 
 /** A sandboxed session: `sbx run --name <name> <agent> <folder> -- <args>`. */
@@ -80,11 +80,11 @@ export interface SandboxSpec {
   /** The agent's own network rules for this sandbox. */
   allow?: string[];
   deny?: string[];
-  /** Bring Pitwall's script, `$EDITOR` and token along (honoured while its MCP server runs). */
+  /** Bring Orangery's script, `$EDITOR` and token along (honoured while its MCP server runs). */
   inject?: boolean;
-  /** Connect the agent to Pitwall's MCP server. */
+  /** Connect the agent to Orangery's MCP server. */
   mcp?: boolean;
-  /** AWS through Pitwall's signing proxy, as this host profile. */
+  /** AWS through Orangery's signing proxy, as this host profile. */
   aws?: { profile: string; region: string } | null;
   /** More host folders, read-only unless `write`. */
   mounts?: { path: string; write: boolean }[];
@@ -123,13 +123,13 @@ export function ptySpawn(
   return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, sandbox, claudeSession, onData: channel });
 }
 
-/** Which sandbox providers are installed (Pitwall never installs one). */
+/** Which sandbox providers are installed (Orangery never installs one). */
 export const sandboxStatus = () => invoke<{ sbx: string | null; sbxVersion: string | null }>("sandbox_status");
 /** Lets one tab's sandbox reach `host` (the user allowed its agent's request). */
 export const sandboxAllow = (name: string, host: string) => invoke<string>("sandbox_allow", { name, host });
 /** Removes a closed tab's sandbox. */
 export const sandboxRemove = (name: string) => invoke<void>("sandbox_remove", { name });
-/** Whether Pitwall's MCP server runs (it can be turned off in settings). */
+/** Whether Orangery's MCP server runs (it can be turned off in settings). */
 export const mcpRunning = () => invoke<boolean>("mcp_running");
 
 /** `sessions` is the main window's tabs, `sessions-win-<n>` another window's. */

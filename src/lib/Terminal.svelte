@@ -35,9 +35,9 @@
     fontSize: number;
     /** Session key, so agent tool calls map back to this tab. */
     session: number;
-    /** `$PITWALL_TAB_ID` in the shell; names the tab's sandbox. */
+    /** `$ORANGERY_TAB_ID` in the shell; names the tab's sandbox. */
     tabId: string;
-    /** `$PITWALL_CLAUDE_SESSION`: the conversation a resume picks up (else the tab id). */
+    /** `$ORANGERY_CLAUDE_SESSION`: the conversation a resume picks up (else the tab id). */
     claudeSession?: string;
     /** Run in a Docker Sandbox instead of a login shell (args already chosen for start or resume). */
     sandbox?: {
@@ -51,6 +51,8 @@
       mounts?: { path: string; write: boolean }[];
       /** When resuming: the args to start fresh with if there's nothing to resume. */
       fresh?: string[];
+      /** The sandbox's name, if not the usual one for this tab (see `sandboxOf`). */
+      name?: string;
       error?: string;
     } | null;
     /** Folder to start in; null = home. */
@@ -173,7 +175,7 @@
           provider: "sbx" as const,
           agent: sandbox.agent,
           args: sandbox.args,
-          name: sandboxName(tabId),
+          name: sandbox.name ?? sandboxName(tabId),
           allow: sandbox.allow ?? [],
           deny: sandbox.deny ?? [],
           inject: sandbox.inject ?? false,
@@ -230,7 +232,7 @@
       performance.now() - startedAt < 60_000 &&
       /no conversation found|no (previous )?(session|conversation)s? (found|to (continue|resume))/i.test(early);
 
-    // Before attaching: the sandbox is created (with Pitwall's files) and
+    // Before attaching: the sandbox is created (with Orangery's files) and
     // gets its network rules; the terminal then attaches to it by name.
     if (spec) {
       t.write("\x1b[2mPreparing the sandbox…\x1b[0m\r\n");

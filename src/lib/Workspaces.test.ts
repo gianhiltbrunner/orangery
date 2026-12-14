@@ -24,9 +24,9 @@ function setup(root: string | null, build: (store: SessionStore) => void = () =>
 
 describe("Workspaces", () => {
   it("shows the open folder's name, or a placeholder", () => {
-    setup("/home/me/pitwall");
-    expect(screen.getByText("pitwall")).toBeTruthy();
-    expect(screen.getByRole("button").title).toBe("/home/me/pitwall\nSwitch folder");
+    setup("/home/me/orangery");
+    expect(screen.getByText("orangery")).toBeTruthy();
+    expect(screen.getByRole("button").title).toBe("/home/me/orangery\nSwitch folder");
   });
 
   it("shows 'No folder' without a root", () => {

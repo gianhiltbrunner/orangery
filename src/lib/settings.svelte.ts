@@ -12,7 +12,7 @@ export interface Profile {
   /** Only enabled profiles appear in the + menu. All start disabled. */
   enabled: boolean;
   /**
-   * Known agents (see `MCP_AGENTS`): connect to Pitwall's MCP server, by
+   * Known agents (see `MCP_AGENTS`): connect to Orangery's MCP server, by
    * adding its flags when the session starts. Ignored for other profiles.
    */
   mcp: boolean;
@@ -23,7 +23,7 @@ export interface Profile {
   /** In a sandbox: hosts this agent may not reach. */
   sandboxDeny: string[];
   /**
-   * In a sandbox: AWS through Pitwall, signed on this computer with this
+   * In a sandbox: AWS through Orangery, signed on this computer with this
    * host profile's credentials (empty: no AWS). The secret never enters it.
    */
   awsProfile: string;
@@ -54,7 +54,7 @@ const mountList = (v: unknown): Mount[] =>
         .map((m) => ({ path: m.path, write: m.write === true }))
     : [];
 
-/** An AWS profile name Pitwall passes to the aws CLI (same check as Rust). */
+/** An AWS profile name Orangery passes to the aws CLI (same check as Rust). */
 export const validAwsProfile = (p: string) => /^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]{0,127}$/.test(p);
 /** An AWS region (`eu-central-2`). */
 export const validAwsRegion = (r: string) => /^[a-z0-9-]{1,32}$/.test(r);
@@ -105,7 +105,7 @@ export interface SettingsData {
   editorVim: boolean;
   /** Agents (not plain shells) may only run in a sandbox: never on the host. */
   requireSandbox: boolean;
-  /** Run Pitwall's MCP server for agents (off: not started at all; needs a restart). */
+  /** Run Orangery's MCP server for agents (off: not started at all; needs a restart). */
   mcpServer: boolean;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
@@ -124,23 +124,23 @@ const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includ
 const v = (name: string) => (isWindows ? `$env:${name}` : `$${name}`);
 const q = (name: string) => `"${v(name)}"`;
 
-// Each known agent connects to Pitwall's MCP server through variables that
-// Pitwall sets in every session (see src-tauri/src/agents.rs). The flags are
+// Each known agent connects to Orangery's MCP server through variables that
+// Orangery sets in every session (see src-tauri/src/agents.rs). The flags are
 // added when a session starts (`withMcp`), so profiles show the plain command.
 // Codex parses `-c` values as TOML and falls back to a plain string, so no
 // quoting needed.
 const MCP_FLAGS: Record<string, (program: string) => string> = {
-  claude: (p) => `${p} --mcp-config ${q("PITWALL_MCP_CONFIG")}`,
+  claude: (p) => `${p} --mcp-config ${q("ORANGERY_MCP_CONFIG")}`,
   codex: (p) =>
-    `${p} -c mcp_servers.pitwall.url=${v("PITWALL_MCP_URL")} -c mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN`,
+    `${p} -c mcp_servers.orangery.url=${v("ORANGERY_MCP_URL")} -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN`,
   opencode: (p) =>
     isWindows
-      ? `$env:OPENCODE_CONFIG_CONTENT=${v("PITWALL_OPENCODE_CONFIG")}; ${p}`
-      : `OPENCODE_CONFIG_CONTENT=${q("PITWALL_OPENCODE_CONFIG")} ${p}`,
-  pi: (p) => `${p} -e ${q("PITWALL_PI_EXTENSION")}`,
+      ? `$env:OPENCODE_CONFIG_CONTENT=${v("ORANGERY_OPENCODE_CONFIG")}; ${p}`
+      : `OPENCODE_CONFIG_CONTENT=${q("ORANGERY_OPENCODE_CONFIG")} ${p}`,
+  pi: (p) => `${p} -e ${q("ORANGERY_PI_EXTENSION")}`,
 };
 
-/** Profile ids of the agents Pitwall knows how to connect to its MCP server. */
+/** Profile ids of the agents Orangery knows how to connect to its MCP server. */
 export const MCP_AGENTS = Object.keys(MCP_FLAGS);
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -161,14 +161,14 @@ function eachRun(program: string, command: string, f: (args: string) => string) 
   return command.replace(runs, (_, at: string, pre: string, args: string) => `${at}${pre}${program}${f(args)}`);
 }
 
-// Claude tabs each keep their own conversation: Pitwall starts it under the
+// Claude tabs each keep their own conversation: Orangery starts it under the
 // tab's id and resumes that id, so profiles show plain `claude` and
 // `claude --resume`.
-const TAB = q("PITWALL_TAB_ID");
+const TAB = q("ORANGERY_TAB_ID");
 /** The conversation to resume: the one Claude last reported for the tab (its SessionStart hook), else the tab's id. */
-const CLAUDE_SESSION = q("PITWALL_CLAUDE_SESSION");
+const CLAUDE_SESSION = q("ORANGERY_CLAUDE_SESSION");
 /** Claude settings with that hook (written by the app, set in every session). */
-const CLAUDE_SETTINGS = q("PITWALL_CLAUDE_SETTINGS");
+const CLAUDE_SETTINGS = q("ORANGERY_CLAUDE_SETTINGS");
 const PICKS_CONVERSATION = /(^|\s)(--resume|-r|--continue|-c|--session-id|--fork-session)(?=\s|=|$)/;
 
 /** `claude …` → `claude --session-id <tab> …`, unless it already picks a conversation. */
@@ -179,12 +179,12 @@ const withTabSession = (command: string) =>
 const withTabResume = (command: string) =>
   eachRun("claude", command, (args) => args.replace(/(^|\s)(--resume|-r)(?=\s+-|\s*$)/, `$1$2 ${CLAUDE_SESSION}`));
 
-/** `claude …` → `claude --settings <Pitwall's hook> …`, unless it has its own `--settings`. */
+/** `claude …` → `claude --settings <Orangery's hook> …`, unless it has its own `--settings`. */
 const withHook = (command: string) =>
   eachRun("claude", command, (args) => (/(^|\s)--settings(\s|=)/.test(args) ? args : ` --settings ${CLAUDE_SETTINGS}${args}`));
 
 /** Whether a resume command reopens the tab's own conversation (not counting its fallback). */
-export const resumesTab = (resume: string) => /^[^|;]*PITWALL_(TAB_ID|CLAUDE_SESSION)/.test(resume);
+export const resumesTab = (resume: string) => /^[^|;]*ORANGERY_(TAB_ID|CLAUDE_SESSION)/.test(resume);
 
 /**
  * What a tab runs for a profile's commands: Claude's per-tab conversation,
@@ -354,11 +354,11 @@ export interface SandboxRun {
   /** Hosts this agent's sandbox may / may not reach (its own rules). */
   allow?: string[];
   deny?: string[];
-  /** Bring Pitwall along: the `pitwall` script as CLI and `$EDITOR` (while its MCP server runs). */
+  /** Bring Orangery along: the `orangery` script as CLI and `$EDITOR` (while its MCP server runs). */
   inject?: boolean;
-  /** Also connect the agent to Pitwall's MCP server. */
+  /** Also connect the agent to Orangery's MCP server. */
   mcp?: boolean;
-  /** AWS through Pitwall's signing proxy, as this host profile. */
+  /** AWS through Orangery's signing proxy, as this host profile. */
   aws?: { profile: string; region: string } | null;
   /** More host folders for the sandbox. */
   mounts?: Mount[];
@@ -407,7 +407,7 @@ function sandboxRunOf(p: Pick<Profile, "command" | "resume">): SandboxRun {
 
 /**
  * What a new tab runs for `p` (see `launch`). In a sandbox, an argument list
- * for `sbx run` instead, without Pitwall's MCP flags (unreachable there).
+ * for `sbx run` instead, without Orangery's MCP flags (unreachable there).
  * `requireSandbox` puts every agent in one; `mcp` false leaves the flags off.
  */
 export function sessionProfile(
@@ -417,10 +417,10 @@ export function sessionProfile(
   const sandboxed = p.sandbox === "sbx" || (opts.requireSandbox === true && isAgent(p));
   if (sandboxed) {
     const run = sandboxRun(p);
-    // Pitwall comes along while its MCP server runs; the agent connects if its toggle is on.
+    // Orangery comes along while its MCP server runs; the agent connects if its toggle is on.
     const inject = opts.mcp !== false;
     const mcp = inject && p.mcp && SBX_AGENTS.includes(run.agent);
-    // AWS rides on the same proxy as the rest of Pitwall: off with it.
+    // AWS rides on the same proxy as the rest of Orangery: off with it.
     const aws = inject && p.awsProfile && p.awsRegion ? { profile: p.awsProfile, region: p.awsRegion } : null;
     return { name: p.name, command: p.command, resume: p.resume, sandbox: run.error ? run : { ...run, inject, mcp, aws } };
   }
@@ -456,6 +456,13 @@ function toNumber(v: unknown) {
   return typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
 }
 
+/**
+ * A command saved before the app was renamed from Pitwall: its variables
+ * (`$PITWALL_TAB_ID`, …) and Codex's MCP server entry have new names.
+ */
+export const renamed = (command: string) =>
+  command.replace(/\bPITWALL_/g, "ORANGERY_").replace(/\bmcp_servers\.pitwall\./g, "mcp_servers.orangery.");
+
 /** Fills in defaults and drops anything malformed, so old files keep loading. */
 export function normalize(raw: unknown): SettingsData {
   const data = (raw ?? {}) as Partial<SettingsData>;
@@ -465,8 +472,8 @@ export function normalize(raw: unknown): SettingsData {
         .map((p) => {
           const id = typeof p.id === "string" ? p.id : newId();
           // Profiles from before the MCP toggle carry the flags in their commands.
-          const command = stripMcp(id, p.command);
-          const resume = typeof p.resume === "string" ? stripMcp(id, p.resume) : undefined;
+          const command = stripMcp(id, renamed(p.command));
+          const resume = typeof p.resume === "string" ? stripMcp(id, renamed(p.resume)) : undefined;
           const found = command.found || !!resume?.found;
           return upgradeBuiltin({
             id,
@@ -526,9 +533,12 @@ export function normalize(raw: unknown): SettingsData {
  *
  * `legacy`: the tab was saved before tab ids. Its conversation wasn't started
  * under its tab id, so Claude tabs keep resuming the folder's latest
- * conversation instead of switching to `--resume $PITWALL_TAB_ID`.
+ * conversation instead of switching to `--resume $ORANGERY_TAB_ID`.
  */
 export function upgradeSnapshot<T extends { command: string; resume: string }>(p: T, legacy = false): T {
+  if (renamed(p.command) !== p.command || renamed(p.resume) !== p.resume) {
+    p = { ...p, command: renamed(p.command), resume: renamed(p.resume) };
+  }
   for (const [id, old] of Object.entries(PREVIOUS_DEFAULTS)) {
     const command = stripMcp(id, p.command).command;
     const resume = stripMcp(id, p.resume).command;
@@ -583,7 +593,7 @@ export class Settings {
     try {
       const raw = await invoke<unknown>("load_state", { name: "settings" });
       this.apply(normalize(raw));
-      // Write the defaults on first start, so `pitwall profile …` has the
+      // Write the defaults on first start, so `orangery profile …` has the
       // built-in profiles to work with.
       if (raw == null) await invoke("save_state", { name: "settings", value: this.snapshot() }).catch(() => {});
     } catch (e) {
@@ -592,7 +602,7 @@ export class Settings {
   }
 
   /**
-   * Re-reads the file after something else changed it (`pitwall settings`,
+   * Re-reads the file after something else changed it (`orangery settings`,
    * a hand edit). Returns profiles that weren't there before, so the user
    * hears about commands added behind their back. A file that can't be
    * read keeps the current settings.

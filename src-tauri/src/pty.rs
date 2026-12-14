@@ -134,7 +134,7 @@ fn build_command(argv: &[String], cwd: &Path, env: &[(String, String)]) -> anyho
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERM_PROGRAM", "pitwall");
+    cmd.env("TERM_PROGRAM", "orangery");
     // Apps launched from Finder get no locale, which breaks Unicode in TUIs.
     if std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
@@ -416,15 +416,15 @@ mod tests {
 
     #[test]
     fn builds_commands_with_session_env_and_terminal_vars() {
-        let env = [("PITWALL_MCP_TOKEN".to_string(), "t".to_string()), ("TERM".to_string(), "dumb".to_string())];
+        let env = [("ORANGERY_MCP_TOKEN".to_string(), "t".to_string()), ("TERM".to_string(), "dumb".to_string())];
         let cmd = build_command(&["prog".into(), "-a".into(), "b c".into()], Path::new("/tmp"), &env).unwrap();
         assert_eq!(cmd.get_argv(), &["prog", "-a", "b c"]);
         assert_eq!(cmd.get_cwd().unwrap(), "/tmp");
-        assert_eq!(cmd.get_env("PITWALL_MCP_TOKEN").unwrap(), "t");
+        assert_eq!(cmd.get_env("ORANGERY_MCP_TOKEN").unwrap(), "t");
         // The terminal's own variables win over the session env.
         assert_eq!(cmd.get_env("TERM").unwrap(), "xterm-256color");
         assert_eq!(cmd.get_env("COLORTERM").unwrap(), "truecolor");
-        assert_eq!(cmd.get_env("TERM_PROGRAM").unwrap(), "pitwall");
+        assert_eq!(cmd.get_env("TERM_PROGRAM").unwrap(), "orangery");
         assert!(cmd.get_env("LANG").is_some());
         assert!(build_command(&[], Path::new("/"), &[]).is_err());
     }
@@ -526,9 +526,9 @@ mod tests {
     #[test]
     fn session_env_reaches_the_child() {
         let mgr = PtyManager::default();
-        let env = [("PITWALL_TEST_VAR".to_string(), "v 1".to_string())];
-        let mut p = Probe::spawn(&mgr, "printf \"[$PITWALL_TEST_VAR|$TERM|$TERM_PROGRAM]\"; sleep 0.2", &env);
-        p.expect("[v 1|xterm-256color|pitwall]");
+        let env = [("ORANGERY_TEST_VAR".to_string(), "v 1".to_string())];
+        let mut p = Probe::spawn(&mgr, "printf \"[$ORANGERY_TEST_VAR|$TERM|$TERM_PROGRAM]\"; sleep 0.2", &env);
+        p.expect("[v 1|xterm-256color|orangery]");
         p.expect_exit();
     }
 
@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn missing_program_is_an_error() {
         let mgr = PtyManager::default();
-        let argv = ["/nonexistent/pitwall-test-binary".to_string()];
+        let argv = ["/nonexistent/orangery-test-binary".to_string()];
         assert!(mgr.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, || {}).is_err());
     }
 }

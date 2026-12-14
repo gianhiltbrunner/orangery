@@ -12,7 +12,7 @@
 //!
 //! Calls that answer with credentials of their own (`sts:GetSessionToken`,
 //! `sts:AssumeRole`, `iam:CreateAccessKey`, …) are refused: they would put a
-//! working AWS secret in the sandbox, usable without Pitwall and after the
+//! working AWS secret in the sandbox, usable without Orangery and after the
 //! tab is gone. See [`refused_action`].
 
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ const MAX_BODY: usize = 64 * 1024 * 1024;
 /// How long exported credentials are reused before asking the CLI again.
 const CREDENTIALS_TTL: Duration = Duration::from_secs(5 * 60);
 /// The fake secret the sandbox signs with. Its signature is replaced here.
-pub const PLACEHOLDER_SECRET: &str = "pitwall-placeholder-the-real-key-stays-on-the-host";
+pub const PLACEHOLDER_SECRET: &str = "orangery-placeholder-the-real-key-stays-on-the-host";
 
 /// Which host profile and region a tab's placeholder key stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,10 +109,10 @@ pub fn serve(proxy: Arc<Proxy>) -> anyhow::Result<u16> {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(listener) => {
                 if let Err(e) = axum::serve(listener, app).await {
-                    eprintln!("pitwall: AWS proxy stopped: {e}");
+                    eprintln!("orangery: AWS proxy stopped: {e}");
                 }
             }
-            Err(e) => eprintln!("pitwall: AWS proxy failed to start: {e}"),
+            Err(e) => eprintln!("orangery: AWS proxy failed to start: {e}"),
         }
     });
     Ok(port)
@@ -122,7 +122,7 @@ pub fn serve(proxy: Arc<Proxy>) -> anyhow::Result<u16> {
 fn error(status: StatusCode, message: &str) -> Response {
     let message = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let body = format!(
-        "<ErrorResponse><Error><Type>Sender</Type><Code>PitwallAwsProxy</Code><Message>{message}</Message></Error></ErrorResponse>"
+        "<ErrorResponse><Error><Type>Sender</Type><Code>OrangeryAwsProxy</Code><Message>{message}</Message></Error></ErrorResponse>"
     );
     (status, [("content-type", "text/xml")], body).into_response()
 }
@@ -130,14 +130,14 @@ fn error(status: StatusCode, message: &str) -> Response {
 async fn handle(proxy: Arc<Proxy>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let Some(scope) = parts.headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(parse_authorization) else {
-        return error(StatusCode::FORBIDDEN, "Pitwall's AWS proxy needs SigV4-signed requests (presigned URLs aren't supported)");
+        return error(StatusCode::FORBIDDEN, "Orangery's AWS proxy needs SigV4-signed requests (presigned URLs aren't supported)");
     };
     let Some(session) = proxy.sessions.lock().unwrap().get(&scope.akid).cloned() else {
-        return error(StatusCode::FORBIDDEN, "unknown access key: this sandbox isn't set up for AWS in Pitwall");
+        return error(StatusCode::FORBIDDEN, "unknown access key: this sandbox isn't set up for AWS in Orangery");
     };
     let path = parts.uri.path();
     let Some(host) = upstream_host(&scope.service, &scope.region, path) else {
-        return error(StatusCode::BAD_REQUEST, &format!("Pitwall can't route AWS service {:?} yet", scope.service));
+        return error(StatusCode::BAD_REQUEST, &format!("Orangery can't route AWS service {:?} yet", scope.service));
     };
     let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request body over 64 MB: use multipart uploads");
@@ -158,8 +158,8 @@ async fn handle(proxy: Arc<Proxy>, req: Request) -> Response {
         return error(
             StatusCode::FORBIDDEN,
             &format!(
-                "Pitwall doesn't forward {action} from a sandbox: it would hand the sandbox AWS credentials of its own. \
-                 Use the profile's permissions through Pitwall instead."
+                "Orangery doesn't forward {action} from a sandbox: it would hand the sandbox AWS credentials of its own. \
+                 Use the profile's permissions through Orangery instead."
             ),
         );
     }
@@ -325,7 +325,7 @@ fn sign(
         UriPathNormalizationMode,
     };
     let identity: aws_smithy_runtime_api::client::identity::Identity =
-        aws_credential_types::Credentials::new(&creds.access_key, &creds.secret_key, creds.token.clone(), None, "pitwall")
+        aws_credential_types::Credentials::new(&creds.access_key, &creds.secret_key, creds.token.clone(), None, "orangery")
             .into();
     let mut settings = SigningSettings::default();
     if scope.service == "s3" {
@@ -480,13 +480,13 @@ pub fn is_akid(s: &str) -> bool {
 }
 
 /// The sandbox's AWS config and credentials files (in its read-only folder):
-/// Pitwall's endpoint and path-style S3, and the placeholder key. With `None`,
+/// Orangery's endpoint and path-style S3, and the placeholder key. With `None`,
 /// files that say AWS isn't set up, so the paths always exist.
 pub fn write_config(dir: &Path, access: Option<(&str, u16, &str)>) -> std::io::Result<()> {
     let (config, credentials) = match access {
         Some((akid, port, region)) => (
             format!(
-                "# Written by Pitwall. Requests go to Pitwall on the host, which signs them\n\
+                "# Written by Orangery. Requests go to Orangery on the host, which signs them\n\
                  # with the real credentials; the key below is a placeholder.\n\
                  [default]\nregion = {region}\nendpoint_url = http://host.docker.internal:{port}\n\
                  s3 =\n    addressing_style = path\n"
@@ -494,8 +494,8 @@ pub fn write_config(dir: &Path, access: Option<(&str, u16, &str)>) -> std::io::R
             format!("[default]\naws_access_key_id = {akid}\naws_secret_access_key = {PLACEHOLDER_SECRET}\n"),
         ),
         None => (
-            "# Written by Pitwall: AWS isn't set up for this profile.\n".into(),
-            "# Written by Pitwall: AWS isn't set up for this profile.\n".into(),
+            "# Written by Orangery: AWS isn't set up for this profile.\n".into(),
+            "# Written by Orangery: AWS isn't set up for this profile.\n".into(),
         ),
     };
     std::fs::write(dir.join("aws-config"), config)?;
@@ -688,7 +688,7 @@ mod tests {
             },
             ..Proxy::default()
         });
-        proxy.register("PWAKABCDEFGHIJKLMNOP", Session { profile: "agent-role".into(), region: "eu-central-1".into(), sandbox: "pitwall-x".into() });
+        proxy.register("PWAKABCDEFGHIJKLMNOP", Session { profile: "agent-role".into(), region: "eu-central-1".into(), sandbox: "orangery-x".into() });
         let port = serve(proxy.clone()).unwrap();
         let post = |akid: &str, body: &'static str| {
             let auth = format!("AWS4-HMAC-SHA256 Credential={akid}/20261214/eu-central-1/sts/aws4_request, SignedHeaders=host, Signature=00");

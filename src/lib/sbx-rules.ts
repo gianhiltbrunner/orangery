@@ -2,7 +2,7 @@
 // settings: the user's own rules, the Balanced policy's built-in groups, and
 // what happens to everything else.
 
-/** One host rule the user added (Pitwall's Allow/Block, or `sbx policy` directly). */
+/** One host rule the user added (Orangery's Allow/Block, or `sbx policy` directly). */
 export type OwnRule = { host: string; allow: boolean; active: boolean };
 /** One of the policy's built-in groups, e.g. "Package managers". */
 export type RuleGroup = { id: string; title: string; allow: boolean; hosts: string[]; active: boolean };

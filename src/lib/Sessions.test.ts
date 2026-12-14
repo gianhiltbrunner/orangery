@@ -446,7 +446,7 @@ describe("terminal theme", () => {
     await fireEvent.click(within(tabs()[0]).getByTitle("Close"));
     await vi.waitFor(() => expect(store.find(s.key)).toBeUndefined());
     expect(askMock.mock.calls[0][0]).toBe('Close "Claude"? Claude will be stopped and its sandbox removed.');
-    await vi.waitFor(() => expect(removed).toEqual([{ name: `pitwall-${s.tabId}` }]));
+    await vi.waitFor(() => expect(removed).toEqual([{ name: `orangery-${s.tabId}` }]));
     clearMocks();
   });
 

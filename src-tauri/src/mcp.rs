@@ -1,12 +1,12 @@
 //! A deliberately small MCP server (Streamable HTTP, JSON responses only) that
-//! lets agents running in Pitwall's terminals see what the user selected and
+//! lets agents running in Orangery's terminals see what the user selected and
 //! show files in the preview. Two tools, terse descriptions: every tool costs
 //! context in every agent conversation.
 //!
 //! Each session gets its own bearer token, so a request identifies the tab it
 //! came from. `POST /status` is a side channel for agents (or hooks) to report
 //! working/idle without involving the model, and `POST /edit` opens a file in
-//! the editor for `pitwall edit` (the sessions' `$EDITOR`), optionally waiting
+//! the editor for `orangery edit` (the sessions' `$EDITOR`), optionally waiting
 //! until the user is done with it.
 
 use std::collections::HashMap;
@@ -23,9 +23,9 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_SELECTION_CHARS: usize = 20_000;
 
-const INSTRUCTIONS: &str = "Pitwall is the editor hosting this terminal: when the user says \"the editor\" or \"the app\" \
-     they mean Pitwall, and $EDITOR opens files in it. Use its tools to read what the user selected and to show them \
-     files. Its `pitwall` CLI changes its settings and session profiles: see `pitwall help`.";
+const INSTRUCTIONS: &str = "Orangery is the editor hosting this terminal: when the user says \"the editor\" or \"the app\" \
+     they mean Orangery, and $EDITOR opens files in it. Use its tools to read what the user selected and to show them \
+     files. Its `orangery` CLI changes its settings and session profiles: see `orangery help`.";
 
 /// What the user selected in the preview. Lines are 1-based and inclusive;
 /// `None` when the preview has no line numbers (Markdown, PDF).
@@ -45,7 +45,7 @@ pub struct Client {
     pub folder: PathBuf,
     /// Label of the window the session's tab is in: its requests go there.
     pub window: String,
-    /// The Docker Sandbox the session runs in (`pitwall-<tab id>`), if any:
+    /// The Docker Sandbox the session runs in (`orangery-<tab id>`), if any:
     /// it gets the sandbox's context and can ask for network access.
     pub sandbox: Option<String>,
 }
@@ -130,10 +130,10 @@ pub fn serve(registry: Arc<Registry>, host: Arc<dyn Host>) -> anyhow::Result<u16
         match tokio::net::TcpListener::from_std(listener) {
             Ok(listener) => {
                 if let Err(e) = axum::serve(listener, app).await {
-                    eprintln!("pitwall: MCP server stopped: {e}");
+                    eprintln!("orangery: MCP server stopped: {e}");
                 }
             }
-            Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
+            Err(e) => eprintln!("orangery: MCP server failed to start: {e}"),
         }
     });
     Ok(port)
@@ -236,7 +236,7 @@ pub fn handle_rpc(msg: &Value, client: &Client, host: &dyn Host) -> Option<Value
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "pitwall", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "orangery", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": instructions(client),
             }))
         }
@@ -251,7 +251,7 @@ pub fn handle_rpc(msg: &Value, client: &Client, host: &dyn Host) -> Option<Value
     })
 }
 
-/// What the agent is told about Pitwall, and about its sandbox if it runs in one.
+/// What the agent is told about Orangery, and about its sandbox if it runs in one.
 fn instructions(client: &Client) -> String {
     match &client.sandbox {
         None => INSTRUCTIONS.to_owned(),
@@ -259,9 +259,9 @@ fn instructions(client: &Client) -> String {
             "{INSTRUCTIONS} You run inside a Docker Sandbox ({name}), a microVM: only {folder} is shared with \
              the user's computer (same path), and network access is denied unless a rule allows it. Some API \
              keys are added by the sandbox's proxy, so you may see placeholder values instead of real \
-             secrets: use them as they are. You can't change the sandbox or Pitwall's settings. If you need \
+             secrets: use them as they are. You can't change the sandbox or Orangery's settings. If you need \
              a host that is blocked, call request_access with the host and why; the user decides, and if \
-             they allow it, retry after a few seconds. Commands: $PITWALL_BIN (open, edit, selection, status).",
+             they allow it, retry after a few seconds. Commands: $ORANGERY_BIN (open, edit, selection, status).",
             folder = client.folder.display()
         ),
     }
@@ -290,13 +290,13 @@ fn base_tools() -> Value {
     json!([
         {
             "name": "get_selection",
-            "description": "Get the text the user selected in Pitwall's file preview, with its path and lines.",
+            "description": "Get the text the user selected in Orangery's file preview, with its path and lines.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true }
         },
         {
             "name": "open_file",
-            "description": "Show a file to the user in Pitwall's preview, optionally highlighting lines.",
+            "description": "Show a file to the user in Orangery's preview, optionally highlighting lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -320,7 +320,7 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
     match params["name"].as_str().unwrap_or("") {
         "get_selection" => match host.selection(client) {
             Some(sel) => text(describe_selection(&sel, &client.folder), false),
-            None => text("Nothing is selected in Pitwall.", false),
+            None => text("Nothing is selected in Orangery.", false),
         },
         "open_file" => {
             let Some(raw) = args["path"].as_str() else { return text("path is required", true) };
@@ -474,7 +474,7 @@ mod tests {
 
         let empty = FakeHost::default();
         let reply = handle_rpc(&rpc("tools/call", json!({ "name": "get_selection" })), &client(Path::new("/repo")), &empty);
-        assert_eq!(reply.unwrap()["result"]["content"][0]["text"], "Nothing is selected in Pitwall.");
+        assert_eq!(reply.unwrap()["result"]["content"][0]["text"], "Nothing is selected in Orangery.");
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
     }
 
     fn sandboxed(folder: &Path) -> Client {
-        Client { session: 9, folder: folder.to_path_buf(), window: "main".into(), sandbox: Some("pitwall-abc".into()) }
+        Client { session: 9, folder: folder.to_path_buf(), window: "main".into(), sandbox: Some("orangery-abc".into()) }
     }
 
     #[test]
@@ -593,7 +593,7 @@ mod tests {
         let c = sandboxed(Path::new("/w/repo"));
         let init = handle_rpc(&rpc("initialize", json!({})), &c, &host).unwrap();
         let text = init["result"]["instructions"].as_str().unwrap();
-        assert!(text.contains("Docker Sandbox (pitwall-abc)") && text.contains("/w/repo"), "{text}");
+        assert!(text.contains("Docker Sandbox (orangery-abc)") && text.contains("/w/repo"), "{text}");
         assert!(text.contains("request_access") && text.contains("placeholder"), "{text}");
         let names: Vec<String> = handle_rpc(&rpc("tools/list", json!({})), &c, &host).unwrap()["result"]["tools"]
             .as_array()
@@ -635,7 +635,7 @@ mod tests {
         ask("192.168.1.10:1234", &"long ".repeat(200));
         let requests = host.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0], (Some("pitwall-abc".to_string()), "registry.npmjs.org".to_string(), "install deps".to_string()));
+        assert_eq!(requests[0], (Some("orangery-abc".to_string()), "registry.npmjs.org".to_string(), "install deps".to_string()));
         assert!(requests[1].2.chars().count() <= 300, "reasons are cut short");
     }
 
@@ -955,7 +955,7 @@ mod tests {
         let init = init.json();
         assert_eq!(init["id"], 1);
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(init["result"]["serverInfo"]["name"], "pitwall");
+        assert_eq!(init["result"]["serverInfo"]["name"], "orangery");
         assert_eq!(post(port, "/mcp", &token, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).status, 202);
 
         let list = post(port, "/mcp", &token, r#"{"jsonrpc":"2.0","id":"two","method":"tools/list"}"#).json();

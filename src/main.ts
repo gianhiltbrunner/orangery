@@ -9,7 +9,7 @@ import "./app.css";
 import { mark, perfOn } from "./lib/perf";
 
 mark("js_start");
-// Perf runs only (PITWALL_PERF): the scenario that measures the real app.
+// Perf runs only (ORANGERY_PERF): the scenario that measures the real app.
 if (perfOn) import("./lib/perf-run");
 
 export default mount(App, { target: document.getElementById("app")! });

@@ -1,29 +1,29 @@
-//! Per-session environment that connects agents to Pitwall's MCP server.
+//! Per-session environment that connects agents to Orangery's MCP server.
 //! Built-in profiles reference these variables, so no agent config is edited:
 //!
-//! - `PITWALL_MCP_URL`, `PITWALL_MCP_TOKEN`: the endpoint and this session's token
-//!   (Codex: `-c mcp_servers.pitwall.url=… bearer_token_env_var=PITWALL_MCP_TOKEN`)
-//! - `PITWALL_MCP_CONFIG`: a Claude Code `--mcp-config` file
-//! - `PITWALL_OPENCODE_CONFIG`: inline config for `OPENCODE_CONFIG_CONTENT`
-//! - `PITWALL_PI_EXTENSION`: the pi extension to load with `-e`
+//! - `ORANGERY_MCP_URL`, `ORANGERY_MCP_TOKEN`: the endpoint and this session's token
+//!   (Codex: `-c mcp_servers.orangery.url=… bearer_token_env_var=ORANGERY_MCP_TOKEN`)
+//! - `ORANGERY_MCP_CONFIG`: a Claude Code `--mcp-config` file
+//! - `ORANGERY_OPENCODE_CONFIG`: inline config for `OPENCODE_CONFIG_CONTENT`
+//! - `ORANGERY_PI_EXTENSION`: the pi extension to load with `-e`
 //!
-//! Sessions also get the `pitwall` CLI (see cli.rs): a launcher for the app's
-//! own executable in a folder put first on `PATH`, `PITWALL_BIN` pointing at
-//! the executable, `PITWALL_CONFIG_DIR` where its settings live, and
-//! `EDITOR=pitwall edit --wait`.
+//! Sessions also get the `orangery` CLI (see cli.rs): a launcher for the app's
+//! own executable in a folder put first on `PATH`, `ORANGERY_BIN` pointing at
+//! the executable, `ORANGERY_CONFIG_DIR` where its settings live, and
+//! `EDITOR=orangery edit --wait`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-const PI_EXTENSION: &str = include_str!("../agents/pitwall-pi.ts");
+const PI_EXTENSION: &str = include_str!("../agents/orangery-pi.ts");
 
 pub struct Agents {
     url: String,
     port: u16,
     dir: PathBuf,
     pi_extension: PathBuf,
-    /// Holds the `pitwall` launcher.
+    /// Holds the `orangery` launcher.
     bin: PathBuf,
     exe: PathBuf,
     config_dir: PathBuf,
@@ -35,7 +35,7 @@ impl Agents {
     /// holds settings.json.
     pub fn new(port: u16, dir: &Path, exe: &Path, config_dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(dir.join("mcp"))?;
-        let pi_extension = dir.join("pitwall-pi.ts");
+        let pi_extension = dir.join("orangery-pi.ts");
         std::fs::write(&pi_extension, PI_EXTENSION)?;
         let bin = dir.join("bin");
         write_launcher(&bin, exe)?;
@@ -69,31 +69,31 @@ impl Agents {
         let claude = self.claude_config(token);
         let config = json!({
             "mcpServers": {
-                "pitwall": { "type": "http", "url": self.url, "headers": { "Authorization": format!("Bearer {token}") } }
+                "orangery": { "type": "http", "url": self.url, "headers": { "Authorization": format!("Bearer {token}") } }
             }
         });
         write_private(&claude, &serde_json::to_vec_pretty(&config)?)?;
         let opencode = json!({
-            "mcp": { "servers": { "pitwall": {
+            "mcp": { "servers": { "orangery": {
                 "type": "remote",
                 "url": self.url,
                 "oauth": false,
-                "headers": { "Authorization": "Bearer {env:PITWALL_MCP_TOKEN}" }
+                "headers": { "Authorization": "Bearer {env:ORANGERY_MCP_TOKEN}" }
             } } }
         });
         Ok(vec![
-            ("PITWALL_MCP_URL".into(), self.url.clone()),
-            ("PITWALL_MCP_TOKEN".into(), token.into()),
-            ("PITWALL_MCP_CONFIG".into(), claude.to_string_lossy().into_owned()),
-            ("PITWALL_OPENCODE_CONFIG".into(), opencode.to_string()),
-            ("PITWALL_PI_EXTENSION".into(), self.pi_extension.to_string_lossy().into_owned()),
-            ("PITWALL_BIN".into(), self.exe.to_string_lossy().into_owned()),
-            ("PITWALL_CONFIG_DIR".into(), self.config_dir.to_string_lossy().into_owned()),
+            ("ORANGERY_MCP_URL".into(), self.url.clone()),
+            ("ORANGERY_MCP_TOKEN".into(), token.into()),
+            ("ORANGERY_MCP_CONFIG".into(), claude.to_string_lossy().into_owned()),
+            ("ORANGERY_OPENCODE_CONFIG".into(), opencode.to_string()),
+            ("ORANGERY_PI_EXTENSION".into(), self.pi_extension.to_string_lossy().into_owned()),
+            ("ORANGERY_BIN".into(), self.exe.to_string_lossy().into_owned()),
+            ("ORANGERY_CONFIG_DIR".into(), self.config_dir.to_string_lossy().into_owned()),
             ("PATH".into(), self.path_with_bin(std::env::var_os("PATH"))),
             // Programs that open an editor (git commit, Claude's Ctrl+G) use
-            // Pitwall's. A user's own `export EDITOR=…` in their shell config
+            // Orangery's. A user's own `export EDITOR=…` in their shell config
             // runs later and wins; $VISUAL is left alone for the same reason.
-            ("EDITOR".into(), "pitwall edit --wait".into()),
+            ("EDITOR".into(), "orangery edit --wait".into()),
         ])
     }
 
@@ -109,19 +109,19 @@ impl Agents {
     }
 }
 
-/// Writes `pitwall` (`pitwall.cmd` on Windows) into `bin`, running `exe`.
+/// Writes `orangery` (`orangery.cmd` on Windows) into `bin`, running `exe`.
 fn write_launcher(bin: &Path, exe: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(bin)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let quoted = exe.to_string_lossy().replace('\'', "'\\''");
-        let path = bin.join("pitwall");
+        let path = bin.join("orangery");
         std::fs::write(&path, format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n"))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
     }
     #[cfg(windows)]
-    std::fs::write(bin.join("pitwall.cmd"), format!("@echo off\r\n\"{}\" %*\r\n", exe.display()))?;
+    std::fs::write(bin.join("orangery.cmd"), format!("@echo off\r\n\"{}\" %*\r\n", exe.display()))?;
     Ok(())
 }
 
@@ -145,36 +145,36 @@ mod tests {
     #[test]
     fn writes_session_files_and_cleans_up() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(4321, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let agents = Agents::new(4321, tmp.path(), Path::new("/app/Orangery"), Path::new("/config")).unwrap();
         let env: std::collections::HashMap<_, _> = agents.session_env("abc").unwrap().into_iter().collect();
-        assert_eq!(env["PITWALL_MCP_URL"], "http://127.0.0.1:4321/mcp");
+        assert_eq!(env["ORANGERY_MCP_URL"], "http://127.0.0.1:4321/mcp");
 
         let claude: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&env["PITWALL_MCP_CONFIG"]).unwrap()).unwrap();
-        assert_eq!(claude["mcpServers"]["pitwall"]["headers"]["Authorization"], "Bearer abc");
+            serde_json::from_slice(&std::fs::read(&env["ORANGERY_MCP_CONFIG"]).unwrap()).unwrap();
+        assert_eq!(claude["mcpServers"]["orangery"]["headers"]["Authorization"], "Bearer abc");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&env["PITWALL_MCP_CONFIG"]).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&env["ORANGERY_MCP_CONFIG"]).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        let opencode: serde_json::Value = serde_json::from_str(&env["PITWALL_OPENCODE_CONFIG"]).unwrap();
-        assert_eq!(opencode["mcp"]["servers"]["pitwall"]["type"], "remote");
-        assert!(!env["PITWALL_OPENCODE_CONFIG"].contains("abc"), "token comes from the environment");
-        assert!(Path::new(&env["PITWALL_PI_EXTENSION"]).is_file());
+        let opencode: serde_json::Value = serde_json::from_str(&env["ORANGERY_OPENCODE_CONFIG"]).unwrap();
+        assert_eq!(opencode["mcp"]["servers"]["orangery"]["type"], "remote");
+        assert!(!env["ORANGERY_OPENCODE_CONFIG"].contains("abc"), "token comes from the environment");
+        assert!(Path::new(&env["ORANGERY_PI_EXTENSION"]).is_file());
 
         agents.end_session("abc");
-        assert!(!Path::new(&env["PITWALL_MCP_CONFIG"]).exists());
+        assert!(!Path::new(&env["ORANGERY_MCP_CONFIG"]).exists());
     }
 
     #[test]
     fn sessions_get_separate_configs() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Orangery"), Path::new("/config")).unwrap();
         let config = |token| {
             let env: std::collections::HashMap<_, _> = agents.session_env(token).unwrap().into_iter().collect();
-            (env["PITWALL_MCP_TOKEN"].clone(), env["PITWALL_MCP_CONFIG"].clone())
+            (env["ORANGERY_MCP_TOKEN"].clone(), env["ORANGERY_MCP_CONFIG"].clone())
         };
         let (ta, a) = config("a");
         let (tb, b) = config("b");
@@ -191,10 +191,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // Created even when the folder doesn't exist yet; rewritten on each start.
         let dir = tmp.path().join("a/b");
-        Agents::new(1, &dir, Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
-        std::fs::write(dir.join("pitwall-pi.ts"), "stale").unwrap();
-        Agents::new(1, &dir, Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("pitwall-pi.ts")).unwrap(), PI_EXTENSION);
+        Agents::new(1, &dir, Path::new("/app/Orangery"), Path::new("/config")).unwrap();
+        std::fs::write(dir.join("orangery-pi.ts"), "stale").unwrap();
+        Agents::new(1, &dir, Path::new("/app/Orangery"), Path::new("/config")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("orangery-pi.ts")).unwrap(), PI_EXTENSION);
     }
 
     #[test]
@@ -202,29 +202,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, "").unwrap();
-        assert!(Agents::new(1, &file, Path::new("/app/Pitwall"), Path::new("/config")).is_err());
+        assert!(Agents::new(1, &file, Path::new("/app/Orangery"), Path::new("/config")).is_err());
     }
 
     #[test]
     fn sessions_get_the_cli_on_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Orangery"), Path::new("/config")).unwrap();
         let env: std::collections::HashMap<_, _> = agents.session_env("a").unwrap().into_iter().collect();
-        assert_eq!(env["PITWALL_BIN"], Path::new("/app/Pitwall").to_string_lossy());
-        assert_eq!(env["PITWALL_CONFIG_DIR"], Path::new("/config").to_string_lossy());
-        assert_eq!(env["EDITOR"], "pitwall edit --wait");
+        assert_eq!(env["ORANGERY_BIN"], Path::new("/app/Orangery").to_string_lossy());
+        assert_eq!(env["ORANGERY_CONFIG_DIR"], Path::new("/config").to_string_lossy());
+        assert_eq!(env["EDITOR"], "orangery edit --wait");
         let first = std::env::split_paths(&env["PATH"]).next().unwrap();
         assert_eq!(first, tmp.path().join("bin"));
         #[cfg(unix)]
-        assert!(tmp.path().join("bin/pitwall").is_file());
+        assert!(tmp.path().join("bin/orangery").is_file());
         #[cfg(windows)]
-        assert!(tmp.path().join("bin/pitwall.cmd").is_file());
+        assert!(tmp.path().join("bin/orangery.cmd").is_file());
     }
 
     #[test]
     fn path_keeps_the_rest_once_and_tolerates_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Orangery"), Path::new("/config")).unwrap();
         let bin = tmp.path().join("bin");
         let path = std::env::join_paths([bin.clone(), PathBuf::from("/usr/bin"), bin.clone(), PathBuf::from("/bin")]).unwrap();
         let out: Vec<PathBuf> = std::env::split_paths(&agents.path_with_bin(Some(path))).collect();
@@ -240,12 +240,12 @@ mod tests {
         // A stand-in "app" (with a quote in its path) that prints its arguments.
         let app_dir = tmp.path().join("it's here");
         std::fs::create_dir(&app_dir).unwrap();
-        let exe = app_dir.join("Pitwall");
+        let exe = app_dir.join("Orangery");
         std::fs::write(&exe, "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\nexit 3\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         Agents::new(1, tmp.path(), &exe, Path::new("/config")).unwrap();
-        let out = std::process::Command::new(tmp.path().join("bin/pitwall")).args(["open", "a b.md:3"]).output().unwrap();
+        let out = std::process::Command::new(tmp.path().join("bin/orangery")).args(["open", "a b.md:3"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "[open]\n[a b.md:3]\n");
         assert_eq!(out.status.code(), Some(3), "exit code passes through");
     }

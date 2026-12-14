@@ -22,6 +22,24 @@ fn window_number(name: &str) -> Option<u32> {
     (!n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
 }
 
+/// The app's identifier before it was renamed to Orangery: its config dir
+/// (settings, saved tabs, Claude login) moves over on first start.
+pub const OLD_IDENTIFIER: &str = "ch.hiltbrunner.pitwall";
+
+/// Moves the old config dir to `dir` if there's no `dir` yet, and leaves a
+/// link at the old path: sandboxes created before the rename mount folders
+/// from there. Best effort: on failure the app starts with fresh settings.
+pub fn migrate_config_dir(dir: &Path) {
+    let Some(old) = dir.parent().map(|p| p.join(OLD_IDENTIFIER)) else { return };
+    if dir.exists() || !old.is_dir() || old.is_symlink() {
+        return;
+    }
+    if std::fs::rename(&old, dir).is_ok() {
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(dir, &old);
+    }
+}
+
 /// The state file of a window's tabs: `sessions` for the main window,
 /// `sessions-win-<n>` for the others.
 pub fn window_state(label: &str) -> Option<String> {
@@ -117,7 +135,7 @@ pub fn prune_claude_sessions(dir: &Path, max_age: std::time::Duration) {
 }
 
 /// Calls `on_change` when `settings.json` in `dir` changes, e.g. through
-/// `pitwall settings` or a hand edit, so the app can reload it. Saves by the
+/// `orangery settings` or a hand edit, so the app can reload it. Saves by the
 /// app itself also fire; reloading what was just saved is harmless.
 pub fn watch(dir: &Path, on_change: impl Fn() + Send + 'static) -> anyhow::Result<crate::fs::Watcher> {
     std::fs::create_dir_all(dir)?;
@@ -139,6 +157,27 @@ pub fn watch(dir: &Path, on_change: impl Fn() + Send + 'static) -> anyhow::Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_old_config_dir_moves_over_once_and_leaves_a_link() {
+        let base = tempfile::tempdir().unwrap();
+        let (old, new) = (base.path().join(super::OLD_IDENTIFIER), base.path().join("ch.example.new"));
+        std::fs::create_dir_all(old.join("sbx/t1")).unwrap();
+        std::fs::write(old.join("settings.json"), "{}").unwrap();
+        super::migrate_config_dir(&new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+        assert!(new.join("sbx/t1").is_dir());
+        #[cfg(unix)]
+        assert!(old.is_symlink() && old.join("settings.json").is_file(), "old paths still resolve");
+        // Done once: a second start changes nothing, and an existing new dir is never replaced.
+        std::fs::write(new.join("settings.json"), "{\"a\":1}").unwrap();
+        super::migrate_config_dir(&new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{\"a\":1}");
+        // Nothing to move: nothing happens.
+        let fresh = tempfile::tempdir().unwrap();
+        super::migrate_config_dir(&fresh.path().join("x"));
+        assert!(!fresh.path().join("x").exists());
+    }
+
     use super::*;
     use serde_json::json;
 

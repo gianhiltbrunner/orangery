@@ -1,11 +1,11 @@
 //! Sandbox providers: run a session's agent outside the host, in something
-//! Pitwall doesn't ship but can start. First provider: Docker Sandboxes'
+//! Orangery doesn't ship but can start. First provider: Docker Sandboxes'
 //! `sbx` CLI (one microVM per sandbox; the project folder is mounted at the
 //! same path, live, so previews and paths work unchanged).
 //!
-//! Pitwall comes along unless its MCP server is off: each tab's sandbox gets
-//! a read-only folder (the `pitwall` script as `$EDITOR` and CLI, the agent's
-//! MCP config, this tab's token) and an allow rule for Pitwall's port, which
+//! Orangery comes along unless its MCP server is off: each tab's sandbox gets
+//! a read-only folder (the `orangery` script as `$EDITOR` and CLI, the agent's
+//! MCP config, this tab's token) and an allow rule for Orangery's port, which
 //! sbx's proxy turns into `localhost:<port>` on the host. With the server
 //! off, none of that happens.
 
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Agents `sbx run` knows, by the name Pitwall profiles start with.
+/// Agents `sbx run` knows, by the name Orangery profiles start with.
 pub const SBX_AGENTS: &[&str] = &["claude", "codex", "opencode", "shell"];
 
 /// What the frontend asks for: run `agent` with `args` in sandbox `name`.
@@ -32,14 +32,14 @@ pub struct SandboxSpec {
     /// Hosts it may not reach.
     #[serde(default)]
     pub deny: Vec<String>,
-    /// Bring Pitwall along (script, `$EDITOR`, token, port rule). The app
+    /// Bring Orangery along (script, `$EDITOR`, token, port rule). The app
     /// only honours it while its MCP server runs.
     #[serde(default)]
     pub inject: bool,
-    /// Also connect the agent itself to Pitwall's MCP server.
+    /// Also connect the agent itself to Orangery's MCP server.
     #[serde(default)]
     pub mcp: bool,
-    /// AWS through Pitwall's signing proxy, as this host profile.
+    /// AWS through Orangery's signing proxy, as this host profile.
     #[serde(default)]
     pub aws: Option<AwsSpec>,
     /// More host folders for the sandbox, at the same path, read-only
@@ -134,7 +134,7 @@ pub struct AwsSpec {
     pub region: String,
 }
 
-/// What a tab's sandbox gets from Pitwall: its folder on the host (mounted
+/// What a tab's sandbox gets from Orangery: its folder on the host (mounted
 /// read-only at the same path), the server's port and the tab's token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Injection {
@@ -146,16 +146,16 @@ pub struct Injection {
     pub aws: Option<(String, u16, String)>,
 }
 
-const SCRIPT: &str = include_str!("../agents/pitwall-sandbox.sh");
+const SCRIPT: &str = include_str!("../agents/orangery-sandbox.sh");
 
 impl Injection {
-    /// Pitwall's server as the sandbox reaches it.
+    /// Orangery's server as the sandbox reaches it.
     pub fn url(&self) -> String {
         format!("http://host.docker.internal:{}", self.port)
     }
 
     fn script(&self) -> PathBuf {
-        self.dir.join("pitwall")
+        self.dir.join("orangery")
     }
 
     /// `sbx create`/`run` environment: the script as `$EDITOR`, the tab's
@@ -165,21 +165,21 @@ impl Injection {
         let script = self.script().to_string_lossy().into_owned();
         let mut env = vec![
             format!("EDITOR={script} edit --wait"),
-            format!("PITWALL_BIN={script}"),
-            format!("PITWALL_TAB_ID={tab_id}"),
+            format!("ORANGERY_BIN={script}"),
+            format!("ORANGERY_TAB_ID={tab_id}"),
             // Always set (the files say whether AWS is on), so turning AWS on
             // later works for a sandbox that already exists.
             format!("AWS_CONFIG_FILE={}", self.dir.join("aws-config").display()),
             format!("AWS_SHARED_CREDENTIALS_FILE={}", self.dir.join("aws-credentials").display()),
         ];
         if self.mcp {
-            env.push(format!("PITWALL_MCP_TOKEN={}", self.token));
+            env.push(format!("ORANGERY_MCP_TOKEN={}", self.token));
             env.push(format!("OPENCODE_CONFIG={}", self.dir.join("opencode.json").display()));
         }
         env
     }
 
-    /// Arguments that connect `agent` to Pitwall's MCP server, before its own.
+    /// Arguments that connect `agent` to Orangery's MCP server, before its own.
     pub fn agent_args(&self, agent: &str) -> Vec<String> {
         if !self.mcp {
             return vec![];
@@ -189,9 +189,9 @@ impl Injection {
             "claude" => vec!["--mcp-config".into(), self.dir.join("claude-mcp.json").to_string_lossy().into_owned()],
             "codex" => vec![
                 "-c".into(),
-                format!("mcp_servers.pitwall.url={mcp}"),
+                format!("mcp_servers.orangery.url={mcp}"),
                 "-c".into(),
-                "mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN".into(),
+                "mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN".into(),
             ],
             _ => vec![], // opencode: OPENCODE_CONFIG; shell: none
         }
@@ -217,25 +217,30 @@ pub fn write_injection(inj: &Injection) -> std::io::Result<()> {
     };
     // Readable by the sandbox's own user; the folder sits in the user's
     // private app data, and the token only opens this tab's session.
-    write("pitwall", SCRIPT.as_bytes(), 0o755)?;
+    write("orangery", SCRIPT.as_bytes(), 0o755)?;
     write("url", inj.url().as_bytes(), 0o644)?;
     write("token", inj.token.as_bytes(), 0o644)?;
     let mcp = format!("{}/mcp", inj.url());
     let claude = serde_json::json!({
-        "mcpServers": { "pitwall": { "type": "http", "url": mcp, "headers": { "Authorization": format!("Bearer {}", inj.token) } } }
+        "mcpServers": { "orangery": { "type": "http", "url": mcp, "headers": { "Authorization": format!("Bearer {}", inj.token) } } }
     });
     write("claude-mcp.json", serde_json::to_vec_pretty(&claude)?.as_slice(), 0o644)?;
     let opencode = serde_json::json!({
-        "mcp": { "pitwall": { "type": "remote", "url": mcp, "enabled": true, "headers": { "Authorization": format!("Bearer {}", inj.token) } } }
+        "mcp": { "orangery": { "type": "remote", "url": mcp, "enabled": true, "headers": { "Authorization": format!("Bearer {}", inj.token) } } }
     });
     write("opencode.json", serde_json::to_vec_pretty(&opencode)?.as_slice(), 0o644)?;
     crate::aws::write_config(&inj.dir, inj.aws.as_ref().map(|(akid, port, region)| (akid.as_str(), *port, region.as_str())))?;
     Ok(())
 }
 
-/// The tab id in a sandbox name (`pitwall-<tab id>`).
+/// Sandbox names: `orangery-<tab id>`; tabs from before the rename keep
+/// their `pitwall-…` sandbox (sbx can't rename one, and it holds the tab's
+/// conversation).
+const PREFIXES: [&str; 2] = ["orangery-", "pitwall-"];
+
+/// The tab id in a sandbox name (`orangery-<tab id>`).
 pub fn tab_id(name: &str) -> &str {
-    name.strip_prefix("pitwall-").unwrap_or(name)
+    PREFIXES.iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name)
 }
 
 /// A host for `sbx policy … network`: a domain (`*.` wildcard allowed), an
@@ -331,8 +336,8 @@ pub fn policy_set(allow: bool, host: &str, sandbox: Option<&str>) -> Result<Stri
 }
 
 /// `sbx policy rm network --resource <host> --force`: drops a global rule.
-/// `--force` skips sbx's own prompt: the user confirmed in Pitwall (the
-/// Remove button, or `pitwall sandbox remove`), and Pitwall never prompts.
+/// `--force` skips sbx's own prompt: the user confirmed in Orangery (the
+/// Remove button, or `orangery sandbox remove`), and Orangery never prompts.
 pub fn policy_remove(host: &str) -> Result<String, String> {
     if !valid_host(host) {
         return Err(format!("not a host name or address: {host:?}"));
@@ -341,8 +346,8 @@ pub fn policy_remove(host: &str) -> Result<String, String> {
 }
 
 /// Before a tab starts: creates its sandbox (`sbx create`, if it isn't there
-/// yet: with Pitwall's folder and environment when `inj` is given) and gives
-/// it the agent's own allow/deny rules, plus Pitwall's port. Slow (the first
+/// yet: with Orangery's folder and environment when `inj` is given) and gives
+/// it the agent's own allow/deny rules, plus Orangery's port. Slow (the first
 /// create pulls an image), so the frontend runs it before the terminal,
 /// which then only attaches (see `sbx_argv_with`).
 pub fn prepare(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Result<(), String> {
@@ -353,7 +358,7 @@ pub fn prepare(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Re
         }
     }
     if let Some(inj) = inj {
-        write_injection(inj).map_err(|e| format!("can't write Pitwall's files for the sandbox: {e}"))?;
+        write_injection(inj).map_err(|e| format!("can't write Orangery's files for the sandbox: {e}"))?;
     }
     // Already there (a restored tab): sbx says so, and that's fine; any
     // other failure (not signed in, …) is reported.
@@ -459,11 +464,11 @@ pub fn status() -> Status {
     Status { sbx_version: version(&sbx), sbx: Some(sbx.to_string_lossy().into_owned()) }
 }
 
-/// A sandbox name sbx accepts and Pitwall made: `pitwall-` and 2-63 of
+/// A sandbox name sbx accepts and Orangery made: `orangery-` and 2-63 of
 /// `[a-z0-9-]` in all, so it can't be mistaken for a flag or another sandbox.
 pub fn valid_name(name: &str) -> bool {
     name.len() <= 63
-        && name.strip_prefix("pitwall-").is_some_and(|rest| !rest.is_empty())
+        && PREFIXES.iter().any(|p| name.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
@@ -514,7 +519,7 @@ pub fn sbx_argv_full(
     Ok(argv)
 }
 
-/// `sbx create --name <name> [-e …] <agent> <folder> [<folders>] [<pitwall dir>:ro]`.
+/// `sbx create --name <name> [-e …] <agent> <folder> [<folders>] [<orangery dir>:ro]`.
 pub fn create_args(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Result<Vec<String>, String> {
     sbx_argv_with(Path::new("sbx"), spec, folder, inj)?; // validates
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
@@ -566,7 +571,7 @@ mod tests {
             provider: "sbx".into(),
             agent: agent.into(),
             args: args.iter().map(|s| (*s).to_owned()).collect(),
-            name: "pitwall-0c07269b".into(),
+            name: "orangery-0c07269b".into(),
             allow: vec![],
             deny: vec![],
             inject: false,
@@ -580,13 +585,13 @@ mod tests {
     fn builds_sbx_run_with_name_agent_folder_and_args() {
         // Attaches by name (prepare created it with its agent and folder).
         let argv = sbx_argv(Path::new("/opt/homebrew/bin/sbx"), &spec("claude", &["--continue"]), Path::new("/w/repo")).unwrap();
-        assert_eq!(argv, ["/opt/homebrew/bin/sbx", "run", "--name", "pitwall-0c07269b", "--", "--continue"]);
+        assert_eq!(argv, ["/opt/homebrew/bin/sbx", "run", "--name", "orangery-0c07269b", "--", "--continue"]);
         // No args: no `--`.
         let argv = sbx_argv(Path::new("sbx"), &spec("shell", &[]), Path::new("/w/repo")).unwrap();
-        assert_eq!(argv, ["sbx", "run", "--name", "pitwall-0c07269b"]);
+        assert_eq!(argv, ["sbx", "run", "--name", "orangery-0c07269b"]);
         // Creating names the agent and the folder.
         let create = create_args(&spec("claude", &[]), Path::new("/w/repo"), None).unwrap();
-        assert_eq!(create, ["create", "--name", "pitwall-0c07269b", "claude", "/w/repo"]);
+        assert_eq!(create, ["create", "--name", "orangery-0c07269b", "claude", "/w/repo"]);
     }
 
     #[test]
@@ -604,7 +609,7 @@ mod tests {
         assert!(sbx_argv(sbx, &spec("aider", &[]), Path::new("/w")).is_err());
         assert!(sbx_argv(sbx, &spec("--privileged", &[]), Path::new("/w")).is_err());
         assert!(sbx_argv(sbx, &spec("claude", &[]), Path::new("relative")).is_err());
-        for name in ["", "pitwall-", "other-name", "pitwall-ABC", "pitwall-a b", "--rm", &format!("pitwall-{}", "a".repeat(60))] {
+        for name in ["", "orangery-", "other-name", "orangery-ABC", "orangery-a b", "--rm", &format!("orangery-{}", "a".repeat(60))] {
             let mut s = spec("claude", &[]);
             s.name = name.into();
             assert!(sbx_argv(sbx, &s, Path::new("/w")).is_err(), "{name:?}");
@@ -613,8 +618,10 @@ mod tests {
 
     #[test]
     fn valid_names() {
-        assert!(valid_name("pitwall-0c07269b"));
-        assert!(valid_name("pitwall-a-1"));
+        assert!(valid_name("orangery-0c07269b"));
+        assert!(valid_name("orangery-a-1"));
+        assert!(!valid_name("orangery-"));
+        assert!(valid_name("pitwall-0c07269b"), "a tab's sandbox from before the rename");
         assert!(!valid_name("pitwall-"));
         assert!(!valid_name("my-sandbox"));
         assert!(remove("not-ours").is_err());
@@ -679,18 +686,18 @@ mod tests {
         let inj = injection(&tmp.path().join("tab"), true);
         write_injection(&inj).unwrap();
         let read = |n: &str| std::fs::read_to_string(inj.dir.join(n)).unwrap();
-        assert_eq!(read("pitwall"), SCRIPT);
+        assert_eq!(read("orangery"), SCRIPT);
         assert_eq!(read("url"), "http://host.docker.internal:47123");
         assert_eq!(read("token"), "ab".repeat(16));
         let claude: serde_json::Value = serde_json::from_str(&read("claude-mcp.json")).unwrap();
-        assert_eq!(claude["mcpServers"]["pitwall"]["url"], "http://host.docker.internal:47123/mcp");
-        assert_eq!(claude["mcpServers"]["pitwall"]["headers"]["Authorization"], format!("Bearer {}", "ab".repeat(16)));
+        assert_eq!(claude["mcpServers"]["orangery"]["url"], "http://host.docker.internal:47123/mcp");
+        assert_eq!(claude["mcpServers"]["orangery"]["headers"]["Authorization"], format!("Bearer {}", "ab".repeat(16)));
         let opencode: serde_json::Value = serde_json::from_str(&read("opencode.json")).unwrap();
-        assert_eq!(opencode["mcp"]["pitwall"]["type"], "remote");
+        assert_eq!(opencode["mcp"]["orangery"]["type"], "remote");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(inj.dir.join("pitwall")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(inj.dir.join("orangery")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
         }
         // A new port (an app restart) rewrites the address in place.
@@ -703,49 +710,50 @@ mod tests {
         let dir = Path::new("/data/sbx/t1");
         let inj = injection(dir, true);
         let env = inj.env("t1");
-        assert!(env.contains(&"EDITOR=/data/sbx/t1/pitwall edit --wait".to_string()));
-        assert!(env.contains(&"PITWALL_BIN=/data/sbx/t1/pitwall".to_string()));
-        assert!(env.contains(&"PITWALL_TAB_ID=t1".to_string()));
-        assert!(env.contains(&format!("PITWALL_MCP_TOKEN={}", "ab".repeat(16))));
+        assert!(env.contains(&"EDITOR=/data/sbx/t1/orangery edit --wait".to_string()));
+        assert!(env.contains(&"ORANGERY_BIN=/data/sbx/t1/orangery".to_string()));
+        assert!(env.contains(&"ORANGERY_TAB_ID=t1".to_string()));
+        assert!(env.contains(&format!("ORANGERY_MCP_TOKEN={}", "ab".repeat(16))));
         assert!(env.contains(&"OPENCODE_CONFIG=/data/sbx/t1/opencode.json".to_string()));
         assert_eq!(inj.agent_args("claude"), ["--mcp-config", "/data/sbx/t1/claude-mcp.json"]);
         assert_eq!(
             inj.agent_args("codex"),
-            ["-c", "mcp_servers.pitwall.url=http://host.docker.internal:47123/mcp", "-c", "mcp_servers.pitwall.bearer_token_env_var=PITWALL_MCP_TOKEN"]
+            ["-c", "mcp_servers.orangery.url=http://host.docker.internal:47123/mcp", "-c", "mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN"]
         );
         assert!(inj.agent_args("opencode").is_empty() && inj.agent_args("shell").is_empty());
         // Without MCP for the agent: still the editor and CLI, no token in env, no MCP args.
         let plain = injection(dir, false);
         assert!(plain.agent_args("claude").is_empty());
-        assert!(plain.env("t1").iter().all(|e| !e.starts_with("PITWALL_MCP_TOKEN") && !e.starts_with("OPENCODE_CONFIG")));
+        assert!(plain.env("t1").iter().all(|e| !e.starts_with("ORANGERY_MCP_TOKEN") && !e.starts_with("OPENCODE_CONFIG")));
         assert!(plain.env("t1").iter().any(|e| e.starts_with("EDITOR=")));
     }
 
     #[test]
-    fn create_mounts_pitwalls_folder_read_only_with_env_and_run_puts_mcp_args_first() {
+    fn create_mounts_orangerys_folder_read_only_with_env_and_run_puts_mcp_args_first() {
         let inj = injection(Path::new("/data/sbx/t1"), true);
         let create = create_args(&spec("claude", &[]), Path::new("/w"), Some(&inj)).unwrap();
-        assert_eq!(&create[..3], ["create", "--name", "pitwall-0c07269b"]);
+        assert_eq!(&create[..3], ["create", "--name", "orangery-0c07269b"]);
         assert_eq!(&create[create.len() - 3..], ["claude", "/w", "/data/sbx/t1:ro"]);
-        assert!(create.windows(2).any(|w| w[0] == "-e" && w[1] == "EDITOR=/data/sbx/t1/pitwall edit --wait"));
+        assert!(create.windows(2).any(|w| w[0] == "-e" && w[1] == "EDITOR=/data/sbx/t1/orangery edit --wait"));
         let argv = sbx_argv_with(Path::new("sbx"), &spec("claude", &["--continue"]), Path::new("/w"), Some(&inj)).unwrap();
         assert_eq!(
             argv,
-            ["sbx", "run", "--name", "pitwall-0c07269b", "--", "--mcp-config", "/data/sbx/t1/claude-mcp.json", "--continue"]
+            ["sbx", "run", "--name", "orangery-0c07269b", "--", "--mcp-config", "/data/sbx/t1/claude-mcp.json", "--continue"]
         );
         let argv = sbx_argv_with(Path::new("sbx"), &spec("shell", &[]), Path::new("/w"), Some(&injection(Path::new("/d"), true))).unwrap();
-        assert_eq!(argv, ["sbx", "run", "--name", "pitwall-0c07269b"]);
+        assert_eq!(argv, ["sbx", "run", "--name", "orangery-0c07269b"]);
     }
 
     #[test]
     fn tab_ids_come_from_sandbox_names() {
+        assert_eq!(tab_id("orangery-0c07269b-e130"), "0c07269b-e130");
         assert_eq!(tab_id("pitwall-0c07269b-e130"), "0c07269b-e130");
     }
 }
 
 /// Tests against the real `sbx`: ignored by default (CI can't sign in to
 /// Docker or nest VMs on macOS). Run them with `npm run test:sbx` after
-/// `sbx login` and `sbx policy init balanced`. They use Pitwall's own code
+/// `sbx login` and `sbx policy init balanced`. They use Orangery's own code
 /// paths (detection, argv, PTY, policy commands) and clean up after themselves.
 #[cfg(test)]
 mod live {
@@ -759,7 +767,7 @@ mod live {
             .expect("sbx isn't installed: brew trust docker/tap && brew install docker/tap/sbx")
     }
 
-    /// A unique name for this run (`pitwall-test-<random>`).
+    /// A unique name for this run (`orangery-test-<random>`).
     fn unique(prefix: &str) -> String {
         let mut b = [0u8; 4];
         getrandom::fill(&mut b).unwrap();
@@ -778,7 +786,7 @@ mod live {
     /// setups don't share the system temp dir with the VM.
     fn workspace() -> tempfile::TempDir {
         let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-        let dir = tempfile::Builder::new().prefix(".pitwall-sbx-test-").tempdir_in(home).unwrap();
+        let dir = tempfile::Builder::new().prefix(".orangery-sbx-test-").tempdir_in(home).unwrap();
         dir
     }
 
@@ -804,7 +812,7 @@ mod live {
     #[ignore = "needs a signed-in sbx; run with npm run test:sbx"]
     fn sbx_live_global_rules_round_trip() {
         let before = policy_list().expect("sbx policy ls (signed in? `sbx login`)");
-        let host = format!("{}.example.com", unique("pitwall-test-"));
+        let host = format!("{}.example.com", unique("orangery-test-"));
         policy_set(true, &host, None).expect("allow");
         let with = policy_list().unwrap();
         let json: serde_json::Value = serde_json::from_str(&policy_json().unwrap()).expect("sbx policy ls --json");
@@ -824,7 +832,7 @@ mod live {
     fn sbx_live_runs_a_tab_with_the_folder_at_the_same_path_live() {
         let dir = workspace();
         let folder = dunce::canonicalize(dir.path()).unwrap();
-        let name = unique("pitwall-test-");
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
         let spec = SandboxSpec {
             provider: "sbx".into(),
@@ -856,28 +864,28 @@ mod live {
         // The shell is up once arithmetic comes back evaluated (the typed text
         // itself would only show the expression). First runs pull an image.
         wait_for("a shell in the sandbox", Duration::from_secs(600), || {
-            let _ = ptys.write(id, b"echo PITWALL_$((6*7))_OK\r");
+            let _ = ptys.write(id, b"echo ORANGERY_$((6*7))_OK\r");
             std::thread::sleep(Duration::from_millis(750));
-            text().contains("PITWALL_42_OK")
+            text().contains("ORANGERY_42_OK")
         });
         // Written inside, at what the sandbox calls the current folder...
-        ptys.write(id, b"pwd > pitwall-pwd.txt && uname -s > pitwall-uname.txt\r").unwrap();
-        let pwd_file = folder.join("pitwall-pwd.txt");
+        ptys.write(id, b"pwd > orangery-pwd.txt && uname -s > orangery-uname.txt\r").unwrap();
+        let pwd_file = folder.join("orangery-pwd.txt");
         // ...shows up on the host right away (live mount, not a copy).
         wait_for("the file on the host", Duration::from_secs(30), || {
             std::fs::read_to_string(&pwd_file).is_ok_and(|s| !s.trim().is_empty())
         });
         assert_eq!(std::fs::read_to_string(&pwd_file).unwrap().trim(), folder.to_string_lossy(), "same path inside");
-        wait_for("uname", Duration::from_secs(10), || folder.join("pitwall-uname.txt").exists());
-        let kernel = std::fs::read_to_string(folder.join("pitwall-uname.txt")).unwrap();
+        wait_for("uname", Duration::from_secs(10), || folder.join("orangery-uname.txt").exists());
+        let kernel = std::fs::read_to_string(folder.join("orangery-uname.txt")).unwrap();
         assert_eq!(kernel.trim(), "Linux", "runs in the sandbox's Linux VM, not on the host");
         // Nothing outside the folder: the home directory's other files aren't there.
         let home = std::env::var("HOME").unwrap();
-        ptys.write(id, format!("ls {home} > pitwall-home.txt 2>&1; echo done >> pitwall-home.txt\r").as_bytes()).unwrap();
+        ptys.write(id, format!("ls {home} > orangery-home.txt 2>&1; echo done >> orangery-home.txt\r").as_bytes()).unwrap();
         wait_for("the home listing", Duration::from_secs(10), || {
-            std::fs::read_to_string(folder.join("pitwall-home.txt")).is_ok_and(|s| s.contains("done"))
+            std::fs::read_to_string(folder.join("orangery-home.txt")).is_ok_and(|s| s.contains("done"))
         });
-        let listing = std::fs::read_to_string(folder.join("pitwall-home.txt")).unwrap();
+        let listing = std::fs::read_to_string(folder.join("orangery-home.txt")).unwrap();
         assert!(!listing.contains("Library") && !listing.contains("Documents"), "home isn't mounted:\n{listing}");
 
         ptys.write(id, b"exit\r").unwrap();
@@ -891,9 +899,9 @@ mod live {
     fn sbx_live_prepares_a_sandbox_with_its_own_rules() {
         let dir = workspace();
         let folder = dunce::canonicalize(dir.path()).unwrap();
-        let name = unique("pitwall-test-");
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
-        let allowed = format!("{}.example.com", unique("pitwall-allow-"));
+        let allowed = format!("{}.example.com", unique("orangery-allow-"));
         let spec = SandboxSpec {
             provider: "sbx".into(),
             agent: "shell".into(),
@@ -928,11 +936,11 @@ mod live {
         });
     }
 
-    /// Pitwall inside a sandbox: a real MCP server on the host, a sandbox with
-    /// the injected folder, and the `pitwall` script talking to it.
+    /// Orangery inside a sandbox: a real MCP server on the host, a sandbox with
+    /// the injected folder, and the `orangery` script talking to it.
     #[test]
     #[ignore = "needs a signed-in sbx; run with npm run test:sbx"]
-    fn sbx_live_injected_pitwall_reaches_the_host() {
+    fn sbx_live_injected_orangery_reaches_the_host() {
         use crate::mcp;
         #[derive(Default)]
         struct Host {
@@ -965,7 +973,7 @@ mod live {
         let host = Arc::new(Host::default());
         let registry = Arc::new(mcp::Registry::default());
         let port = mcp::serve(registry.clone(), host.clone()).unwrap();
-        let name = unique("pitwall-test-");
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
         let files = workspace();
         let inj = Injection { dir: dunce::canonicalize(files.path()).unwrap().join("tab"), port, token: mcp::new_token(), mcp: true, aws: None };
@@ -982,20 +990,20 @@ mod live {
             aws: None,
             mounts: vec![],
         };
-        prepare(&spec, &folder, Some(&inj)).expect("create with Pitwall's folder, env and port rule");
-        let script = inj.dir.join("pitwall").to_string_lossy().into_owned();
+        prepare(&spec, &folder, Some(&inj)).expect("create with Orangery's folder, env and port rule");
+        let script = inj.dir.join("orangery").to_string_lossy().into_owned();
         let exec = |cmd: &str| run_sbx(&["exec", &name, "sh", "-c", cmd], Duration::from_secs(120));
 
-        // $EDITOR is Pitwall's script, and the folder is read-only inside.
+        // $EDITOR is Orangery's script, and the folder is read-only inside.
         let editor = exec("echo \"$EDITOR\"").unwrap();
         assert_eq!(editor.trim(), format!("{script} edit --wait"));
-        assert!(exec(&format!("touch {}/x", inj.dir.display())).is_err(), "Pitwall's folder is read-only in the sandbox");
+        assert!(exec(&format!("touch {}/x", inj.dir.display())).is_err(), "Orangery's folder is read-only in the sandbox");
         // Status, open and selection reach the host.
-        exec(&format!("{script} status attention 'Allow edit?'")).expect("pitwall status");
+        exec(&format!("{script} status attention 'Allow edit?'")).expect("orangery status");
         assert_eq!(*host.statuses.lock().unwrap(), [("attention".to_string(), Some("Allow edit?".to_string()))]);
-        exec(&format!("cd {} && {script} open notes.md", folder.display())).expect("pitwall open");
+        exec(&format!("cd {} && {script} open notes.md", folder.display())).expect("orangery open");
         assert_eq!(*host.opened.lock().unwrap(), [folder.join("notes.md")]);
-        let selection = exec(&format!("{script} selection")).expect("pitwall selection");
+        let selection = exec(&format!("{script} selection")).expect("orangery selection");
         assert!(selection.contains("SELECTED_TEXT"), "{selection}");
         // edit --wait (git's $EDITOR) returns only once the user is done.
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1025,9 +1033,9 @@ mod live {
         let sink = output.clone();
         let id = ptys.spawn(&argv, &folder, &[], 120, 30, move |b| sink.lock().unwrap().extend(b), || {}).expect("sbx run");
         wait_for("the attached shell", Duration::from_secs(300), || {
-            let _ = ptys.write(id, b"\"$PITWALL_BIN\" status busy 'from the tab' && echo PITWALL_$((6*7))_TAB\r");
+            let _ = ptys.write(id, b"\"$ORANGERY_BIN\" status busy 'from the tab' && echo ORANGERY_$((6*7))_TAB\r");
             std::thread::sleep(Duration::from_millis(750));
-            String::from_utf8_lossy(&output.lock().unwrap()).contains("PITWALL_42_TAB")
+            String::from_utf8_lossy(&output.lock().unwrap()).contains("ORANGERY_42_TAB")
         });
         assert!(host.statuses.lock().unwrap().contains(&("busy".to_string(), Some("from the tab".to_string()))));
         let _ = ptys.write(id, b"exit\r");
@@ -1057,13 +1065,13 @@ mod live {
         assert_eq!(refused.trim(), "401");
     }
 
-    /// With Pitwall's MCP server off nothing is injected: no folder, no rule.
+    /// With Orangery's MCP server off nothing is injected: no folder, no rule.
     #[test]
     #[ignore = "needs a signed-in sbx; run with npm run test:sbx"]
-    fn sbx_live_without_injection_the_sandbox_gets_nothing_from_pitwall() {
+    fn sbx_live_without_injection_the_sandbox_gets_nothing_from_orangery() {
         let dir = workspace();
         let folder = dunce::canonicalize(dir.path()).unwrap();
-        let name = unique("pitwall-test-");
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
         let spec = SandboxSpec {
             provider: "sbx".into(),
@@ -1078,10 +1086,10 @@ mod live {
             mounts: vec![],
         };
         prepare(&spec, &folder, None).unwrap();
-        let env = run_sbx(&["exec", &name, "sh", "-c", "echo \"[$EDITOR][$PITWALL_BIN][$PITWALL_MCP_TOKEN]\""], Duration::from_secs(120)).unwrap();
+        let env = run_sbx(&["exec", &name, "sh", "-c", "echo \"[$EDITOR][$ORANGERY_BIN][$ORANGERY_MCP_TOKEN]\""], Duration::from_secs(120)).unwrap();
         assert_eq!(env.trim(), "[][][]");
         let rules = sandbox_policy_list(&name).unwrap();
-        assert!(!rules.contains("localhost:"), "no rule for Pitwall's port:\n{rules}");
+        assert!(!rules.contains("localhost:"), "no rule for Orangery's port:\n{rules}");
     }
 
     /// Extra folders (read-only and writable) and an env file on attach, the
@@ -1098,8 +1106,8 @@ mod live {
         std::fs::create_dir(&out).unwrap();
         std::fs::write(docs.join("readme.txt"), "from the host").unwrap();
         let env_file = base.join("login.env");
-        std::fs::write(&env_file, "PITWALL_ENV_TEST=reached-the-sandbox\n").unwrap();
-        let name = unique("pitwall-test-");
+        std::fs::write(&env_file, "ORANGERY_ENV_TEST=reached-the-sandbox\n").unwrap();
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
         let spec = SandboxSpec {
             provider: "sbx".into(),
@@ -1125,12 +1133,12 @@ mod live {
         let id = ptys.spawn(&argv, &folder, &[], 120, 30, move |b| sink.lock().unwrap().extend(b), || {}).expect("spawn sbx run");
         let text = || String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
         wait_for("a shell in the sandbox", Duration::from_secs(600), || {
-            let _ = ptys.write(id, b"echo PITWALL_$((6*7))_OK\r");
+            let _ = ptys.write(id, b"echo ORANGERY_$((6*7))_OK\r");
             std::thread::sleep(Duration::from_millis(750));
-            text().contains("PITWALL_42_OK")
+            text().contains("ORANGERY_42_OK")
         });
         let cmd = format!(
-            "{{ echo \"env=$PITWALL_ENV_TEST\"; cat '{docs}/readme.txt'; touch '{docs}/new' 2>/dev/null && echo docs-writable || echo docs-read-only; echo hi > '{out}/made-inside' && echo out-writable; }} > '{folder}/result.txt' 2>&1\r",
+            "{{ echo \"env=$ORANGERY_ENV_TEST\"; cat '{docs}/readme.txt'; touch '{docs}/new' 2>/dev/null && echo docs-writable || echo docs-read-only; echo hi > '{out}/made-inside' && echo out-writable; }} > '{folder}/result.txt' 2>&1\r",
             docs = docs.display(),
             out = out.display(),
             folder = folder.display()
@@ -1146,18 +1154,18 @@ mod live {
         let _ = ptys.kill(id);
     }
 
-    /// AWS in a sandbox through Pitwall's signing proxy, against real AWS.
-    /// Needs PITWALL_AWS_TEST_PROFILE (a host profile; ideally a dedicated,
-    /// minimal role) and optionally PITWALL_AWS_TEST_REGION. Calls only STS
+    /// AWS in a sandbox through Orangery's signing proxy, against real AWS.
+    /// Needs ORANGERY_AWS_TEST_PROFILE (a host profile; ideally a dedicated,
+    /// minimal role) and optionally ORANGERY_AWS_TEST_REGION. Calls only STS
     /// GetCallerIdentity (needs no permissions) and an S3 bucket listing.
     #[test]
-    #[ignore = "needs a signed-in sbx and PITWALL_AWS_TEST_PROFILE; run with npm run test:sbx"]
+    #[ignore = "needs a signed-in sbx and ORANGERY_AWS_TEST_PROFILE; run with npm run test:sbx"]
     fn sbx_live_aws_is_signed_on_the_host_and_the_secret_stays_out() {
-        let Ok(profile) = std::env::var("PITWALL_AWS_TEST_PROFILE") else {
-            eprintln!("skipped: set PITWALL_AWS_TEST_PROFILE to a host AWS profile");
+        let Ok(profile) = std::env::var("ORANGERY_AWS_TEST_PROFILE") else {
+            eprintln!("skipped: set ORANGERY_AWS_TEST_PROFILE to a host AWS profile");
             return;
         };
-        let region = std::env::var("PITWALL_AWS_TEST_REGION").unwrap_or_else(|_| "eu-central-1".into());
+        let region = std::env::var("ORANGERY_AWS_TEST_REGION").unwrap_or_else(|_| "eu-central-1".into());
         // What the host sees for this profile.
         let host_out = std::process::Command::new(crate::aws::find_aws().expect("aws CLI on the host"))
             .args(["sts", "get-caller-identity", "--profile", &profile, "--output", "json"])
@@ -1184,7 +1192,7 @@ mod live {
         let dir = workspace();
         let folder = dunce::canonicalize(dir.path()).unwrap();
         let files = workspace();
-        let name = unique("pitwall-test-");
+        let name = unique("orangery-test-");
         let _cleanup = Cleanup(name.clone());
         let akid = crate::aws::new_akid();
         proxy.register(&akid, crate::aws::Session { profile: profile.clone(), region: region.clone(), sandbox: name.clone() });
@@ -1213,7 +1221,7 @@ mod live {
         // The sandbox only has the placeholder, as an SDK would read it.
         let creds = exec("cat \"$AWS_SHARED_CREDENTIALS_FILE\"; cat \"$AWS_CONFIG_FILE\"").unwrap();
         assert!(creds.contains(&akid) && creds.contains(&format!("host.docker.internal:{aws_port}")), "{creds}");
-        // Sign with the placeholder (as the SDK does) and call STS through Pitwall.
+        // Sign with the placeholder (as the SDK does) and call STS through Orangery.
         let call = |service: &str, path_query: &str| {
             exec(&format!(
                 "curl -s -m 60 --aws-sigv4 'aws:amz:{region}:{service}' --user '{akid}:{secret}' 'http://host.docker.internal:{aws_port}{path_query}'",
@@ -1225,7 +1233,7 @@ mod live {
         assert!(sts.contains(&format!("<Account>{account}</Account>")), "same account as on the host:\n{sts}");
         // S3 (path-style, its own signing rules): AWS must accept the signature.
         let s3 = call("s3", "/");
-        assert!(!s3.contains("SignatureDoesNotMatch") && !s3.contains("PitwallAwsProxy"), "S3 signing works:\n{s3}");
+        assert!(!s3.contains("SignatureDoesNotMatch") && !s3.contains("OrangeryAwsProxy"), "S3 signing works:\n{s3}");
         // The real key and secret are nowhere in the sandbox.
         let everything = exec("env; cat \"$AWS_SHARED_CREDENTIALS_FILE\" \"$AWS_CONFIG_FILE\"; ls -la ~/.aws 2>/dev/null; cat ~/.aws/* 2>/dev/null; true").unwrap();
         assert!(!everything.contains(&real_key), "the real access key isn't in the sandbox");
@@ -1256,7 +1264,7 @@ mod folders_and_login {
             provider: "sbx".into(),
             agent: "claude".into(),
             args: vec![],
-            name: "pitwall-abc".into(),
+            name: "orangery-abc".into(),
             allow: vec![],
             deny: vec![],
             inject: false,
@@ -1320,7 +1328,7 @@ mod folders_and_login {
             let s = SandboxSpec { agent: agent.into(), ..spec(vec![]) };
             sbx_argv_full(Path::new("/bin/sbx"), &s, Path::new("/w"), None, Some(&path)).unwrap()
         };
-        assert_eq!(argv("claude")[..6], ["/bin/sbx", "run", "--name", "pitwall-abc", "--env-file", &path.to_string_lossy()]);
+        assert_eq!(argv("claude")[..6], ["/bin/sbx", "run", "--name", "orangery-abc", "--env-file", &path.to_string_lossy()]);
         assert!(!argv("codex").contains(&"--env-file".to_string()), "only Claude gets Claude's login");
         assert!(!argv("claude").iter().any(|a| a.contains("sk-ant")), "never on the command line");
         remove_claude_login(tmp.path()).unwrap();

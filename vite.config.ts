@@ -25,7 +25,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,svelte}"],
-      // perf-run.ts only runs in the real app under PITWALL_PERF (scripts/perf.mjs).
+      // perf-run.ts only runs in the real app under ORANGERY_PERF (scripts/perf.mjs).
       exclude: ["src/**/*.test.ts", "src/test/**", "src/lib/perf-run.ts"],
       reporter: ["text", "html"],
       // Floors a few points under what the suite reaches, so coverage can't

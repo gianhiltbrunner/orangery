@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "App windows (main and win-2, win-3, ...): only the commands Pitwall actually uses.",
+  "description": "App windows (main and win-2, win-3, ...): only the commands Orangery actually uses.",
   "windows": ["main", "win-*"],
   "permissions": [
     "core:default",

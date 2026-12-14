@@ -43,7 +43,7 @@ struct AppState {
     aws_port: OnceLock<u16>,
     /// Windows that still have to agree to quitting (unsaved edits ask first).
     quitting: Mutex<std::collections::HashSet<String>>,
-    /// Files opened by `pitwall edit`, by edit id: they may be outside the
+    /// Files opened by `orangery edit`, by edit id: they may be outside the
     /// open folder, so each grants the preview that one file until it's done.
     edits: Arc<Edits>,
 }
@@ -62,7 +62,7 @@ impl Edits {
         id
     }
 
-    /// Ends an edit, letting a waiting `pitwall edit --wait` return.
+    /// Ends an edit, letting a waiting `orangery edit --wait` return.
     fn finish(&self, id: u64) {
         if let Some((_, _, done)) = self.open.lock().unwrap().remove(&id) {
             let _ = done.send(());
@@ -129,7 +129,7 @@ impl AppState {
         fs::write_text(&file, contents, expected).map_err(err)
     }
 
-    /// What a sandboxed tab gets from Pitwall, if it asks and the MCP server
+    /// What a sandboxed tab gets from Orangery, if it asks and the MCP server
     /// runs (off: nothing at all). Its token is made once and kept in its folder.
     fn injection(&self, spec: &sandbox::SandboxSpec) -> Option<sandbox::Injection> {
         let agents = self.agents.get().filter(|_| spec.inject)?;
@@ -230,13 +230,13 @@ impl mcp::Host for AppHost {
 }
 
 /// Claude settings every host session's Claude gets (`--settings`): a
-/// SessionStart hook that tells Pitwall which conversation the tab runs, so
+/// SessionStart hook that tells Orangery which conversation the tab runs, so
 /// a restart resumes it even after `/clear`, `/resume` or compaction. The
-/// hook is quiet and harmless when Pitwall's server is off.
+/// hook is quiet and harmless when Orangery's server is off.
 const CLAUDE_SETTINGS: &str = r#"{
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "\"$PITWALL_BIN\" claude-session", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "\"$ORANGERY_BIN\" claude-session", "timeout": 10 }] }
     ]
   }
 }
@@ -496,7 +496,7 @@ async fn sandbox_allow(name: String, host: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || sandbox::policy_set(true, &host, Some(&name))).await.map_err(err)?
 }
 
-/// Removes a closed tab's sandbox, and the files Pitwall gave it.
+/// Removes a closed tab's sandbox, and the files Orangery gave it.
 #[tauri::command]
 fn sandbox_remove(state: State<AppState>, name: String) -> Result<(), String> {
     sandbox::remove(&name)?;
@@ -507,14 +507,14 @@ fn sandbox_remove(state: State<AppState>, name: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether Pitwall's MCP server is running (it can be turned off).
+/// Whether Orangery's MCP server is running (it can be turned off).
 #[tauri::command]
 fn mcp_running(state: State<AppState>) -> bool {
     state.agents.get().is_some()
 }
 
-/// The user is done with a file `pitwall edit` opened: a waiting
-/// `pitwall edit --wait` returns, and the preview loses access to the file.
+/// The user is done with a file `orangery edit` opened: a waiting
+/// `orangery edit --wait` returns, and the preview loses access to the file.
 #[tauri::command]
 fn edit_done(state: State<AppState>, id: u64) {
     state.edits.finish(id);
@@ -548,7 +548,7 @@ fn pty_spawn(
 ) -> Result<u32, String> {
     let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
     let label = window.label().to_owned();
-    // Sandboxed: `sbx run …` instead of a login shell, and none of Pitwall's
+    // Sandboxed: `sbx run …` instead of a login shell, and none of Orangery's
     // variables (its MCP server, CLI and editor are on the host, out of reach).
     let client = mcp::Client { session, folder: cwd.clone(), window: label.clone(), sandbox: None };
     let (argv, env, token) = match &sandbox {
@@ -589,20 +589,20 @@ fn pty_spawn(
                 .and_then(|d| settings::read_claude_session(d, &id))
                 .or_else(|| claude_session.filter(|s| mcp::is_uuid(s)))
                 .unwrap_or_else(|| id.clone());
-            env.push(("PITWALL_CLAUDE_SESSION".into(), resume.to_ascii_lowercase()));
-            env.push(("PITWALL_TAB_ID".into(), id));
+            env.push(("ORANGERY_CLAUDE_SESSION".into(), resume.to_ascii_lowercase()));
+            env.push(("ORANGERY_TAB_ID".into(), id));
         }
         // Claude's `--settings` (the hook) works with or without the server.
         if let Some(path) = claude_settings(&app) {
-            env.push(("PITWALL_CLAUDE_SETTINGS".into(), path.to_string_lossy().into_owned()));
+            env.push(("ORANGERY_CLAUDE_SETTINGS".into(), path.to_string_lossy().into_owned()));
         }
         // Where the hook writes (the CLI needs it with the server off too).
-        if let Some(d) = dir.filter(|_| !env.iter().any(|(k, _)| k == "PITWALL_CONFIG_DIR")) {
-            env.push(("PITWALL_CONFIG_DIR".into(), d.to_string_lossy().into_owned()));
+        if let Some(d) = dir.filter(|_| !env.iter().any(|(k, _)| k == "ORANGERY_CONFIG_DIR")) {
+            env.push(("ORANGERY_CONFIG_DIR".into(), d.to_string_lossy().into_owned()));
         }
-        if !env.iter().any(|(k, _)| k == "PITWALL_BIN") {
+        if !env.iter().any(|(k, _)| k == "ORANGERY_BIN") {
             if let Ok(exe) = std::env::current_exe() {
-                env.push(("PITWALL_BIN".into(), exe.to_string_lossy().into_owned()));
+                env.push(("ORANGERY_BIN".into(), exe.to_string_lossy().into_owned()));
             }
         }
     }
@@ -663,7 +663,7 @@ fn end_all(state: &AppState) {
     for id in ids {
         state.end_pty(id);
     }
-    // The pages that showed them are gone: let waiting `pitwall edit`s return.
+    // The pages that showed them are gone: let waiting `orangery edit`s return.
     state.edits.finish_window(None);
 }
 
@@ -782,7 +782,7 @@ fn main_window(app: &mut tauri::App) -> tauri::Result<()> {
                 .focused(false)
                 .focusable(false)
                 .position(-20_000.0, -20_000.0)
-                .initialization_script(format!("window.__PITWALL_PERF__ = {};", perf::page_config()))
+                .initialization_script(format!("window.__ORANGERY_PERF__ = {};", perf::page_config()))
         }
     };
     builder.build()?;
@@ -817,6 +817,11 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|app| {
             perf::mark("setup_start");
+            if perf::get().is_none() {
+                if let Ok(dir) = app.path().app_config_dir() {
+                    settings::migrate_config_dir(&dir);
+                }
+            }
             main_window(app)?;
             perf::mark("window_created");
             if let Ok(dir) = config_dir(app.handle()) {
@@ -853,7 +858,7 @@ pub fn run() {
                         Ok(p) => {
                             let _ = state.aws_port.set(p);
                         }
-                        Err(e) => eprintln!("pitwall: AWS proxy failed to start: {e}"),
+                        Err(e) => eprintln!("orangery: AWS proxy failed to start: {e}"),
                     }
                     let dir = app.path().app_data_dir()?.join("agents");
                     let exe = std::env::current_exe()?;
@@ -862,10 +867,10 @@ pub fn run() {
                         Ok(a) => {
                             let _ = state.agents.set(a);
                         }
-                        Err(e) => eprintln!("pitwall: agent files unavailable: {e}"),
+                        Err(e) => eprintln!("orangery: agent files unavailable: {e}"),
                     }
                 }
-                Err(e) if wanted => eprintln!("pitwall: MCP server failed to start: {e}"),
+                Err(e) if wanted => eprintln!("orangery: MCP server failed to start: {e}"),
                 Err(_) => {}
             }
             let emitter = app.handle().clone();
@@ -874,7 +879,7 @@ pub fn run() {
                 .and_then(|dir| settings::watch(&dir, move || drop(emitter.emit("settings-changed", ()))));
             match watched {
                 Ok(w) => *state.settings_watcher.lock().unwrap() = Some(w),
-                Err(e) => eprintln!("pitwall: settings changes from outside won't show until restart: {e}"),
+                Err(e) => eprintln!("orangery: settings changes from outside won't show until restart: {e}"),
             }
             perf::mark("setup_done");
             Ok(())
@@ -1098,11 +1103,11 @@ mod tests {
     fn ending_a_pty_revokes_its_token_and_agent_files() {
         let tmp = tempfile::tempdir().unwrap();
         let state = AppState::default();
-        let _ = state.agents.set(agents::Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), tmp.path()).unwrap());
+        let _ = state.agents.set(agents::Agents::new(1, tmp.path(), Path::new("/app/Orangery"), tmp.path()).unwrap());
         let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into(), sandbox: None });
         let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into(), window: "main".into(), sandbox: None });
         let env = state.agents.get().unwrap().session_env(&token).unwrap();
-        let config = PathBuf::from(&env.iter().find(|(k, _)| k == "PITWALL_MCP_CONFIG").unwrap().1);
+        let config = PathBuf::from(&env.iter().find(|(k, _)| k == "ORANGERY_MCP_CONFIG").unwrap().1);
         assert!(config.is_file());
         state.track_token(7, token.clone(), "main");
         state.track_token(8, other.clone(), "main");

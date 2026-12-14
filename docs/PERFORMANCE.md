@@ -52,7 +52,7 @@ Rust hot paths (ignored by default, so `cargo test` and CI stay fast):
 cd src-tauri && cargo test --release perf_ -- --ignored --nocapture --test-threads=1
 ```
 
-The real app: `PITWALL_PERF=<dir>` makes the app read its settings from `<dir>`, never your own. It opens its window unfocused, unfocusable and off-screen, with no Dock icon, and doesn't activate. It runs a scenario from inside the page: clicking tree rows, writing files through IPC and typing into the PTY, never with OS input. Then it writes `<dir>/report.json` and quits. `scripts/perf.mjs` builds a fixture repo in the temp dir, runs the app N times and prints medians:
+The real app: `ORANGERY_PERF=<dir>` makes the app read its settings from `<dir>`, never your own. It opens its window unfocused, unfocusable and off-screen, with no Dock icon, and doesn't activate. It runs a scenario from inside the page: clicking tree rows, writing files through IPC and typing into the PTY, never with OS input. Then it writes `<dir>/report.json` and quits. `scripts/perf.mjs` builds a fixture repo in the temp dir, runs the app N times and prints medians:
 
 ```sh
 npm run tauri build -- --no-bundle
@@ -60,7 +60,7 @@ node scripts/perf.mjs --scenario startup --runs 8           # cold start breakdo
 node scripts/perf.mjs --scenario startup --files 20000 --ignored 100000
 node scripts/perf.mjs --scenario full --runs 3              # previews, watcher → UI, terminal echo and 10 MB stream
 node scripts/perf.mjs --scenario idle --runs 2              # CPU over 20 s and RSS with 1 and 6 tabs
-node scripts/perf.mjs --bin path/to/other/Pitwall ...       # compare two builds
+node scripts/perf.mjs --bin path/to/other/Orangery ...       # compare two builds
 ```
 
 `--shell` sets `SHELL` for the terminals; by default it's your own login shell, so its startup time counts. `node scripts/bench-highlight.mjs` times Shiki and markdown-it in Node. Expect relative numbers only: the app runs JavaScriptCore, where the first highlight of a big file is several times slower.

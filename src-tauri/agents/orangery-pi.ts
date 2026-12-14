@@ -1,11 +1,11 @@
-// Pitwall integration for pi (which has no MCP support): two tools that call
-// Pitwall's MCP endpoint, plus working/idle status for the session's tab.
-// Pitwall writes this file and starts pi with `-e` pointing at it.
+// Orangery integration for pi (which has no MCP support): two tools that call
+// Orangery's MCP endpoint, plus working/idle status for the session's tab.
+// Orangery writes this file and starts pi with `-e` pointing at it.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const url = process.env.PITWALL_MCP_URL;
-const token = process.env.PITWALL_MCP_TOKEN;
+const url = process.env.ORANGERY_MCP_URL;
+const token = process.env.ORANGERY_MCP_TOKEN;
 
 function post(path: string, body: unknown) {
   return fetch(url!.replace(/\/mcp$/, path), {
@@ -19,9 +19,9 @@ async function callTool(name: string, args: Record<string, unknown>) {
   try {
     const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
     const reply = await res.json();
-    return reply.result ?? { content: [{ type: "text", text: reply.error?.message ?? "Pitwall error" }], isError: true };
+    return reply.result ?? { content: [{ type: "text", text: reply.error?.message ?? "Orangery error" }], isError: true };
   } catch {
-    return { content: [{ type: "text", text: "Pitwall is not reachable." }], isError: true };
+    return { content: [{ type: "text", text: "Orangery is not reachable." }], isError: true };
   }
 }
 
@@ -31,9 +31,9 @@ export default function (pi: ExtensionAPI) {
   if (!url || !token) return;
 
   pi.registerTool({
-    name: "pitwall_get_selection",
-    label: "Pitwall selection",
-    description: "Get the text the user selected in Pitwall's file preview, with its path and lines.",
+    name: "orangery_get_selection",
+    label: "Orangery selection",
+    description: "Get the text the user selected in Orangery's file preview, with its path and lines.",
     parameters: Type.Object({}),
     async execute() {
       const r = await callTool("get_selection", {});
@@ -42,9 +42,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "pitwall_open_file",
-    label: "Show in Pitwall",
-    description: "Show a file to the user in Pitwall's preview, optionally highlighting lines.",
+    name: "orangery_open_file",
+    label: "Show in Orangery",
+    description: "Show a file to the user in Orangery's preview, optionally highlighting lines.",
     parameters: Type.Object({
       path: Type.String(),
       line: Type.Optional(Type.Integer({ minimum: 1 })),

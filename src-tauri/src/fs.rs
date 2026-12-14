@@ -184,7 +184,7 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     static SEQ: AtomicU32 = AtomicU32::new(0);
     loop {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{name}.pitwall-{}-{n}.tmp", std::process::id()));
+        let tmp = dir.join(format!(".{name}.orangery-{}-{n}.tmp", std::process::id()));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(f) => return Ok((tmp, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

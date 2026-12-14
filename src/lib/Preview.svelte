@@ -37,7 +37,7 @@
     request?: number;
     onopen: (path: string) => void;
     onclose: () => void;
-    /** A file `pitwall edit` opened (e.g. as git's $EDITOR): edit it right away. */
+    /** A file `orangery edit` opened (e.g. as git's $EDITOR): edit it right away. */
     editFor?: { id: number; path: string; label: string } | null;
     /** The edit `editFor` started has ended (Done, Esc, or dropped). */
     oneditdone?: (id: number) => void;
@@ -99,7 +99,7 @@
     return () => (stale = true);
   });
 
-  // `pitwall edit`: open the requested file in the editor once it's loaded.
+  // `orangery edit`: open the requested file in the editor once it's loaded.
   let agentEdit = $state<{ id: number; path: string } | null>(null);
   /** The last request started: each one opens the editor once. */
   let startedId = 0;

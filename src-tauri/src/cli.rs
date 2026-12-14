@@ -1,10 +1,10 @@
-//! `pitwall <command>`: a small CLI in the app's own executable, so agents
-//! (and scripts) can drive Pitwall from a shell without MCP tools costing
+//! `orangery <command>`: a small CLI in the app's own executable, so agents
+//! (and scripts) can drive Orangery from a shell without MCP tools costing
 //! context in every conversation.
 //!
 //! - `open`, `selection`, `status` talk to the running app through the same
-//!   localhost server and per-session token as MCP (`PITWALL_MCP_URL`,
-//!   `PITWALL_MCP_TOKEN`), so they work from inside a Pitwall session only.
+//!   localhost server and per-session token as MCP (`ORANGERY_MCP_URL`,
+//!   `ORANGERY_MCP_TOKEN`), so they work from inside a Orangery session only.
 //! - `settings`, `profile` edit `settings.json` directly, with the same
 //!   limits the app applies; the app watches the file and reloads it.
 //!
@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 /// Must match `identifier` in tauri.conf.json: Tauri names the config dir after it.
-pub const IDENTIFIER: &str = "ch.hiltbrunner.pitwall";
+pub const IDENTIFIER: &str = "ch.hiltbrunner.orangery";
 
 /// Theme ids, as in src/lib/themes.ts (a frontend test keeps them in sync).
 pub const THEMES: &[&str] =
@@ -38,12 +38,12 @@ const COMMANDS: &[&str] =
     &["open", "edit", "selection", "status", "settings", "profile", "sandbox", "claude-session", "help"];
 
 const HELP: &str = "\
-Usage: pitwall <command> [args]
+Usage: orangery <command> [args]
 
-Inside a Pitwall session:
+Inside a Orangery session:
   open <path>[:line[-end]] [--diff]   Show a file in the preview (--diff: its changes)
-  edit [--wait] <path>               Open a file in Pitwall's editor; --wait returns when
-                                     you click Done (sessions have EDITOR='pitwall edit --wait')
+  edit [--wait] <path>               Open a file in Orangery's editor; --wait returns when
+                                     you click Done (sessions have EDITOR='orangery edit --wait')
   selection                          Print the text selected in the preview
   status busy|idle|attention [msg]   Report this session's state (e.g. from agent hooks)
 
@@ -70,16 +70,16 @@ Settings (applied to the running app at once):
                                             only unless :rw; repeat to add more)
   profile enable|disable|remove <id>
 
-Sandbox (Docker Sandboxes' sbx, installed separately; Pitwall never installs it):
+Sandbox (Docker Sandboxes' sbx, installed separately; Orangery never installs it):
   sandbox status [--json]            Is sbx installed, are agents forced into it,
-                                     is Pitwall's MCP server on
+                                     is Orangery's MCP server on
   sandbox rules                      sbx's global network rules (sbx policy ls)
   sandbox allow|block <host>         Allow / block a host for every sandbox
   sandbox remove <host>              Drop a global rule
   sandbox claude-login set|remove    Claude's subscription login for every
                                      Claude sandbox: run `claude setup-token`,
                                      then pipe the token in (stdin), e.g.
-                                     pbpaste | pitwall sandbox claude-login set
+                                     pbpaste | orangery sandbox claude-login set
   Hosts: a domain (*.wildcard ok), an IPv4 address or [v6], optionally :port.
 
   help, --help                       This text
@@ -88,9 +88,9 @@ Sandbox (Docker Sandboxes' sbx, installed separately; Pitwall never installs it)
 
 /// What the CLI reads from its environment, injectable for tests.
 pub struct Env {
-    /// `PITWALL_MCP_URL`: the running app's endpoint, set in its sessions.
+    /// `ORANGERY_MCP_URL`: the running app's endpoint, set in its sessions.
     pub url: Option<String>,
-    /// `PITWALL_MCP_TOKEN`: this session's token.
+    /// `ORANGERY_MCP_TOKEN`: this session's token.
     pub token: Option<String>,
     /// Where settings.json lives.
     pub config_dir: Option<PathBuf>,
@@ -98,7 +98,7 @@ pub struct Env {
     pub cwd: PathBuf,
     /// What stdin holds, for tests; `None` reads the real stdin.
     pub input: Option<String>,
-    /// `PITWALL_TAB_ID`: the tab this session belongs to.
+    /// `ORANGERY_TAB_ID`: the tab this session belongs to.
     pub tab_id: Option<String>,
 }
 
@@ -106,12 +106,12 @@ impl Env {
     pub fn from_process() -> Self {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Self {
-            url: var("PITWALL_MCP_URL"),
-            token: var("PITWALL_MCP_TOKEN"),
-            config_dir: var("PITWALL_CONFIG_DIR").map(PathBuf::from).or_else(default_config_dir),
+            url: var("ORANGERY_MCP_URL"),
+            token: var("ORANGERY_MCP_TOKEN"),
+            config_dir: var("ORANGERY_CONFIG_DIR").map(PathBuf::from).or_else(default_config_dir),
             cwd: std::env::current_dir().unwrap_or_default(),
             input: None,
-            tab_id: var("PITWALL_TAB_ID"),
+            tab_id: var("ORANGERY_TAB_ID"),
         }
     }
 }
@@ -125,7 +125,10 @@ fn default_config_dir() -> Option<PathBuf> {
     let base = var("APPDATA");
     #[cfg(all(unix, not(target_os = "macos")))]
     let base = var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")));
-    Some(base?.join(IDENTIFIER))
+    let base = base?;
+    // Until the app first starts under its new name and moves its settings.
+    let (new, old) = (base.join(IDENTIFIER), base.join(crate::settings::OLD_IDENTIFIER));
+    Some(if !new.exists() && old.is_dir() { old } else { new })
 }
 
 /// Whether these arguments (without the program name) are a CLI call
@@ -138,13 +141,13 @@ pub fn is_cli(args: &[String]) -> bool {
 pub fn main() -> Option<i32> {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if !is_cli(&args) {
-        // Inside a Pitwall session (a tab, or a hook an agent runs there) a
-        // command Pitwall doesn't know is an error, never a second app that
+        // Inside a Orangery session (a tab, or a hook an agent runs there) a
+        // command Orangery doesn't know is an error, never a second app that
         // restores the same tabs, whose agents run the same hooks again.
         // (No arguments still starts the app: `npm run tauri dev` in a tab.)
-        let inside = std::env::var_os("PITWALL_TAB_ID").is_some() || std::env::var_os("PITWALL_MCP_TOKEN").is_some();
+        let inside = std::env::var_os("ORANGERY_TAB_ID").is_some() || std::env::var_os("ORANGERY_MCP_TOKEN").is_some();
         if let Some(cmd) = args.first().filter(|a| inside && !a.starts_with("-psn")) {
-            eprintln!("pitwall: unknown command {cmd:?}\nRun `pitwall help` for usage.");
+            eprintln!("orangery: unknown command {cmd:?}\nRun `orangery help` for usage.");
             return Some(2);
         }
         return None;
@@ -192,11 +195,11 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     match dispatch(args, env, out) {
         Ok(()) => 0,
         Err(Error::Usage(msg)) => {
-            let _ = writeln!(err, "pitwall: {msg}\nRun `pitwall help` for usage.");
+            let _ = writeln!(err, "orangery: {msg}\nRun `orangery help` for usage.");
             2
         }
         Err(Error::Failed(msg)) => {
-            let _ = writeln!(err, "pitwall: {msg}");
+            let _ = writeln!(err, "orangery: {msg}");
             1
         }
     }
@@ -207,7 +210,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
     let say = |out: &mut dyn Write, s: &str| writeln!(out, "{s}").map_err(|e| Error::Failed(e.to_string()));
     match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => write!(out, "{HELP}").map_err(|e| Error::Failed(e.to_string())),
-        Some("--version") => say(out, &format!("pitwall {}", env!("CARGO_PKG_VERSION"))),
+        Some("--version") => say(out, &format!("orangery {}", env!("CARGO_PKG_VERSION"))),
         Some("open") => open(rest, env, out),
         Some("edit") => edit(rest, env),
         Some("selection") => {
@@ -277,7 +280,7 @@ fn split_lines(spec: &str, cwd: &Path) -> Result<(String, Option<u32>, Option<u3
     }
 }
 
-/// `pitwall edit [--wait] <path>`: what `$EDITOR` runs in Pitwall sessions.
+/// `orangery edit [--wait] <path>`: what `$EDITOR` runs in Orangery sessions.
 fn edit(args: &[String], env: &Env) -> Result {
     let mut wait = false;
     let mut path = None;
@@ -301,11 +304,11 @@ fn edit(args: &[String], env: &Env) -> Result {
     let (code, reply) = post_with(env, "/edit", &body, timeout)?;
     match code {
         204 => Ok(()),
-        _ => failed(format!("Pitwall answered {code}: {}", reply.trim())),
+        _ => failed(format!("Orangery answered {code}: {}", reply.trim())),
     }
 }
 
-/// Claude's SessionStart hook (Pitwall adds it to Claude's settings): the
+/// Claude's SessionStart hook (Orangery adds it to Claude's settings): the
 /// hook's JSON on stdin names the conversation; tell the app, so a restart
 /// resumes it. Never fails: a hook must not get in Claude's way.
 fn claude_session(env: &Env) -> Result {
@@ -319,7 +322,7 @@ fn claude_session(env: &Env) -> Result {
     };
     let id = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["session_id"].as_str().map(str::to_owned));
     if let Some(id) = id.filter(|id| crate::mcp::is_uuid(id)) {
-        // First the file (works with Pitwall's server off, survives a quit),
+        // First the file (works with Orangery's server off, survives a quit),
         // then the running app, briefly.
         if let (Some(dir), Some(tab)) = (&env.config_dir, &env.tab_id) {
             let _ = crate::settings::write_claude_session(dir, tab, &id);
@@ -343,7 +346,7 @@ fn status(args: &[String], env: &Env) -> Result {
     let (code, reply) = post(env, "/status", &body)?;
     match code {
         204 => Ok(()),
-        _ => failed(format!("Pitwall answered {code}: {}", reply.trim())),
+        _ => failed(format!("Orangery answered {code}: {}", reply.trim())),
     }
 }
 
@@ -352,7 +355,7 @@ fn call_tool(env: &Env, name: &str, arguments: Value) -> Result<String> {
     let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
     let (code, reply) = post(env, "/mcp", &msg)?;
     if code != 200 {
-        return failed(format!("Pitwall answered {code}: {}", reply.trim()));
+        return failed(format!("Orangery answered {code}: {}", reply.trim()));
     }
     let reply: Value = serde_json::from_str(&reply).map_err(|e| Error::Failed(format!("bad reply: {e}")))?;
     if let Some(e) = reply.get("error") {
@@ -371,14 +374,14 @@ fn post(env: &Env, path: &str, body: &Value) -> Result<(u16, String)> {
 /// `post` with a read timeout; `None` waits as long as the app takes.
 fn post_with(env: &Env, path: &str, body: &Value, timeout: Option<Duration>) -> Result<(u16, String)> {
     let (Some(url), Some(token)) = (&env.url, &env.token) else {
-        return failed("not inside a Pitwall session (PITWALL_MCP_URL and PITWALL_MCP_TOKEN are not set)");
+        return failed("not inside a Orangery session (ORANGERY_MCP_URL and ORANGERY_MCP_TOKEN are not set)");
     };
     let addr = url.strip_prefix("http://").and_then(|r| r.split('/').next()).unwrap_or("");
     let host = addr.rsplit_once(':').map_or("", |(h, _)| h);
     if !matches!(host, "127.0.0.1" | "localhost") {
-        return failed(format!("PITWALL_MCP_URL must point to this machine, not {url:?}"));
+        return failed(format!("ORANGERY_MCP_URL must point to this machine, not {url:?}"));
     }
-    let unreachable = |e: std::io::Error| Error::Failed(format!("Pitwall isn't reachable at {addr} ({e}); is it still running?"));
+    let unreachable = |e: std::io::Error| Error::Failed(format!("Orangery isn't reachable at {addr} ({e}); is it still running?"));
     let mut stream = TcpStream::connect(addr).map_err(unreachable)?;
     stream.set_read_timeout(timeout).map_err(unreachable)?;
     let body = body.to_string();
@@ -394,7 +397,7 @@ fn post_with(env: &Env, path: &str, body: &Value, timeout: Option<Duration>) -> 
     let (head, reply) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
     let code = head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     if code == 401 {
-        return failed("Pitwall doesn't know this session's token (was the app restarted? Open a new tab)");
+        return failed("Orangery doesn't know this session's token (was the app restarted? Open a new tab)");
     }
     Ok((code, reply.to_owned()))
 }
@@ -408,7 +411,7 @@ struct SettingsFile {
 
 impl SettingsFile {
     fn load(env: &Env) -> Result<Self> {
-        let Some(dir) = env.config_dir.clone() else { return failed("can't tell where Pitwall keeps its settings") };
+        let Some(dir) = env.config_dir.clone() else { return failed("can't tell where Orangery keeps its settings") };
         let data = match crate::settings::load(&dir, "settings") {
             Ok(Some(Value::Object(map))) => map,
             Ok(None) => Map::new(),
@@ -427,7 +430,7 @@ impl SettingsFile {
     fn profiles(&mut self) -> Result<&mut Vec<Value>> {
         match self.data.get_mut("profiles") {
             Some(Value::Array(list)) => Ok(list),
-            _ => failed("Pitwall hasn't saved its session profiles yet: start it once, then try again"),
+            _ => failed("Orangery hasn't saved its session profiles yet: start it once, then try again"),
         }
     }
 
@@ -447,7 +450,7 @@ const KEYS: &[(&str, &str)] = &[
     ("terminalFontSize", "terminal font size in px, 9-24"),
     ("editorVim", "vim keys in the editor and preview: true or false"),
     ("requireSandbox", "agents only in a Docker Sandbox, never on this computer: true or false"),
-    ("mcpServer", "run Pitwall's MCP server for agents: true or false (applies at the next start)"),
+    ("mcpServer", "run Orangery's MCP server for agents: true or false (applies at the next start)"),
     ("notifications", "true or false"),
     ("reopenLastFolder", "true or false"),
     ("startup", "profile id to open on start, or none"),
@@ -481,7 +484,7 @@ fn settings(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         }
         Some("set") => {
             let [_, key, value] = args else { return usage("settings set needs a key and a value") };
-            let Some(key) = canonical_key(key) else { return usage(format!("unknown setting {key:?}; see `pitwall settings keys`")) };
+            let Some(key) = canonical_key(key) else { return usage(format!("unknown setting {key:?}; see `orangery settings keys`")) };
             let mut file = SettingsFile::load(env)?;
             let value = parse_setting(key, value, &file.profile_ids())?;
             file.data.insert(key.to_owned(), value);
@@ -498,7 +501,7 @@ fn settings(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         }
         Some("path") => {
             no_more(&args[1..])?;
-            let Some(dir) = &env.config_dir else { return failed("can't tell where Pitwall keeps its settings") };
+            let Some(dir) = &env.config_dir else { return failed("can't tell where Orangery keeps its settings") };
             writeln!(out, "{}", dir.join("settings.json").display()).map_err(|e| Error::Failed(e.to_string()))
         }
         Some(other) => usage(format!("unknown settings command {other:?}")),
@@ -535,7 +538,7 @@ fn parse_setting(key: &str, raw: &str, profile_ids: &[String]) -> Result<Value> 
         "startup" => match raw {
             "none" | "null" | "" => Ok(Value::Null),
             id if profile_ids.iter().any(|p| p == id) => Ok(json!(id)),
-            _ => usage(format!("no profile {raw:?}; see `pitwall profile list`")),
+            _ => usage(format!("no profile {raw:?}; see `orangery profile list`")),
         },
         _ => usage(format!("unknown setting {key:?}")),
     }
@@ -726,7 +729,7 @@ fn sandbox_value(v: &str) -> Result<&'static str> {
     }
 }
 
-/// `pitwall sandbox …`: sbx's status and global network rules.
+/// `orangery sandbox …`: sbx's status and global network rules.
 fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
     let write = |out: &mut dyn Write, s: &str| writeln!(out, "{s}").map_err(|e| Error::Failed(e.to_string()));
     let host_arg = |rest: &[String], what: &str| -> Result<String> {
@@ -761,7 +764,7 @@ fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
             write(
                 out,
                 &format!(
-                    "Docker Sandboxes: {installed}\nAgents must run in a sandbox: {}\nPitwall's MCP server: {}\nClaude login for sandboxes: {}",
+                    "Docker Sandboxes: {installed}\nAgents must run in a sandbox: {}\nOrangery's MCP server: {}\nClaude login for sandboxes: {}",
                     if require { "yes" } else { "no" },
                     if mcp { "on" } else { "off" },
                     if login { "stored" } else { "none (see sandbox claude-login)" }
@@ -818,7 +821,7 @@ fn find_profile<'a>(list: &'a mut [Value], key: &str) -> Result<&'a mut Value> {
     let by_name = || list.iter().position(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(key)));
     match by_id.or_else(by_name) {
         Some(i) => Ok(&mut list[i]),
-        None => usage(format!("no profile {key:?}; see `pitwall profile list`")),
+        None => usage(format!("no profile {key:?}; see `orangery profile list`")),
     }
 }
 
@@ -851,7 +854,7 @@ mod tests {
         Env { url: None, token: None, config_dir: Some(dir.to_path_buf()), cwd: dir.to_path_buf(), input: None, tab_id: None }
     }
 
-    /// Runs `pitwall <args>` and returns (exit code, stdout, stderr).
+    /// Runs `orangery <args>` and returns (exit code, stdout, stderr).
     fn cli(env: &Env, args: &[&str]) -> (i32, String, String) {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -890,13 +893,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (code, out, _) = cli(&env(tmp.path()), &["help"]);
         assert_eq!(code, 0);
-        assert!(out.starts_with("Usage: pitwall"));
+        assert!(out.starts_with("Usage: orangery"));
         for cmd in ["open", "selection", "status", "settings set", "profile add"] {
             assert!(out.contains(cmd), "{cmd}");
         }
         assert_eq!(cli(&env(tmp.path()), &["--help"]).1, out);
         let (code, out, _) = cli(&env(tmp.path()), &["--version"]);
-        assert_eq!((code, out.trim()), (0, format!("pitwall {}", env!("CARGO_PKG_VERSION")).as_str()));
+        assert_eq!((code, out.trim()), (0, format!("orangery {}", env!("CARGO_PKG_VERSION")).as_str()));
     }
 
     #[test]
@@ -920,7 +923,7 @@ mod tests {
             let (code, out, err) = cli(&e, args);
             assert_eq!(code, 2, "{args:?}: {err}");
             assert!(out.is_empty());
-            assert!(err.starts_with("pitwall: ") && err.contains("pitwall help"), "{err}");
+            assert!(err.starts_with("orangery: ") && err.contains("orangery help"), "{err}");
         }
     }
 
@@ -933,7 +936,8 @@ mod tests {
     #[test]
     fn default_config_dir_ends_in_the_identifier() {
         if let Some(dir) = default_config_dir() {
-            assert!(dir.ends_with(IDENTIFIER));
+            // The old one until the app has moved it (see settings::migrate_config_dir).
+            assert!(dir.ends_with(IDENTIFIER) || dir.ends_with(crate::settings::OLD_IDENTIFIER), "{dir:?}");
         }
     }
 
@@ -1334,7 +1338,7 @@ mod tests {
         for args in [&["open", "a.rs"][..], &["selection"], &["status", "busy"], &["edit", "msg.txt"]] {
             let (code, _, err) = cli(&e, args);
             assert_eq!(code, 1, "{args:?}");
-            assert!(err.contains("not inside a Pitwall session"), "{err}");
+            assert!(err.contains("not inside a Orangery session"), "{err}");
         }
     }
 
@@ -1455,7 +1459,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let (host, _registry, env) = session(&root);
-        assert_eq!(cli(&env, &["selection"]).1.trim(), "Nothing is selected in Pitwall.");
+        assert_eq!(cli(&env, &["selection"]).1.trim(), "Nothing is selected in Orangery.");
         *host.selection.lock().unwrap() = Some(mcp::Selection {
             path: root.join("a.rs").to_string_lossy().into_owned(),
             start: Some(2),
@@ -1573,7 +1577,7 @@ mod tests {
         env.input = Some(json!({ "session_id": id, "source": "clear", "hook_event_name": "SessionStart" }).to_string());
         assert_eq!(cli(&env, &["claude-session"]), (0, String::new(), String::new()));
         assert_eq!(*host.claude_sessions.lock().unwrap(), [(7, id.to_string())]);
-        // Garbage, a bad id, or no Pitwall at all: quietly nothing.
+        // Garbage, a bad id, or no Orangery at all: quietly nothing.
         for input in ["not json", r#"{"session_id":"x; rm -rf /"}"#, "{}"] {
             env.input = Some(input.into());
             assert_eq!(cli(&env, &["claude-session"]), (0, String::new(), String::new()), "{input}");

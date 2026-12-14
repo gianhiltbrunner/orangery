@@ -307,7 +307,7 @@ describe("Preview editing", () => {
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
   });
 
-  describe("pitwall edit ($EDITOR)", () => {
+  describe("orangery edit ($EDITOR)", () => {
     const MSG = "/repo/.git/COMMIT_EDITMSG";
     const request = { id: 7, path: MSG, label: "Claude" };
     const change = async (t: string) => {

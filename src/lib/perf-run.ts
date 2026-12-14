@@ -1,4 +1,4 @@
-// The perf scenario (PITWALL_PERF only; lazy-loaded, never in normal runs).
+// The perf scenario (ORANGERY_PERF only; lazy-loaded, never in normal runs).
 // It drives the app from inside the page: clicks tree rows, writes files
 // through the app's own IPC and types into terminals through the PTY, never
 // through OS input. Results go to <perf dir>/report.json, then the app quits.
@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ptyWrite, readText, writeText } from "./ipc";
 import { mark, marks, now, outputTaps, terminals } from "./perf";
 
-const config = (window as unknown as { __PITWALL_PERF__: { scenario?: string; idleMs?: number; fill?: number } }).__PITWALL_PERF__;
+const config = (window as unknown as { __ORANGERY_PERF__: { scenario?: string; idleMs?: number; fill?: number } }).__ORANGERY_PERF__;
 const scenario = config.scenario ?? "startup";
 
 mark("perf_run_loaded");
