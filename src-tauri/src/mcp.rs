@@ -21,8 +21,8 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_SELECTION_CHARS: usize = 20_000;
 
-const INSTRUCTIONS: &str =
-    "Pitwall is the app hosting this terminal. Use its tools to read what the user selected and to show them files.";
+const INSTRUCTIONS: &str = "Pitwall is the app hosting this terminal. Use its tools to read what the user selected \
+     and to show them files. Its `pitwall` CLI changes settings and session profiles: see `pitwall help`.";
 
 /// What the user selected in the preview. Lines are 1-based and inclusive;
 /// `None` when the preview has no line numbers (Markdown, PDF).

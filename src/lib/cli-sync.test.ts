@@ -1,0 +1,45 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { BUILTIN_PROFILES, FONT_SIZE, UI_SCALE } from "./settings.svelte";
+import { THEME_IDS } from "./themes";
+
+// `pitwall settings set` checks values in Rust (src-tauri/src/cli.rs) with
+// copies of the app's lists and limits. Keep them in step, or the CLI would
+// accept values the app drops (or refuse ones it takes).
+
+const cli = readFileSync(join(__dirname, "../../src-tauri/src/cli.rs"), "utf8");
+
+/** The strings in `pub const NAME: &[&str] = &[...]`. */
+function strings(name: string) {
+  const m = cli.match(new RegExp(`pub const ${name}: &\\[&str\\] =\\s*&\\[([^\\]]*)\\]`));
+  if (!m) throw new Error(`${name} not found in cli.rs`);
+  return [...m[1].matchAll(/"([^"]*)"/g)].map((s) => s[1]);
+}
+
+/** `pub const NAME: (i64, i64) = (min, max);` */
+function range(name: string) {
+  const m = cli.match(new RegExp(`pub const ${name}: \\(i64, i64\\) = \\((\\d+), (\\d+)\\)`));
+  if (!m) throw new Error(`${name} not found in cli.rs`);
+  return { min: Number(m[1]), max: Number(m[2]) };
+}
+
+describe("CLI copies of settings limits", () => {
+  it("knows every theme", () => {
+    expect(strings("THEMES")).toEqual(["system", ...THEME_IDS]);
+  });
+
+  it("knows every interface font", () => {
+    // UiFont is a type; normalize() accepts exactly these.
+    expect(strings("UI_FONTS")).toEqual(["geist", "system", "mono"]);
+  });
+
+  it("uses the same size limits", () => {
+    expect(range("UI_SCALE")).toEqual(UI_SCALE);
+    expect(range("FONT_SIZE")).toEqual(FONT_SIZE);
+  });
+
+  it("knows the built-in profile ids", () => {
+    expect(strings("BUILTIN_PROFILES")).toEqual(BUILTIN_PROFILES.map((p) => p.id));
+  });
+});

@@ -1,4 +1,5 @@
 mod agents;
+pub mod cli;
 mod fs;
 mod git;
 mod mcp;
@@ -30,6 +31,8 @@ struct AppState {
     /// MCP token of each PTY, revoked when it ends.
     tokens: Mutex<HashMap<u32, String>>,
     selection: Arc<Mutex<Option<mcp::Selection>>>,
+    /// Reloads settings.json when the CLI (or a hand edit) changes it.
+    settings_watcher: Mutex<Option<fs::Watcher>>,
 }
 
 impl AppState {
@@ -400,7 +403,9 @@ pub fn run() {
             match mcp::serve(state.mcp.clone(), host) {
                 Ok(port) => {
                     let dir = app.path().app_data_dir()?.join("agents");
-                    match agents::Agents::new(port, &dir) {
+                    let exe = std::env::current_exe()?;
+                    let config = config_dir(app.handle()).map_err(anyhow::Error::msg)?;
+                    match agents::Agents::new(port, &dir, &exe, &config) {
                         Ok(a) => {
                             let _ = state.agents.set(a);
                         }
@@ -408,6 +413,14 @@ pub fn run() {
                     }
                 }
                 Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
+            }
+            let emitter = app.handle().clone();
+            let watched = config_dir(app.handle())
+                .map_err(anyhow::Error::msg)
+                .and_then(|dir| settings::watch(&dir, move || drop(emitter.emit("settings-changed", ()))));
+            match watched {
+                Ok(w) => *state.settings_watcher.lock().unwrap() = Some(w),
+                Err(e) => eprintln!("pitwall: settings changes from outside won't show until restart: {e}"),
             }
             perf::mark("setup_done");
             Ok(())
@@ -593,7 +606,7 @@ mod tests {
     fn ending_a_pty_revokes_its_token_and_agent_files() {
         let tmp = tempfile::tempdir().unwrap();
         let state = AppState::default();
-        let _ = state.agents.set(agents::Agents::new(1, tmp.path()).unwrap());
+        let _ = state.agents.set(agents::Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), tmp.path()).unwrap());
         let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into() });
         let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into() });
         let env = state.agents.get().unwrap().session_env(&token).unwrap();

@@ -210,10 +210,35 @@ export class Settings {
 
   async load() {
     try {
-      this.apply(normalize(await invoke<unknown>("load_state", { name: "settings" })));
+      const raw = await invoke<unknown>("load_state", { name: "settings" });
+      this.apply(normalize(raw));
+      // Write the defaults on first start, so `pitwall profile …` has the
+      // built-in profiles to work with.
+      if (raw == null) await invoke("save_state", { name: "settings", value: this.snapshot() }).catch(() => {});
     } catch (e) {
       this.error = `Settings file could not be read, using defaults: ${e}`;
     }
+  }
+
+  /**
+   * Re-reads the file after something else changed it (`pitwall settings`,
+   * a hand edit). Returns profiles that weren't there before, so the user
+   * hears about commands added behind their back. A file that can't be
+   * read keeps the current settings.
+   */
+  async reload(): Promise<Profile[]> {
+    let raw: unknown;
+    try {
+      raw = await invoke<unknown>("load_state", { name: "settings" });
+    } catch {
+      return [];
+    }
+    if (raw == null) return [];
+    const before = new Set(this.profiles.map((p) => p.id));
+    const next = normalize(raw);
+    this.apply(next);
+    this.error = null;
+    return next.profiles.filter((p) => !before.has(p.id));
   }
 
   async save(data: SettingsData) {

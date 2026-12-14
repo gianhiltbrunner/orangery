@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use notify_debouncer_full::notify::RecursiveMode;
+use notify_debouncer_full::{new_debouncer_opt, Config, DebounceEventResult, NoCache};
 use serde_json::Value;
 
 /// The only files the frontend may read or write.
@@ -32,6 +34,27 @@ pub fn save(dir: &Path, name: &str, value: &Value) -> anyhow::Result<()> {
     std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Calls `on_change` when `settings.json` in `dir` changes, e.g. through
+/// `pitwall settings` or a hand edit, so the app can reload it. Saves by the
+/// app itself also fire; reloading what was just saved is harmless.
+pub fn watch(dir: &Path, on_change: impl Fn() + Send + 'static) -> anyhow::Result<crate::fs::Watcher> {
+    std::fs::create_dir_all(dir)?;
+    let config = Config::default().with_timeout(crate::fs::WATCH_DEBOUNCE);
+    let mut debouncer = new_debouncer_opt(
+        config,
+        move |res: DebounceEventResult| {
+            let Ok(events) = res else { return };
+            let ours = events.iter().flat_map(|e| e.paths.iter()).any(|p| p.file_name().is_some_and(|n| n == "settings.json"));
+            if ours {
+                on_change();
+            }
+        },
+        NoCache,
+    )?;
+    debouncer.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(debouncer)
 }
 
 #[cfg(test)]
@@ -89,5 +112,29 @@ mod tests {
         let not_dir = tmp.path().join("file");
         std::fs::write(&not_dir, "").unwrap();
         assert!(save(&not_dir, "settings", &json!({})).is_err());
+    }
+
+    #[test]
+    fn watch_reports_settings_changes_only() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch(&dir, move || tx.send(()).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(dir.join("sessions.json"), "{}").unwrap();
+        std::fs::write(dir.join("other.txt"), "x").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err(), "other files don't count");
+        save(&dir, "settings", &serde_json::json!({ "theme": "nord" })).unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).expect("a change to settings.json is reported");
+    }
+
+    #[test]
+    fn watch_creates_a_missing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("not/yet");
+        let _watcher = watch(&dir, || {}).unwrap();
+        assert!(dir.is_dir());
     }
 }

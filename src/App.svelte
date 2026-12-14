@@ -132,9 +132,9 @@
     reveal.show(path);
   }
 
-  function flash(message: string) {
+  function flash(message: string, ms = 2500) {
     toast = message;
-    setTimeout(() => toast === message && (toast = null), 2500);
+    setTimeout(() => toast === message && (toast = null), ms);
   }
 
   /** Types an @-mention of `path` (and lines) into the active session's prompt. */
@@ -218,12 +218,16 @@
     }
   }
 
-  async function restore() {
-    await settings.load();
-    mark("settings_loaded");
+  function applyAppearance() {
     appearance.set(settings.theme);
     appearance.setFont(settings.uiFont);
     appearance.setScale(settings.uiScale);
+  }
+
+  async function restore() {
+    await settings.load();
+    mark("settings_loaded");
+    applyAppearance();
     let saved = null;
     try {
       saved = parseSaved(await loadState("sessions"));
@@ -260,6 +264,15 @@
     const unlisten = listen<string[]>("fs-changed", (e) => {
       changes.apply(e.payload);
       if (selected && changes.paths.has(selected)) version++;
+    });
+    // `pitwall settings …` / `pitwall profile …` (or a hand edit) changed the file.
+    const unlistenSettings = listen("settings-changed", async () => {
+      const added = await settings.reload();
+      if (!showSettings) applyAppearance();
+      if (added.length) {
+        const names = added.map((p) => `"${p.name}"`).join(", ");
+        flash(`Profile ${names} added outside Pitwall (${added.map((p) => p.command || "shell").join(", ")})`, 6000);
+      }
     });
     // The native macOS menu's "Settings…" item.
     const unlistenMenu = listen("open-settings", () => openSettings());
@@ -307,7 +320,7 @@
       unlistenClose.then((f) => f());
       unlistenQuit.then((f) => f());
       clearInterval(timer);
-      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen]) u.then((f) => f());
+      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings]) u.then((f) => f());
     };
   });
 

@@ -6,6 +6,10 @@
 //! - `PITWALL_MCP_CONFIG`: a Claude Code `--mcp-config` file
 //! - `PITWALL_OPENCODE_CONFIG`: inline config for `OPENCODE_CONFIG_CONTENT`
 //! - `PITWALL_PI_EXTENSION`: the pi extension to load with `-e`
+//!
+//! Sessions also get the `pitwall` CLI (see cli.rs): a launcher for the app's
+//! own executable in a folder put first on `PATH`, `PITWALL_BIN` pointing at
+//! the executable, and `PITWALL_CONFIG_DIR` where its settings live.
 
 use std::path::{Path, PathBuf};
 
@@ -17,15 +21,30 @@ pub struct Agents {
     url: String,
     dir: PathBuf,
     pi_extension: PathBuf,
+    /// Holds the `pitwall` launcher.
+    bin: PathBuf,
+    exe: PathBuf,
+    config_dir: PathBuf,
 }
 
 impl Agents {
     /// `dir` holds generated files; it must not be writable from a sandbox.
-    pub fn new(port: u16, dir: &Path) -> anyhow::Result<Self> {
+    /// `exe` is the app's executable, which is also the CLI; `config_dir`
+    /// holds settings.json.
+    pub fn new(port: u16, dir: &Path, exe: &Path, config_dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(dir.join("mcp"))?;
         let pi_extension = dir.join("pitwall-pi.ts");
         std::fs::write(&pi_extension, PI_EXTENSION)?;
-        Ok(Self { url: format!("http://127.0.0.1:{port}/mcp"), dir: dir.to_path_buf(), pi_extension })
+        let bin = dir.join("bin");
+        write_launcher(&bin, exe)?;
+        Ok(Self {
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            dir: dir.to_path_buf(),
+            pi_extension,
+            bin,
+            exe: exe.to_path_buf(),
+            config_dir: config_dir.to_path_buf(),
+        })
     }
 
     fn claude_config(&self, token: &str) -> PathBuf {
@@ -55,12 +74,38 @@ impl Agents {
             ("PITWALL_MCP_CONFIG".into(), claude.to_string_lossy().into_owned()),
             ("PITWALL_OPENCODE_CONFIG".into(), opencode.to_string()),
             ("PITWALL_PI_EXTENSION".into(), self.pi_extension.to_string_lossy().into_owned()),
+            ("PITWALL_BIN".into(), self.exe.to_string_lossy().into_owned()),
+            ("PITWALL_CONFIG_DIR".into(), self.config_dir.to_string_lossy().into_owned()),
+            ("PATH".into(), self.path_with_bin(std::env::var_os("PATH"))),
         ])
+    }
+
+    /// `PATH` with the launcher's folder first.
+    fn path_with_bin(&self, path: Option<std::ffi::OsString>) -> String {
+        let rest = path.iter().flat_map(std::env::split_paths);
+        let all: Vec<PathBuf> = std::iter::once(self.bin.clone()).chain(rest.filter(|p| *p != self.bin)).collect();
+        std::env::join_paths(all).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     pub fn end_session(&self, token: &str) {
         let _ = std::fs::remove_file(self.claude_config(token));
     }
+}
+
+/// Writes `pitwall` (`pitwall.cmd` on Windows) into `bin`, running `exe`.
+fn write_launcher(bin: &Path, exe: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(bin)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let quoted = exe.to_string_lossy().replace('\'', "'\\''");
+        let path = bin.join("pitwall");
+        std::fs::write(&path, format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(windows)]
+    std::fs::write(bin.join("pitwall.cmd"), format!("@echo off\r\n\"{}\" %*\r\n", exe.display()))?;
+    Ok(())
 }
 
 /// The Claude config holds the token, so only the user may read it.
@@ -83,7 +128,7 @@ mod tests {
     #[test]
     fn writes_session_files_and_cleans_up() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(4321, tmp.path()).unwrap();
+        let agents = Agents::new(4321, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
         let env: std::collections::HashMap<_, _> = agents.session_env("abc").unwrap().into_iter().collect();
         assert_eq!(env["PITWALL_MCP_URL"], "http://127.0.0.1:4321/mcp");
 
@@ -109,7 +154,7 @@ mod tests {
     #[test]
     fn sessions_get_separate_configs() {
         let tmp = tempfile::tempdir().unwrap();
-        let agents = Agents::new(1, tmp.path()).unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
         let config = |token| {
             let env: std::collections::HashMap<_, _> = agents.session_env(token).unwrap().into_iter().collect();
             (env["PITWALL_MCP_TOKEN"].clone(), env["PITWALL_MCP_CONFIG"].clone())
@@ -129,9 +174,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // Created even when the folder doesn't exist yet; rewritten on each start.
         let dir = tmp.path().join("a/b");
-        Agents::new(1, &dir).unwrap();
+        Agents::new(1, &dir, Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
         std::fs::write(dir.join("pitwall-pi.ts"), "stale").unwrap();
-        Agents::new(1, &dir).unwrap();
+        Agents::new(1, &dir, Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("pitwall-pi.ts")).unwrap(), PI_EXTENSION);
     }
 
@@ -140,6 +185,50 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, "").unwrap();
-        assert!(Agents::new(1, &file).is_err());
+        assert!(Agents::new(1, &file, Path::new("/app/Pitwall"), Path::new("/config")).is_err());
+    }
+
+    #[test]
+    fn sessions_get_the_cli_on_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let env: std::collections::HashMap<_, _> = agents.session_env("a").unwrap().into_iter().collect();
+        assert_eq!(env["PITWALL_BIN"], Path::new("/app/Pitwall").to_string_lossy());
+        assert_eq!(env["PITWALL_CONFIG_DIR"], Path::new("/config").to_string_lossy());
+        let first = std::env::split_paths(&env["PATH"]).next().unwrap();
+        assert_eq!(first, tmp.path().join("bin"));
+        #[cfg(unix)]
+        assert!(tmp.path().join("bin/pitwall").is_file());
+        #[cfg(windows)]
+        assert!(tmp.path().join("bin/pitwall.cmd").is_file());
+    }
+
+    #[test]
+    fn path_keeps_the_rest_once_and_tolerates_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents = Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), Path::new("/config")).unwrap();
+        let bin = tmp.path().join("bin");
+        let path = std::env::join_paths([bin.clone(), PathBuf::from("/usr/bin"), bin.clone(), PathBuf::from("/bin")]).unwrap();
+        let out: Vec<PathBuf> = std::env::split_paths(&agents.path_with_bin(Some(path))).collect();
+        assert_eq!(out, [bin.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+        let out: Vec<PathBuf> = std::env::split_paths(&agents.path_with_bin(None)).collect();
+        assert_eq!(out, [bin]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_runs_the_executable_with_all_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A stand-in "app" (with a quote in its path) that prints its arguments.
+        let app_dir = tmp.path().join("it's here");
+        std::fs::create_dir(&app_dir).unwrap();
+        let exe = app_dir.join("Pitwall");
+        std::fs::write(&exe, "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\nexit 3\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Agents::new(1, tmp.path(), &exe, Path::new("/config")).unwrap();
+        let out = std::process::Command::new(tmp.path().join("bin/pitwall")).args(["open", "a b.md:3"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[open]\n[a b.md:3]\n");
+        assert_eq!(out.status.code(), Some(3), "exit code passes through");
     }
 }

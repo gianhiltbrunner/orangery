@@ -25,6 +25,103 @@ describe("Settings", () => {
     expect(s.error).toBeNull();
   });
 
+  it("writes the defaults on first start, so the CLI has profiles to edit", async () => {
+    const calls: [string, unknown][] = [];
+    mockIPC((cmd, args) => {
+      calls.push([cmd, args]);
+      return cmd === "load_state" ? null : undefined;
+    });
+    const s = new Settings();
+    await s.load();
+    expect(calls.map((c) => c[0])).toEqual(["load_state", "save_state"]);
+    expect(calls[1][1]).toEqual({ name: "settings", value: DEFAULTS });
+    expect(s.error).toBeNull();
+  });
+
+  it("doesn't write anything when the file exists", async () => {
+    const calls: string[] = [];
+    mockIPC((cmd) => {
+      calls.push(cmd);
+      return cmd === "load_state" ? { theme: "nord" } : undefined;
+    });
+    await new Settings().load();
+    expect(calls).toEqual(["load_state"]);
+  });
+
+  it("still starts when writing the first defaults fails", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "save_state") throw "read-only";
+      return null;
+    });
+    const s = new Settings();
+    await s.load();
+    expect(s.error).toBeNull();
+    expect(s.snapshot()).toEqual(DEFAULTS);
+  });
+
+  describe("reload", () => {
+    const file = (data: object) => mockIPC((cmd) => (cmd === "load_state" ? data : undefined));
+
+    it("applies outside changes and reports newly added profiles", async () => {
+      const s = new Settings();
+      const profiles = [
+        ...s.snapshot().profiles,
+        { id: "aider", name: "Aider", command: "aider", resume: "", enabled: true },
+      ];
+      file({ ...s.snapshot(), profiles, theme: "mocha", uiScale: 120 });
+      const added = await s.reload();
+      expect(added.map((p) => [p.id, p.name, p.command])).toEqual([["aider", "Aider", "aider"]]);
+      expect(s.theme).toBe("mocha");
+      expect(s.uiScale).toBe(120);
+      expect(s.enabled.map((p) => p.id)).toEqual(["aider"]);
+    });
+
+    it("reports nothing when only settings or existing profiles changed", async () => {
+      const s = new Settings();
+      const profiles = s.snapshot().profiles.map((p) => (p.id === "codex" ? { ...p, enabled: true, command: "codex -x" } : p));
+      file({ ...s.snapshot(), profiles, notifications: false });
+      expect(await s.reload()).toEqual([]);
+      expect(s.profile("codex")).toMatchObject({ enabled: true, command: "codex -x" });
+      expect(s.notifications).toBe(false);
+    });
+
+    it("applies removals", async () => {
+      const s = new Settings();
+      file({ ...s.snapshot(), profiles: s.snapshot().profiles.filter((p) => p.id !== "pi") });
+      await s.reload();
+      expect(s.profile("pi")).toBeNull();
+    });
+
+    it("keeps the current settings when the file is gone or unreadable", async () => {
+      const s = new Settings();
+      s.theme = "fog";
+      mockIPC(() => null);
+      expect(await s.reload()).toEqual([]);
+      expect(s.theme).toBe("fog");
+      mockIPC(() => {
+        throw "half-written";
+      });
+      expect(await s.reload()).toEqual([]);
+      expect(s.theme).toBe("fog");
+    });
+
+    it("drops bad values like a normal load", async () => {
+      const s = new Settings();
+      file({ theme: "neon", uiScale: 999 });
+      await s.reload();
+      expect(s.theme).toBe("system");
+      expect(s.uiScale).toBe(150);
+    });
+
+    it("clears an earlier load error", async () => {
+      const s = new Settings();
+      s.error = "bad";
+      file({ theme: "nord" });
+      await s.reload();
+      expect(s.error).toBeNull();
+    });
+  });
+
   it("keeps defaults and reports an unreadable file", async () => {
     mockIPC(() => {
       throw "bad json";
