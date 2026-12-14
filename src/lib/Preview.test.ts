@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { views } from "../test/ViewStub.svelte";
+import { viewCalls, views } from "../test/ViewStub.svelte";
 import { git } from "./git-status.svelte";
 import type { TextFile, WriteResult } from "./ipc";
 import Preview from "./Preview.svelte";
@@ -469,28 +469,143 @@ describe("Preview editing", () => {
       expect(shown()).toBe("edit");
     });
 
-    it(":w saves and :q leaves through the editor's actions; :q! drops edits", async () => {
-      disk["/r/a.ts"] = { text: "old" };
-      setup("/r/a.ts", { vim: true });
+    type Actions = { save: () => Promise<void>; quit: (f: boolean) => Promise<void> };
+    async function vimEditing(text = "old") {
+      disk["/r/a.ts"] = { text };
+      const r = setup("/r/a.ts", { vim: true });
       await vi.waitFor(() => expect(shown()).toBe("code"));
       key("i");
       await vi.waitFor(() => expect(shown()).toBe("edit"));
-      const actions = () => views.get("edit")!.actions as { save: () => Promise<void>; quit: (f: boolean) => void };
-      (views.get("edit")!.onchange as (t: string) => void)("new");
-      await tick();
+      const actions = () => views.get("edit")!.actions as Actions;
+      const type = async (t: string) => {
+        (views.get("edit")!.onchange as (t: string) => void)(t);
+        await tick();
+      };
+      return { ...r, actions, type };
+    }
+
+    it(":w saves and stays; :q then closes the file view", async () => {
+      const { actions, type, onclose } = await vimEditing();
+      await type("new");
       await actions().save();
       expect(writes.map((w) => w.contents)).toEqual(["new"]);
-      actions().quit(false);
-      await vi.waitFor(() => expect(shown()).toBe("code"));
+      expect(shown()).toBe("edit");
+      await actions().quit(false);
+      expect(onclose).toHaveBeenCalledOnce();
       expect(askMock).not.toHaveBeenCalled();
-      key("i");
+    });
+
+    it(":q with unsaved edits asks; keeping them stays open", async () => {
+      const { actions, type, onclose } = await vimEditing();
+      await type("unsaved");
+      askMock.mockResolvedValueOnce(false);
+      await actions().quit(false);
+      expect(askMock).toHaveBeenCalledOnce();
+      expect(onclose).not.toHaveBeenCalled();
+      expect(shown()).toBe("edit");
+      askMock.mockResolvedValueOnce(true);
+      await actions().quit(false);
+      expect(onclose).toHaveBeenCalledOnce();
+      expect(writes).toEqual([]);
+    });
+
+    it(":q! closes without asking and drops edits", async () => {
+      const { actions, type, onclose } = await vimEditing();
+      await type("unsaved");
+      await actions().quit(true);
+      expect(onclose).toHaveBeenCalledOnce();
+      expect(askMock).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+    });
+
+    it(":wq saves, then closes", async () => {
+      const { actions, type, onclose } = await vimEditing();
+      await type("done");
+      await actions().save();
+      await actions().quit(false);
+      expect(writes.map((w) => w.contents)).toEqual(["done"]);
+      expect(onclose).toHaveBeenCalledOnce();
+      expect(askMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("starting to edit, new files, undo", () => {
+    it("beginEdit (⌘E) edits an editable file and says so", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      const { component } = setup("/r/a.ts");
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      expect(screen.getByTitle(/Edit this file \((Ctrl\+Shift\+E|⌘E)\)/)).toBeTruthy();
+      expect(component.beginEdit()).toBe(true);
       await vi.waitFor(() => expect(shown()).toBe("edit"));
-      (views.get("edit")!.onchange as (t: string) => void)("unsaved");
-      await tick();
-      actions().quit(true);
+      expect(component.beginEdit()).toBe(true); // already editing
+    });
+
+    it("beginEdit refuses what can't be edited", async () => {
+      disk["/r/big.log"] = { text: "", truncated: true };
+      const { component } = setup("/r/big.log");
+      await vi.waitFor(() => expect(screen.getByText(/truncated/)).toBeTruthy());
+      expect(component.beginEdit()).toBe(false);
+      expect(shown()).toBe("code");
+    });
+
+    it("the Edit button names the vim key when vim is on", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts", { vim: true });
       await vi.waitFor(() => expect(shown()).toBe("code"));
-      expect(askMock).not.toHaveBeenCalled();
-      expect(writes).toHaveLength(1);
+      expect(screen.getByTitle(/Edit this file \(.* or i\)/)).toBeTruthy();
+    });
+
+    it("autoEdit opens a (new) file straight in the editor, once per request", async () => {
+      disk["/r/new.ts"] = { text: "" };
+      const { rerender } = setup("/r/new.ts", { autoEdit: { path: "/r/new.ts", n: 1 } });
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      await fireEvent.click(screen.getByTitle("Stop editing (Esc)"));
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      // The same request doesn't reopen it; a new one does.
+      await rerender({ autoEdit: { path: "/r/new.ts", n: 1 } });
+      await tick();
+      expect(shown()).toBe("code");
+      await rerender({ autoEdit: { path: "/r/new.ts", n: 2 } });
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+    });
+
+    it("autoEdit for another file does nothing here", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts", { autoEdit: { path: "/r/other.ts", n: 1 } });
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      await tick();
+      expect(shown()).toBe("code");
+    });
+
+    it("undo and redo buttons follow the editor's history and call it", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts");
+      await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      const undo = () => screen.getByTitle<HTMLButtonElement>(/^Undo/);
+      const redo = () => screen.getByTitle<HTMLButtonElement>(/^Redo/);
+      expect([undo().disabled, redo().disabled]).toEqual([true, true]);
+      const report = views.get("edit")!.onhistory as (u: number, r: number) => void;
+      report(2, 0);
+      await tick();
+      expect([undo().disabled, redo().disabled]).toEqual([false, true]);
+      viewCalls.length = 0;
+      await fireEvent.click(undo());
+      report(1, 1);
+      await tick();
+      expect([undo().disabled, redo().disabled]).toEqual([false, false]);
+      await fireEvent.click(redo());
+      expect(viewCalls).toEqual(["edit:undo", "edit:redo"]);
+    });
+
+    it("a fresh edit starts with an empty history", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      setup("/r/a.ts");
+      await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      (views.get("edit")!.onhistory as (u: number, r: number) => void)(3, 0);
+      await tick();
+      await fireEvent.click(screen.getByTitle("Stop editing (Esc)"));
+      await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      expect(screen.getByTitle<HTMLButtonElement>(/^Undo/).disabled).toBe(true);
     });
   });
 });

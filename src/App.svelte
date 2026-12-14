@@ -12,7 +12,9 @@
   import Worktrees from "./lib/Worktrees.svelte";
   import { sessionProfile, Settings, upgradeSnapshot } from "./lib/settings.svelte";
   import {
+    createFile,
     editDone,
+    newWindow,
     loadState,
     setAppIcon,
     openRoot,
@@ -24,7 +26,7 @@
   } from "./lib/ipc";
   import { notifyUser, setBadge } from "./lib/notify";
   import { mark } from "./lib/perf";
-  import { basename } from "./lib/paths";
+  import { basename, dirname, relativeTo } from "./lib/paths";
   import { Reveal } from "./lib/reveal.svelte";
   import { mention, selectedLines } from "./lib/selection";
   import { parseSaved, sessionLabel, SessionStore } from "./lib/session-store.svelte";
@@ -68,9 +70,9 @@
   $effect(() => {
     if (agentEdit && selected !== agentEdit.path) untrack(() => finishEdit(agentEdit!.id));
   });
-  let settingsSection = $state<"general" | "sessions">("general");
+  let settingsSection = $state<"general" | "sessions" | "shortcuts">("general");
 
-  function openSettings(section: "general" | "sessions" = "general") {
+  function openSettings(section: "general" | "sessions" | "shortcuts" = "general") {
     settingsSection = section;
     showSettings = true;
   }
@@ -79,7 +81,12 @@
   /** Last selection made in the preview; kept when focus moves to a terminal. */
   let picked = $state<Selection | null>(null);
   let toast = $state<string | null>(null);
-  let menu = $state<{ x: number; y: number; path: string } | null>(null);
+  /** The tree's right-click menu: on a row (`path`), or on its empty area (`path` null). */
+  let menu = $state<{ x: number; y: number; path: string | null; dir: string } | null>(null);
+  /** The "new file" prompt: the folder it creates in, what's typed, and any error. */
+  let newFile = $state<{ dir: string; name: string; error: string | null } | null>(null);
+  /** Opens a file straight in the editor once it's shown (new files). */
+  let autoEdit = $state<{ path: string; n: number } | null>(null);
 
   store.onattention = (s, message) => {
     if (!settings.notifications) return;
@@ -193,10 +200,38 @@
   });
 
   function onTreeMenu(e: MouseEvent) {
+    if (!root) return;
     const row = (e.target as Element).closest<HTMLElement>("button.row");
-    if (!row?.title) return;
     e.preventDefault();
-    menu = { x: e.clientX, y: e.clientY, path: row.title };
+    if (!row?.title) {
+      menu = { x: e.clientX, y: e.clientY, path: null, dir: root };
+      return;
+    }
+    // Folders have aria-expanded; a file's new siblings go in its folder.
+    const dir = row.hasAttribute("aria-expanded") ? row.title : dirname(row.title);
+    menu = { x: e.clientX, y: e.clientY, path: row.title, dir };
+  }
+
+  /** Asks for a name for a new file in `dir` (default: the shown file's folder, else the root). */
+  function startNewFile(dir?: string) {
+    menu = null;
+    if (!root) return flash("Open a folder first");
+    newFile = { dir: dir ?? (selected && selected.startsWith(root) ? dirname(selected) : root), name: "", error: null };
+  }
+
+  async function createNewFile() {
+    const prompt = newFile;
+    const name = prompt?.name.trim();
+    if (!prompt || !name) return;
+    const sep = prompt.dir.includes("\\") ? "\\" : "/";
+    try {
+      const path = await createFile(`${prompt.dir}${sep}${name}`);
+      if (newFile === prompt) newFile = null;
+      openFile(path);
+      autoEdit = { path, n: (autoEdit?.n ?? 0) + 1 };
+    } catch (e) {
+      prompt.error = String(e).includes("exists") ? `${name} already exists` : String(e);
+    }
   }
 
   async function copy(text: string) {
@@ -230,6 +265,12 @@
     } else if (mod && e.code === "KeyB") {
       e.preventDefault();
       toggleTree();
+    } else if (mod && e.code === "KeyE") {
+      e.preventDefault();
+      if (selected && !preview?.beginEdit()) flash("This file can't be edited here");
+    } else if (mod && e.code === "KeyN") {
+      e.preventDefault();
+      startNewFile();
     }
   }
 
@@ -239,10 +280,18 @@
     appearance.setScale(settings.uiScale);
   }
 
+  /** The main window restores and saves its tabs; others (New Window) start empty. */
+  const isMain = getCurrentWindow().label === "main";
+
   async function restore() {
     await settings.load();
     mark("settings_loaded");
     applyAppearance();
+    if (!isMain) {
+      store.setCurrent(null);
+      ready = true;
+      return;
+    }
     let saved = null;
     try {
       saved = parseSaved(await loadState("sessions"));
@@ -267,7 +316,7 @@
   // Save open tabs (debounced) so they come back after a restart.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    if (!ready) return;
+    if (!ready || !isMain) return;
     const state = store.serialize();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => saveState("sessions", state).catch(() => {}), 300);
@@ -294,6 +343,8 @@
     });
     // The native macOS menu's "Settings…" item.
     const unlistenMenu = listen("open-settings", () => openSettings());
+    // The native macOS menu's File items.
+    const unlistenNewFile = listen("new-file", () => startNewFile());
     // Agents reporting status (POST /status) and asking to show a file (open_file).
     const unlistenStatus = listen<{ session: number; state: string; message: string | null }>(
       "agent-status",
@@ -349,7 +400,7 @@
       unlistenClose.then((f) => f());
       unlistenQuit.then((f) => f());
       clearInterval(timer);
-      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings, unlistenEdit]) {
+      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings, unlistenEdit, unlistenNewFile]) {
         u.then((f) => f());
       }
     };
@@ -394,7 +445,7 @@
   <!-- Hidden rather than unmounted, so expanded folders survive a toggle. -->
   <aside class="sidebar" class:hidden={treeHidden} style:width="{treeWidth}px" oncontextmenu={onTreeMenu}>
     <header class="bar">
-      <Workspaces {store} {root} onswitch={setRoot} onopen={pickFolder} />
+      <Workspaces {store} {root} onswitch={setRoot} onopen={pickFolder} onnewwindow={() => newWindow().catch(() => {})} />
       <button class="icon" onclick={toggleTree} title="Hide files ({treeKey})">{@render sidebarIcon()}</button>
     </header>
     <Worktrees {store} {root} onswitch={setRoot} />
@@ -430,6 +481,7 @@
           editFor={agentEdit}
           oneditdone={finishEdit}
           vim={settings.editorVim}
+          {autoEdit}
           {version}
           lines={highlight}
           mode={previewMode}
@@ -459,13 +511,48 @@
 
 {#if menu}
   <div class="ctx" role="menu" style:left="{menu.x}px" style:top="{menu.y}px">
-    <button role="menuitem" onclick={() => (sendToSession(menu!.path), (menu = null))}>
-      Send to session <kbd>{isMac ? "⌘L" : ""}</kbd>
+    <button role="menuitem" onclick={() => startNewFile(menu!.dir)}>
+      New file… <kbd>{isMac ? "⌘N" : "Ctrl+Shift+N"}</kbd>
     </button>
-    <button role="menuitem" onclick={() => copy(menu!.path)}>Copy path</button>
-    {#if root}
-      <button role="menuitem" onclick={() => copy(menu!.path.slice(root!.length + 1))}>Copy relative path</button>
+    {#if menu.path}
+      {@const path = menu.path}
+      <hr />
+      <button role="menuitem" onclick={() => (sendToSession(path), (menu = null))}>
+        Send to session <kbd>{isMac ? "⌘L" : ""}</kbd>
+      </button>
+      <button role="menuitem" onclick={() => copy(path)}>Copy path</button>
+      {#if root}
+        <button role="menuitem" onclick={() => copy(path.slice(root!.length + 1))}>Copy relative path</button>
+      {/if}
     {/if}
+  </div>
+{/if}
+
+{#if newFile}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="backdrop"
+    onclick={(e) => e.target === e.currentTarget && (newFile = null)}
+    onkeydown={(e) => e.key === "Escape" && (newFile = null)}
+  >
+    <form class="newfile" onsubmit={(e) => (e.preventDefault(), createNewFile())}>
+      <label for="newfile-name">
+        New file in <strong>{root && newFile.dir !== root ? relativeTo(root, newFile.dir) : basename(newFile.dir)}</strong>
+      </label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        id="newfile-name"
+        bind:value={newFile.name}
+        oninput={() => newFile && (newFile.error = null)}
+        placeholder="name.ts, or folder/name.ts"
+        autofocus
+        spellcheck="false"
+        autocapitalize="off"
+        autocomplete="off"
+      />
+      {#if newFile.error}<p class="error">{newFile.error}</p>{/if}
+      <p class="hint">Enter creates it and opens it for editing · Esc cancels</p>
+    </form>
   </div>
 {/if}
 
@@ -492,6 +579,61 @@
     margin-left: 6px;
     color: var(--muted);
     font: inherit;
+    font-size: calc(11px * var(--ui-scale));
+  }
+  .ctx hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 4px 0;
+  }
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 15vh;
+    background: rgba(0, 0, 0, 0.15);
+  }
+  .newfile {
+    width: min(420px, calc(100vw - 32px));
+    padding: 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+  }
+  .newfile label {
+    display: block;
+    margin-bottom: 8px;
+    color: var(--muted);
+  }
+  .newfile label strong {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .newfile input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 8px;
+    color: var(--fg);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-family: var(--mono);
+    outline: none;
+  }
+  .newfile input:focus {
+    border-color: var(--link);
+  }
+  .newfile .error {
+    margin: 8px 0 0;
+    color: var(--git-deleted);
+  }
+  .newfile .hint {
+    margin: 8px 0 0;
+    color: var(--muted);
     font-size: calc(11px * var(--ui-scale));
   }
   .ctx {

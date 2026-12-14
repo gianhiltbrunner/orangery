@@ -209,6 +209,27 @@ pub fn resolve_writable(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// Creates an empty file at `path` (and any missing folders on the way), if
+/// it lies inside `root`. Never replaces anything: an existing file or folder
+/// there is an error. Returns the new file's canonical path.
+pub fn create_file(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(Error::new(ErrorKind::PermissionDenied, "path must be absolute, without .."));
+    }
+    let name = path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no file name"))?;
+    // The deepest folder that exists must be inside the root (after following
+    // symlinks), so new folders can't be created outside it either.
+    let parent = path.parent().unwrap_or(path);
+    let existing = parent.ancestors().find(|a| a.exists()).unwrap_or(parent);
+    resolve_within(root, existing)?;
+    std::fs::create_dir_all(parent)?;
+    let dir = resolve_within(root, parent)?;
+    let file = dir.join(name);
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&file)?;
+    Ok(file)
+}
+
 pub type Watcher = Debouncer<RecommendedWatcher, NoCache>;
 
 /// How long changes are coalesced before the UI hears about them.
@@ -850,5 +871,47 @@ mod tests {
         fs::write(root.join("sub/seen.txt"), "x").unwrap();
         let all = collect_until(&rx, "seen.txt");
         assert!(!all.iter().any(|p| p.ends_with("b.bin")), "{all:?}");
+    }
+
+    #[test]
+    fn create_file_makes_new_files_and_folders_inside_root_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("open");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("old.txt"), "keep").unwrap();
+
+        assert_eq!(create_file(&root, &root.join("new.ts")).unwrap(), root.join("new.ts"));
+        assert_eq!(fs::read_to_string(root.join("new.ts")).unwrap(), "");
+        // Missing folders on the way are created.
+        assert_eq!(create_file(&root, &root.join("a/b/c.md")).unwrap(), root.join("a/b/c.md"));
+        assert!(root.join("a/b").is_dir());
+
+        // Never replaces anything.
+        let e = create_file(&root, &root.join("old.txt")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "keep");
+        assert!(create_file(&root, &root.join("a")).is_err());
+
+        // Outside the root, through .., relative or nameless: refused, nothing made.
+        for bad in [base.join("x.txt"), root.join("../y.txt"), PathBuf::from("rel.txt"), base.join("z/new.txt")] {
+            assert!(create_file(&root, &bad).is_err(), "{bad:?}");
+        }
+        assert!(!base.join("x.txt").exists() && !base.join("y.txt").exists() && !base.join("z").exists());
+        assert!(create_file(&root, &root).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_file_doesnt_follow_symlinks_out_of_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (root, outside) = (base.join("open"), base.join("outside"));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        assert!(create_file(&root, &root.join("link/x.txt")).is_err());
+        assert!(create_file(&root, &root.join("link/sub/x.txt")).is_err());
+        assert!(!outside.join("x.txt").exists() && !outside.join("sub").exists());
     }
 }

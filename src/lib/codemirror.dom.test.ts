@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEditor, type EditorActions } from "./codemirror";
+import { createEditor, redo, undo, type EditorActions } from "./codemirror";
 
 const views: { destroy(): void }[] = [];
 afterEach(() => {
@@ -12,10 +12,15 @@ function editor(opts: { vim?: boolean; path?: string } = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const onChange = vi.fn();
+  const onHistory = vi.fn();
   const actions = { save: vi.fn(), quit: vi.fn() } satisfies EditorActions;
-  const view = createEditor(host, "one\ntwo\nthree", onChange, opts.path ?? "/r/a.ts", { vim: opts.vim, actions });
+  const view = createEditor(host, "one\ntwo\nthree", onChange, opts.path ?? "/r/a.ts", {
+    vim: opts.vim,
+    actions,
+    onHistory,
+  });
   views.push(view);
-  return { view, onChange, actions };
+  return { view, onChange, onHistory, actions };
 }
 
 /** Runs an ex command (`:w`) through the vim engine in `view`. */
@@ -98,5 +103,18 @@ describe("editor", () => {
     const txt = editor({ path: "/r/notes.txt" });
     await new Promise((r) => setTimeout(r, 50));
     expect(txt.view.state.facet(language)).toBeNull();
+  });
+
+  it("undo and redo walk the history and report it", () => {
+    const { view, onHistory, onChange } = editor({ path: "/r/notes.txt" });
+    view.dispatch({ changes: { from: 0, insert: "zero\n" }, userEvent: "input" });
+    expect(onHistory).toHaveBeenLastCalledWith(1, 0);
+    undo(view);
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
+    expect(onHistory).toHaveBeenLastCalledWith(0, 1);
+    redo(view);
+    expect(view.state.doc.toString()).toBe("zero\none\ntwo\nthree");
+    expect(onHistory).toHaveBeenLastCalledWith(1, 0);
+    expect(onChange).toHaveBeenLastCalledWith("zero\none\ntwo\nthree");
   });
 });

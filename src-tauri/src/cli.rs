@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     impl mcp::Host for Host {
-        fn selection(&self) -> Option<mcp::Selection> {
+        fn selection(&self, _: &mcp::Client) -> Option<mcp::Selection> {
             self.selection.lock().unwrap().clone()
         }
         fn open_file(&self, _: &mcp::Client, path: &Path, line: Option<u32>, end: Option<u32>, diff: bool) {
@@ -1056,7 +1056,7 @@ mod tests {
         let host = Arc::new(Host::default());
         let registry = Arc::new(mcp::Registry::default());
         let port = mcp::serve(registry.clone(), host.clone()).unwrap();
-        let token = registry.register(mcp::Client { session: 7, folder: folder.to_path_buf() });
+        let token = registry.register(mcp::Client { session: 7, folder: folder.to_path_buf(), window: "main".into() });
         let env = Env {
             url: Some(format!("http://127.0.0.1:{port}/mcp")),
             token: Some(token),

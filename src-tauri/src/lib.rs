@@ -22,18 +22,22 @@ use tauri::{Emitter, Manager, State};
 /// Largest text file the preview reads in full.
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
+/// Everything is per window (by label): each window has its own open folder,
+/// watcher, preview selection and terminals.
 #[derive(Default)]
 struct AppState {
-    root: Mutex<Option<PathBuf>>,
-    watcher: Mutex<Option<fs::Watcher>>,
+    roots: Mutex<HashMap<String, PathBuf>>,
+    watchers: Mutex<HashMap<String, fs::Watcher>>,
     ptys: pty::PtyManager,
     mcp: Arc<mcp::Registry>,
     agents: OnceLock<agents::Agents>,
-    /// MCP token of each PTY, revoked when it ends.
-    tokens: Mutex<HashMap<u32, String>>,
-    selection: Arc<Mutex<Option<mcp::Selection>>>,
+    /// Each PTY's MCP token (revoked when it ends) and window.
+    tokens: Mutex<HashMap<u32, (String, String)>>,
+    selections: Arc<Mutex<HashMap<String, mcp::Selection>>>,
     /// Reloads settings.json when the CLI (or a hand edit) changes it.
     settings_watcher: Mutex<Option<fs::Watcher>>,
+    /// Windows that still have to agree to quitting (unsaved edits ask first).
+    quitting: Mutex<std::collections::HashSet<String>>,
     /// Files opened by `pitwall edit`, by edit id: they may be outside the
     /// open folder, so each grants the preview that one file until it's done.
     edits: Arc<Edits>,
@@ -42,55 +46,77 @@ struct AppState {
 #[derive(Default)]
 struct Edits {
     next: std::sync::atomic::AtomicU64,
-    open: Mutex<HashMap<u64, (PathBuf, tokio::sync::oneshot::Sender<()>)>>,
+    /// By id: the file, the window showing it, and who waits for it.
+    open: Mutex<HashMap<u64, (PathBuf, String, tokio::sync::oneshot::Sender<()>)>>,
 }
 
 impl Edits {
-    fn start(&self, path: &Path, done: tokio::sync::oneshot::Sender<()>) -> u64 {
+    fn start(&self, path: &Path, window: &str, done: tokio::sync::oneshot::Sender<()>) -> u64 {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.open.lock().unwrap().insert(id, (path.to_path_buf(), done));
+        self.open.lock().unwrap().insert(id, (path.to_path_buf(), window.to_owned(), done));
         id
     }
 
     /// Ends an edit, letting a waiting `pitwall edit --wait` return.
     fn finish(&self, id: u64) {
-        if let Some((_, done)) = self.open.lock().unwrap().remove(&id) {
+        if let Some((_, _, done)) = self.open.lock().unwrap().remove(&id) {
             let _ = done.send(());
+        }
+    }
+
+    /// Ends the edits shown in `window` (all of them for `None`).
+    fn finish_window(&self, window: Option<&str>) {
+        let ids: Vec<u64> = self
+            .open
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (_, w, _))| window.is_none_or(|win| w == win))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.finish(id);
         }
     }
 
     /// `path` if an open edit granted it (exact file, after canonicalizing).
     fn granted(&self, path: &Path) -> Option<PathBuf> {
         let path = dunce::canonicalize(path).ok()?;
-        self.open.lock().unwrap().values().any(|(p, _)| *p == path).then_some(path)
+        self.open.lock().unwrap().values().any(|(p, _, _)| *p == path).then_some(path)
     }
 }
 
 impl AppState {
-    /// The open folder; file commands fail until one is opened.
-    fn root(&self) -> Result<PathBuf, String> {
-        self.root.lock().unwrap().clone().ok_or_else(|| "no folder open".into())
+    /// The window's open folder; file commands fail until one is opened.
+    fn root(&self, window: &str) -> Result<PathBuf, String> {
+        self.roots.lock().unwrap().get(window).cloned().ok_or_else(|| "no folder open".into())
     }
 
-    fn list_dir(&self, path: &str) -> Result<Vec<fs::Entry>, String> {
-        let dir = fs::resolve_within(&self.root()?, Path::new(path)).map_err(err)?;
+    fn list_dir(&self, window: &str, path: &str) -> Result<Vec<fs::Entry>, String> {
+        let dir = fs::resolve_within(&self.root(window)?, Path::new(path)).map_err(err)?;
         fs::list_dir(&dir).map_err(err)
     }
 
     // Files can also come from the repository's other work trees (see
     // `git::within_repo`): agents often work in one next to the open folder.
-    fn read_text(&self, path: &str) -> Result<fs::TextFile, String> {
+    fn read_text(&self, window: &str, path: &str) -> Result<fs::TextFile, String> {
         let file = match self.edits.granted(Path::new(path)) {
             Some(file) => file,
-            None => git::within_repo(&self.root()?, Path::new(path), fs::resolve_within).map_err(err)?.1,
+            None => git::within_repo(&self.root(window)?, Path::new(path), fs::resolve_within).map_err(err)?.1,
         };
         fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
     }
 
-    fn write_text(&self, path: &str, contents: &str, expected: Option<&str>) -> Result<fs::WriteResult, String> {
+    fn write_text(
+        &self,
+        window: &str,
+        path: &str,
+        contents: &str,
+        expected: Option<&str>,
+    ) -> Result<fs::WriteResult, String> {
         let file = match self.edits.granted(Path::new(path)) {
             Some(file) => file,
-            None => git::within_repo(&self.root()?, Path::new(path), fs::resolve_writable).map_err(err)?.1,
+            None => git::within_repo(&self.root(window)?, Path::new(path), fs::resolve_writable).map_err(err)?.1,
         };
         if file.is_dir() {
             return Err("is a directory".into());
@@ -98,13 +124,14 @@ impl AppState {
         fs::write_text(&file, contents, expected).map_err(err)
     }
 
-    /// Records the MCP token of PTY `id` so [`Self::end_pty`] can revoke it.
-    fn track_token(&self, id: u32, token: String) {
-        self.tokens.lock().unwrap().insert(id, token);
+    /// Records PTY `id`'s MCP token and window, so [`Self::end_pty`] can
+    /// revoke it and [`end_window`] can find it.
+    fn track_token(&self, id: u32, token: String, window: &str) {
+        self.tokens.lock().unwrap().insert(id, (token, window.to_owned()));
     }
 
     fn end_pty(&self, id: u32) {
-        if let Some(token) = self.tokens.lock().unwrap().remove(&id) {
+        if let Some((token, _)) = self.tokens.lock().unwrap().remove(&id) {
             self.mcp.unregister(&token);
             if let Some(a) = self.agents.get() {
                 a.end_session(&token);
@@ -114,20 +141,22 @@ impl AppState {
 }
 
 /// What MCP tool calls and status reports do: they reach the UI as events.
+/// Events go to the window of the session they're about.
 struct AppHost {
     app: tauri::AppHandle,
-    selection: Arc<Mutex<Option<mcp::Selection>>>,
+    selections: Arc<Mutex<HashMap<String, mcp::Selection>>>,
     edits: Arc<Edits>,
 }
 
 impl mcp::Host for AppHost {
-    fn selection(&self) -> Option<mcp::Selection> {
-        self.selection.lock().unwrap().clone()
+    fn selection(&self, client: &mcp::Client) -> Option<mcp::Selection> {
+        self.selections.lock().unwrap().get(&client.window).cloned()
     }
 
     fn open_file(&self, client: &mcp::Client, path: &Path, line: Option<u32>, end_line: Option<u32>, diff: bool) {
         let mode = if diff { "diff" } else { "file" };
-        let _ = self.app.emit(
+        let _ = self.app.emit_to(
+            client.window.as_str(),
             "agent-open-file",
             serde_json::json!({
                 "session": client.session, "path": path, "line": line, "endLine": end_line, "mode": mode
@@ -136,15 +165,17 @@ impl mcp::Host for AppHost {
     }
 
     fn edit_file(&self, client: &mcp::Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
-        let id = self.edits.start(path, done);
-        let sent = self.app.emit("agent-edit-file", serde_json::json!({ "session": client.session, "path": path, "id": id }));
+        let id = self.edits.start(path, &client.window, done);
+        let event = serde_json::json!({ "session": client.session, "path": path, "id": id });
+        let sent = self.app.emit_to(client.window.as_str(), "agent-edit-file", event);
         if sent.is_err() {
             self.edits.finish(id);
         }
     }
 
     fn status(&self, client: &mcp::Client, state: &str, message: Option<&str>) {
-        let _ = self.app.emit(
+        let _ = self.app.emit_to(
+            client.window.as_str(),
             "agent-status",
             serde_json::json!({ "session": client.session, "state": state, "message": message }),
         );
@@ -182,57 +213,67 @@ fn session_cwd(cwd: Option<&str>, home: Option<PathBuf>) -> PathBuf {
 /// and changes inside it are emitted as `fs-changed` (plus `git-changed` for
 /// commits, staging and checkouts).
 #[tauri::command]
-fn open_root(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
+fn open_root(window: tauri::Window, state: State<AppState>, path: String) -> Result<String, String> {
     let root = canonical_dir(&path)?;
-    let (emitter, git_emitter) = (app.clone(), app.clone());
+    let label = window.label().to_owned();
+    let (emitter, git_emitter, to, git_to) = (window.clone(), window.clone(), label.clone(), label.clone());
     let watcher = fs::watch(
         &root,
         move |paths| {
-            let _ = emitter.emit("fs-changed", paths);
+            let _ = emitter.emit_to(to.as_str(), "fs-changed", paths);
         },
         move || {
-            let _ = git_emitter.emit("git-changed", ());
+            let _ = git_emitter.emit_to(git_to.as_str(), "git-changed", ());
         },
     )
     .map_err(err)?;
-    *state.watcher.lock().unwrap() = Some(watcher);
+    state.watchers.lock().unwrap().insert(label.clone(), watcher);
     let shown = root.to_string_lossy().into_owned();
-    *state.root.lock().unwrap() = Some(root);
+    state.roots.lock().unwrap().insert(label, root);
     Ok(shown)
 }
 
 #[tauri::command]
-fn list_dir(state: State<AppState>, path: String) -> Result<Vec<fs::Entry>, String> {
-    state.list_dir(&path)
+fn list_dir(window: tauri::Window, state: State<AppState>, path: String) -> Result<Vec<fs::Entry>, String> {
+    state.list_dir(window.label(), &path)
 }
 
 #[tauri::command]
-fn read_text(state: State<AppState>, path: String) -> Result<fs::TextFile, String> {
-    state.read_text(&path)
+fn read_text(window: tauri::Window, state: State<AppState>, path: String) -> Result<fs::TextFile, String> {
+    state.read_text(window.label(), &path)
+}
+
+/// Creates an empty file (and missing folders) inside the open folder; never
+/// replaces anything. Returns its path.
+#[tauri::command]
+fn create_file(window: tauri::Window, state: State<AppState>, path: String) -> Result<String, String> {
+    let file = fs::create_file(&state.root(window.label())?, Path::new(&path)).map_err(err)?;
+    Ok(file.to_string_lossy().into_owned())
 }
 
 /// Saves an edit from the preview. `expected` is the token from `read_text`;
 /// `None` overwrites whatever is on disk.
 #[tauri::command]
 fn write_text(
+    window: tauri::Window,
     state: State<AppState>,
     path: String,
     contents: String,
     expected: Option<String>,
 ) -> Result<fs::WriteResult, String> {
-    state.write_text(&path, &contents, expected.as_deref())
+    state.write_text(window.label(), &path, &contents, expected.as_deref())
 }
 
 /// Uncommitted changes in the open folder. Git runs off the main thread.
 #[tauri::command]
-async fn git_status(state: State<'_, AppState>) -> Result<Vec<git::Change>, String> {
-    let root = state.root()?;
+async fn git_status(window: tauri::Window, state: State<'_, AppState>) -> Result<Vec<git::Change>, String> {
+    let root = state.root(window.label())?;
     tauri::async_runtime::spawn_blocking(move || git::status(&root)).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
-async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::FileDiff, String> {
-    let root = state.root()?;
+async fn file_diff(window: tauri::Window, state: State<'_, AppState>, path: String) -> Result<git::FileDiff, String> {
+    let root = state.root(window.label())?;
     tauri::async_runtime::spawn_blocking(move || {
         let (root, file) = git::within_repo(&root, &PathBuf::from(path), git::resolve_within)?;
         git::file_diff(&root, &file, MAX_TEXT_BYTES as u64)
@@ -244,8 +285,8 @@ async fn file_diff(state: State<'_, AppState>, path: String) -> Result<git::File
 
 /// The open folder's repository's work trees, for the worktree switcher.
 #[tauri::command]
-async fn git_worktrees(state: State<'_, AppState>) -> Result<Vec<git::Worktree>, String> {
-    let root = state.root()?;
+async fn git_worktrees(window: tauri::Window, state: State<'_, AppState>) -> Result<Vec<git::Worktree>, String> {
+    let root = state.root(window.label())?;
     tauri::async_runtime::spawn_blocking(move || git::list_worktrees(&root)).await.map_err(err)
 }
 
@@ -288,10 +329,29 @@ fn resolve_folder(path: String) -> Result<String, String> {
     Ok(dunce::canonicalize(PathBuf::from(path)).map_err(err)?.to_string_lossy().into_owned())
 }
 
-/// Quits after the frontend confirmed nothing unsaved is lost.
+/// A window agrees to quit (nothing unsaved, or the user said discard). The
+/// app quits once every window asked has agreed, so a window without edits
+/// can't quit while another still asks about its unsaved changes.
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
-    app.exit(0);
+fn quit_app(app: tauri::AppHandle, window: tauri::Window, state: State<AppState>) {
+    if agree_to_quit(&state, window.label()) {
+        app.exit(0);
+    }
+}
+
+/// Records `window`'s agreement; true once no window is left to ask.
+fn agree_to_quit(state: &AppState, window: &str) -> bool {
+    let mut waiting = state.quitting.lock().unwrap();
+    waiting.remove(window);
+    waiting.is_empty()
+}
+
+/// Asks every window whether it may quit (see [`quit_app`]).
+#[cfg(target_os = "macos")]
+fn request_quit(app: &tauri::AppHandle) {
+    let labels: std::collections::HashSet<String> = app.webview_windows().into_keys().collect();
+    *app.state::<AppState>().quitting.lock().unwrap() = labels;
+    let _ = app.emit("quit-requested", ());
 }
 
 /// Light or dark Dock icon, following the theme's scheme (macOS only).
@@ -309,8 +369,12 @@ fn edit_done(state: State<AppState>, id: u64) {
 
 /// The user's current preview selection, for the `get_selection` tool.
 #[tauri::command]
-fn set_selection(state: State<AppState>, selection: Option<mcp::Selection>) {
-    *state.selection.lock().unwrap() = selection;
+fn set_selection(window: tauri::Window, state: State<AppState>, selection: Option<mcp::Selection>) {
+    let mut all = state.selections.lock().unwrap();
+    match selection {
+        Some(s) => all.insert(window.label().to_owned(), s),
+        None => all.remove(window.label()),
+    };
 }
 
 /// Starts a shell for UI session `session` in `cwd` (its folder), or the home
@@ -318,6 +382,7 @@ fn set_selection(state: State<AppState>, selection: Option<mcp::Selection>) {
 #[tauri::command]
 fn pty_spawn(
     app: tauri::AppHandle,
+    window: tauri::Window,
     state: State<AppState>,
     session: u32,
     tab_id: Option<String>,
@@ -327,7 +392,8 @@ fn pty_spawn(
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
-    let token = state.mcp.register(mcp::Client { session, folder: cwd.clone() });
+    let label = window.label().to_owned();
+    let token = state.mcp.register(mcp::Client { session, folder: cwd.clone(), window: label.clone() });
     let mut env = match state.agents.get() {
         Some(a) => a.session_env(&token).map_err(err)?,
         None => vec![],
@@ -348,8 +414,12 @@ fn pty_spawn(
             },
             move || {
                 if let Some(id) = exit_id.get() {
-                    app.state::<AppState>().end_pty(*id);
-                    let _ = app.emit("pty-exit", *id);
+                    let state = app.state::<AppState>();
+                    let window = state.tokens.lock().unwrap().get(id).map(|(_, w)| w.clone());
+                    state.end_pty(*id);
+                    if let Some(window) = window {
+                        let _ = app.emit_to(window.as_str(), "pty-exit", *id);
+                    }
                 }
             },
         );
@@ -360,7 +430,7 @@ fn pty_spawn(
             return Err(err(e));
         }
     };
-    state.track_token(id, token);
+    state.track_token(id, token, &label);
     let _ = id_cell.set(id);
     Ok(id)
 }
@@ -381,17 +451,32 @@ fn pty_kill(state: State<AppState>, id: u32) {
     state.end_pty(id);
 }
 
-/// Kills every PTY and revokes its MCP token.
+/// Kills every PTY and revokes its MCP token (quitting).
 fn end_all(state: &AppState) {
     state.ptys.kill_all();
     let ids: Vec<u32> = state.tokens.lock().unwrap().keys().copied().collect();
     for id in ids {
         state.end_pty(id);
     }
-    // The page that showed them is gone: let waiting `pitwall edit`s return.
-    let edits: Vec<u64> = state.edits.open.lock().unwrap().keys().copied().collect();
-    for id in edits {
-        state.edits.finish(id);
+    // The pages that showed them are gone: let waiting `pitwall edit`s return.
+    state.edits.finish_window(None);
+}
+
+/// Ends what `window` ran: its PTYs and their tokens, and its edits. On a
+/// page reload the frontend's handles are gone, so these would be orphaned.
+/// `closed`: the window is gone, so its folder, watcher and selection go too.
+fn end_window(state: &AppState, window: &str, closed: bool) {
+    let ids: Vec<u32> =
+        state.tokens.lock().unwrap().iter().filter(|(_, (_, w))| w == window).map(|(id, _)| *id).collect();
+    for id in ids {
+        state.ptys.kill(id);
+        state.end_pty(id);
+    }
+    state.edits.finish_window(Some(window));
+    if closed {
+        state.roots.lock().unwrap().remove(window);
+        state.watchers.lock().unwrap().remove(window);
+        state.selections.lock().unwrap().remove(window);
     }
 }
 
@@ -415,7 +500,45 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         let quit = MenuItem::with_id(app, "quit", format!("Quit {}", app.package_info().name), true, Some("CmdOrCtrl+Q"))?;
         app_menu.append(&quit)?;
     }
+    // File menu (the default's second): New File and New Window on top.
+    if let Some(MenuItemKind::Submenu(file)) = menu.items()?.into_iter().nth(1) {
+        let new_file = MenuItem::with_id(app, "new-file", "New File…", true, Some("CmdOrCtrl+N"))?;
+        let new_window = MenuItem::with_id(app, "new-window", "New Window", true, Some("CmdOrCtrl+Shift+N"))?;
+        file.insert(&new_file, 0)?;
+        file.insert(&new_window, 1)?;
+        file.insert(&PredefinedMenuItem::separator(app)?, 2)?;
+    }
     Ok(menu)
+}
+
+/// Sends a menu command to the focused window (else the main one).
+#[cfg(target_os = "macos")]
+fn emit_to_focused(app: &tauri::AppHandle, event: &str) {
+    let windows = app.webview_windows();
+    let label = windows
+        .iter()
+        .find(|(_, w)| w.is_focused().unwrap_or(false))
+        .map(|(l, _)| l.clone())
+        .unwrap_or_else(|| "main".into());
+    let _ = app.emit_to(label.as_str(), event, ());
+}
+
+/// Opens another window ("win-2", "win-3", ...) like the main one: its own
+/// folder and session tabs, which aren't restored after a restart.
+fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let mut config = app.config().app.windows.first().cloned().unwrap_or_default();
+    let taken = app.webview_windows();
+    let n = (2..).find(|n| !taken.contains_key(&format!("win-{n}"))).unwrap_or(2);
+    config.label = format!("win-{n}");
+    config.title = format!("{} ({n})", config.title);
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn new_window(app: tauri::AppHandle) -> Result<(), String> {
+    open_window(&app).map_err(err)
 }
 
 /// The window from tauri.conf.json (created here rather than by Tauri, so a
@@ -452,13 +575,14 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu).on_menu_event(|app, event| {
         match event.id().as_ref() {
-            "settings" => {
-                let _ = app.emit("open-settings", ());
+            // Menu items act on the focused window.
+            "settings" => emit_to_focused(app, "open-settings"),
+            "new-file" => emit_to_focused(app, "new-file"),
+            "new-window" => {
+                let _ = open_window(app);
             }
             // The frontend checks for unsaved edits, then calls `quit_app`.
-            "quit" => {
-                let _ = app.emit("quit-requested", ());
-            }
+            "quit" => request_quit(app),
             _ => {}
         }
     });
@@ -474,7 +598,7 @@ pub fn run() {
             let state = app.state::<AppState>();
             let host = Arc::new(AppHost {
                 app: app.handle().clone(),
-                selection: state.selection.clone(),
+                selections: state.selections.clone(),
                 edits: state.edits.clone(),
             });
             // Agents still work as plain terminals if the server can't start.
@@ -504,7 +628,8 @@ pub fn run() {
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, |ctx, request, responder| {
-            let root = ctx.app_handle().state::<AppState>().root.lock().unwrap().clone();
+            // Each window's previews read from its own folder.
+            let root = ctx.app_handle().state::<AppState>().roots.lock().unwrap().get(ctx.webview_label()).cloned();
             let path = request.uri().path().to_owned();
             // File reads stay off the webview's thread.
             std::thread::spawn(move || responder.respond(protocol::serve(root.as_deref(), &path)));
@@ -512,7 +637,7 @@ pub fn run() {
         // A reload drops the frontend's handles, so its PTYs would be orphaned.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
-                end_all(&webview.state::<AppState>());
+                end_window(&webview.state::<AppState>(), webview.label(), false);
             } else {
                 perf::mark("page_loaded");
             }
@@ -522,10 +647,12 @@ pub fn run() {
             list_dir,
             read_text,
             write_text,
+            create_file,
             git_status,
             file_diff,
             git_worktrees,
             edit_done,
+            new_window,
             set_app_icon,
             load_state,
             save_state,
@@ -541,10 +668,19 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                end_all(&app.state::<AppState>());
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => end_all(&app.state::<AppState>()),
+            // A closed window's terminals, edits and folder go with it.
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
+                let state = app.state::<AppState>();
+                end_window(&state, &label, true);
+                // Closed while quitting: one less window to wait for.
+                let was_waiting = state.quitting.lock().unwrap().contains(&label);
+                if was_waiting && agree_to_quit(&state, &label) {
+                    app.exit(0);
+                }
             }
+            _ => {}
         });
 }
 
@@ -554,7 +690,7 @@ mod tests {
 
     fn opened(root: &Path) -> AppState {
         let state = AppState::default();
-        *state.root.lock().unwrap() = Some(canonical_dir(&root.to_string_lossy()).unwrap());
+        state.roots.lock().unwrap().insert("main".into(), canonical_dir(&root.to_string_lossy()).unwrap());
         state
     }
 
@@ -565,9 +701,9 @@ mod tests {
     #[test]
     fn file_commands_need_an_open_folder() {
         let state = AppState::default();
-        assert_eq!(state.list_dir("/").unwrap_err(), "no folder open");
-        assert_eq!(state.read_text("/x").unwrap_err(), "no folder open");
-        assert_eq!(state.write_text("/x", "", None).unwrap_err(), "no folder open");
+        assert_eq!(state.list_dir("main", "/").unwrap_err(), "no folder open");
+        assert_eq!(state.read_text("main", "/x").unwrap_err(), "no folder open");
+        assert_eq!(state.write_text("main", "/x", "", None).unwrap_err(), "no folder open");
     }
 
     #[test]
@@ -580,18 +716,18 @@ mod tests {
         std::fs::write(base.join("secret.txt"), "no").unwrap();
         let state = opened(&root);
 
-        assert_eq!(state.list_dir(&s(root.clone())).unwrap().len(), 2);
-        assert_eq!(state.read_text(&s(root.join("a.txt"))).unwrap().text, "hi");
-        assert!(state.list_dir(&s(base.clone())).is_err());
-        assert!(state.read_text(&s(base.join("secret.txt"))).is_err());
-        assert!(state.read_text(&s(root.join("../secret.txt"))).is_err());
-        assert!(state.write_text(&s(base.join("secret.txt")), "x", None).is_err());
-        assert!(state.write_text(&s(base.join("new.txt")), "x", None).is_err());
+        assert_eq!(state.list_dir("main", &s(root.clone())).unwrap().len(), 2);
+        assert_eq!(state.read_text("main", &s(root.join("a.txt"))).unwrap().text, "hi");
+        assert!(state.list_dir("main", &s(base.clone())).is_err());
+        assert!(state.read_text("main", &s(base.join("secret.txt"))).is_err());
+        assert!(state.read_text("main", &s(root.join("../secret.txt"))).is_err());
+        assert!(state.write_text("main", &s(base.join("secret.txt")), "x", None).is_err());
+        assert!(state.write_text("main", &s(base.join("new.txt")), "x", None).is_err());
         assert_eq!(std::fs::read_to_string(base.join("secret.txt")).unwrap(), "no");
         assert!(!base.join("new.txt").exists());
 
-        assert!(matches!(state.write_text(&s(root.join("sub/new.txt")), "x", None), Ok(fs::WriteResult::Saved { .. })));
-        assert_eq!(state.write_text(&s(root.join("sub")), "x", None).unwrap_err(), "is a directory");
+        assert!(matches!(state.write_text("main", &s(root.join("sub/new.txt")), "x", None), Ok(fs::WriteResult::Saved { .. })));
+        assert_eq!(state.write_text("main", &s(root.join("sub")), "x", None).unwrap_err(), "is a directory");
         assert!(root.join("sub").is_dir());
     }
 
@@ -603,18 +739,18 @@ mod tests {
         std::fs::write(wt.join("plan.md"), "# Plan").unwrap();
         let state = opened(&root);
 
-        assert_eq!(state.read_text(&s(wt.join("plan.md"))).unwrap().text, "# Plan");
-        assert_eq!(state.read_text(&s(wt.join("a.txt"))).unwrap().text, "main");
-        assert_eq!(state.read_text(&s(root.join("../repo-wt/plan.md"))).unwrap().text, "# Plan");
+        assert_eq!(state.read_text("main", &s(wt.join("plan.md"))).unwrap().text, "# Plan");
+        assert_eq!(state.read_text("main", &s(wt.join("a.txt"))).unwrap().text, "main");
+        assert_eq!(state.read_text("main", &s(root.join("../repo-wt/plan.md"))).unwrap().text, "# Plan");
 
-        let token = state.read_text(&s(wt.join("plan.md"))).unwrap().token;
+        let token = state.read_text("main", &s(wt.join("plan.md"))).unwrap().token;
         assert!(matches!(
-            state.write_text(&s(wt.join("plan.md")), "# Plan v2", Some(&token)),
+            state.write_text("main", &s(wt.join("plan.md")), "# Plan v2", Some(&token)),
             Ok(fs::WriteResult::Saved { .. })
         ));
         assert_eq!(std::fs::read_to_string(wt.join("plan.md")).unwrap(), "# Plan v2");
         // A file the agent deleted can be saved again, in place.
-        assert!(state.write_text(&s(wt.join("docs-new.md")), "x", None).is_ok());
+        assert!(state.write_text("main", &s(wt.join("docs-new.md")), "x", None).is_ok());
         assert!(wt.join("docs-new.md").is_file());
     }
 
@@ -622,25 +758,25 @@ mod tests {
     fn other_folders_next_to_the_repository_stay_closed() {
         let (_tmp, root, wt, other) = crate::git::testing::repo_and_worktree();
         let state = opened(&root);
-        assert!(state.read_text(&s(other.join("secret.txt"))).is_err());
-        assert!(state.write_text(&s(other.join("secret.txt")), "x", None).is_err());
-        assert!(state.write_text(&s(other.join("new.txt")), "x", None).is_err());
+        assert!(state.read_text("main", &s(other.join("secret.txt"))).is_err());
+        assert!(state.write_text("main", &s(other.join("secret.txt")), "x", None).is_err());
+        assert!(state.write_text("main", &s(other.join("new.txt")), "x", None).is_err());
         assert_eq!(std::fs::read_to_string(other.join("secret.txt")).unwrap(), "no");
         assert!(!other.join("new.txt").exists());
         // The tree shows the open folder only, not the work tree.
-        assert!(state.list_dir(&s(wt.clone())).is_err());
-        assert!(state.list_dir(&s(root.clone())).is_ok());
+        assert!(state.list_dir("main", &s(wt.clone())).is_err());
+        assert!(state.list_dir("main", &s(root.clone())).is_ok());
         // `..` in a path to write is refused outright, even into a work tree.
-        assert!(state.write_text(&s(root.join("../repo-wt/x.txt")), "x", None).is_err());
+        assert!(state.write_text("main", &s(root.join("../repo-wt/x.txt")), "x", None).is_err());
     }
 
     #[test]
     fn worktree_access_follows_the_open_folder() {
         let (_tmp, root, wt, other) = crate::git::testing::repo_and_worktree();
         let state = opened(&other);
-        assert!(state.read_text(&s(wt.join("a.txt"))).is_err());
-        *state.root.lock().unwrap() = Some(canonical_dir(&s(root.clone())).unwrap());
-        assert!(state.read_text(&s(wt.join("a.txt"))).is_ok());
+        assert!(state.read_text("main", &s(wt.join("a.txt"))).is_err());
+        state.roots.lock().unwrap().insert("main".into(), canonical_dir(&s(root.clone())).unwrap());
+        assert!(state.read_text("main", &s(wt.join("a.txt"))).is_ok());
     }
 
     #[test]
@@ -652,10 +788,10 @@ mod tests {
             std::fs::write(base.join(d).join("f.txt"), d).unwrap();
         }
         let state = opened(&base.join("one"));
-        assert!(state.read_text(&s(base.join("one/f.txt"))).is_ok());
-        *state.root.lock().unwrap() = Some(canonical_dir(&s(base.join("two"))).unwrap());
-        assert!(state.read_text(&s(base.join("one/f.txt"))).is_err());
-        assert_eq!(state.read_text(&s(base.join("two/f.txt"))).unwrap().text, "two");
+        assert!(state.read_text("main", &s(base.join("one/f.txt"))).is_ok());
+        state.roots.lock().unwrap().insert("main".into(), canonical_dir(&s(base.join("two"))).unwrap());
+        assert!(state.read_text("main", &s(base.join("one/f.txt"))).is_err());
+        assert_eq!(state.read_text("main", &s(base.join("two/f.txt"))).unwrap().text, "two");
     }
 
     #[test]
@@ -698,13 +834,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let state = AppState::default();
         let _ = state.agents.set(agents::Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), tmp.path()).unwrap());
-        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into() });
-        let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into() });
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into() });
+        let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into(), window: "main".into() });
         let env = state.agents.get().unwrap().session_env(&token).unwrap();
         let config = PathBuf::from(&env.iter().find(|(k, _)| k == "PITWALL_MCP_CONFIG").unwrap().1);
         assert!(config.is_file());
-        state.track_token(7, token.clone());
-        state.track_token(8, other.clone());
+        state.track_token(7, token.clone(), "main");
+        state.track_token(8, other.clone(), "main");
 
         state.end_pty(7);
         assert!(state.mcp.get(&token).is_none());
@@ -720,9 +856,9 @@ mod tests {
     fn end_all_revokes_every_token() {
         let state = AppState::default();
         let tokens: Vec<String> =
-            (1..=3).map(|i| state.mcp.register(mcp::Client { session: i, folder: "/".into() })).collect();
+            (1..=3).map(|i| state.mcp.register(mcp::Client { session: i, folder: "/".into(), window: "main".into() })).collect();
         for (i, t) in tokens.iter().enumerate() {
-            state.track_token(i as u32, t.clone());
+            state.track_token(i as u32, t.clone(), "main");
         }
         end_all(&state);
         assert!(tokens.iter().all(|t| state.mcp.get(t).is_none()));
@@ -738,22 +874,22 @@ mod tests {
         std::fs::write(&msg, "wip").unwrap();
         std::fs::write(base.join("other.txt"), "no").unwrap();
         let state = opened(&base.join("open"));
-        assert!(state.read_text(&s(msg.clone())).is_err());
+        assert!(state.read_text("main", &s(msg.clone())).is_err());
 
         let (done, mut finished) = tokio::sync::oneshot::channel();
-        let id = state.edits.start(&msg, done);
-        assert_eq!(state.read_text(&s(msg.clone())).unwrap().text, "wip");
+        let id = state.edits.start(&msg, "main", done);
+        assert_eq!(state.read_text("main", &s(msg.clone())).unwrap().text, "wip");
         // Through another spelling of the same file, too.
-        assert_eq!(state.read_text(&s(base.join("open/../COMMIT_EDITMSG"))).unwrap().text, "wip");
-        assert!(matches!(state.write_text(&s(msg.clone()), "Fix it", None), Ok(fs::WriteResult::Saved { .. })));
+        assert_eq!(state.read_text("main", &s(base.join("open/../COMMIT_EDITMSG"))).unwrap().text, "wip");
+        assert!(matches!(state.write_text("main", &s(msg.clone()), "Fix it", None), Ok(fs::WriteResult::Saved { .. })));
         assert_eq!(std::fs::read_to_string(&msg).unwrap(), "Fix it");
         // Only that file.
-        assert!(state.read_text(&s(base.join("other.txt"))).is_err());
+        assert!(state.read_text("main", &s(base.join("other.txt"))).is_err());
         assert!(finished.try_recv().is_err(), "still open");
 
         state.edits.finish(id);
         assert!(finished.try_recv().is_ok(), "the waiting edit returns");
-        assert!(state.read_text(&s(msg.clone())).is_err(), "access ends with the edit");
+        assert!(state.read_text("main", &s(msg.clone())).is_err(), "access ends with the edit");
         state.edits.finish(id); // twice: no-op
     }
 
@@ -764,7 +900,7 @@ mod tests {
         let f = tmp.path().join("f");
         std::fs::write(&f, "").unwrap();
         let (done, mut finished) = tokio::sync::oneshot::channel();
-        state.edits.start(&dunce::canonicalize(&f).unwrap(), done);
+        state.edits.start(&dunce::canonicalize(&f).unwrap(), "main", done);
         end_all(&state);
         assert!(finished.try_recv().is_ok());
         assert!(state.edits.open.lock().unwrap().is_empty());
@@ -777,11 +913,83 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let argv = ["/bin/sh".to_string(), "-c".into(), "exec sleep 60".into()];
         let id = state.ptys.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, move || tx.send(()).unwrap()).unwrap();
-        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into() });
-        state.track_token(id, token.clone());
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into() });
+        state.track_token(id, token.clone(), "main");
         end_all(&state);
         rx.recv_timeout(std::time::Duration::from_secs(10)).expect("shell ended");
         assert!(state.ptys.write(id, b"x").is_err());
         assert!(state.mcp.get(&token).is_none());
+    }
+
+    #[test]
+    fn each_window_reads_only_its_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        for d in ["one", "two"] {
+            std::fs::create_dir(base.join(d)).unwrap();
+            std::fs::write(base.join(d).join("f.txt"), d).unwrap();
+        }
+        let state = AppState::default();
+        state.roots.lock().unwrap().insert("main".into(), base.join("one"));
+        state.roots.lock().unwrap().insert("win-2".into(), base.join("two"));
+        assert_eq!(state.read_text("main", &s(base.join("one/f.txt"))).unwrap().text, "one");
+        assert_eq!(state.read_text("win-2", &s(base.join("two/f.txt"))).unwrap().text, "two");
+        assert!(state.read_text("main", &s(base.join("two/f.txt"))).is_err());
+        assert!(state.read_text("win-2", &s(base.join("one/f.txt"))).is_err());
+        assert!(state.write_text("win-2", &s(base.join("one/f.txt")), "x", None).is_err());
+        assert_eq!(state.read_text("win-3", &s(base.join("one/f.txt"))).unwrap_err(), "no folder open");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ending_a_window_ends_only_its_shells_and_edits() {
+        let state = AppState::default();
+        let spawn = |window: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let argv = ["/bin/sh".to_string(), "-c".into(), "exec sleep 60".into()];
+            let id = state.ptys.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, move || tx.send(()).unwrap()).unwrap();
+            let token = state.mcp.register(mcp::Client { session: id, folder: "/".into(), window: window.into() });
+            state.track_token(id, token.clone(), window);
+            (id, token, rx)
+        };
+        let (main_id, main_token, main_exit) = spawn("main");
+        let (other_id, other_token, other_exit) = spawn("win-2");
+        let tmp = tempfile::tempdir().unwrap();
+        let f = dunce::canonicalize(tmp.path()).unwrap();
+        let (done_main, mut main_finished) = tokio::sync::oneshot::channel();
+        let (done_other, mut other_finished) = tokio::sync::oneshot::channel();
+        state.edits.start(&f, "main", done_main);
+        state.edits.start(&f, "win-2", done_other);
+        state.roots.lock().unwrap().insert("win-2".into(), f.clone());
+
+        // A reload of win-2: its shell and edit end, its folder stays.
+        end_window(&state, "win-2", false);
+        other_exit.recv_timeout(std::time::Duration::from_secs(10)).expect("win-2's shell ended");
+        assert!(state.mcp.get(&other_token).is_none());
+        assert!(other_finished.try_recv().is_ok());
+        assert!(state.roots.lock().unwrap().contains_key("win-2"));
+        // main is untouched.
+        assert!(state.ptys.write(main_id, b"").is_ok());
+        assert!(state.mcp.get(&main_token).is_some());
+        assert!(main_finished.try_recv().is_err());
+        assert!(main_exit.try_recv().is_err());
+        let _ = other_id;
+
+        // Closing win-2 drops its folder too.
+        end_window(&state, "win-2", true);
+        assert!(!state.roots.lock().unwrap().contains_key("win-2"));
+        end_all(&state);
+        main_exit.recv_timeout(std::time::Duration::from_secs(10)).expect("main's shell ended at quit");
+    }
+
+    #[test]
+    fn quitting_waits_for_every_window() {
+        let state = AppState::default();
+        *state.quitting.lock().unwrap() = ["main".to_string(), "win-2".to_string()].into();
+        assert!(!agree_to_quit(&state, "win-2"), "main hasn't agreed yet");
+        assert!(!agree_to_quit(&state, "win-2"), "agreeing twice doesn't count twice");
+        assert!(agree_to_quit(&state, "main"));
+        // Outside a quit request (e.g. non-macOS, one window) agreeing quits.
+        assert!(agree_to_quit(&AppState::default(), "main"));
     }
 }

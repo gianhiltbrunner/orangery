@@ -15,7 +15,7 @@
     store: SessionStore;
     settings: Settings;
     /** Opens settings, optionally at a section. */
-    onsettings: (section?: "sessions") => void;
+    onsettings: (section?: "sessions" | "shortcuts") => void;
   } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
@@ -111,7 +111,7 @@
   export function isShortcut(e: KeyboardEvent) {
     if (e.type !== "keydown") return false;
     const m = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-    return m && (/^Key[TOBL]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
+    return m && (/^Key[TOBLEN]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
   }
 
   export function onKey(e: KeyboardEvent) {
@@ -229,6 +229,9 @@
     <button role="menuitem" onclick={() => ((menuOpen = false), onsettings())}>
       <span class="spacer"></span><span class="name">Settings…</span>
       <kbd>{mod},</kbd>
+    </button>
+    <button role="menuitem" onclick={() => ((menuOpen = false), onsettings("shortcuts"))}>
+      <span class="spacer"></span><span class="name">Keyboard shortcuts</span>
     </button>
   {/snippet}
 

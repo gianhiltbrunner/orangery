@@ -17,20 +17,74 @@
     settings,
     initial = "general",
     onclose,
-  }: { settings: Settings; initial?: "general" | "sessions" | "appearance"; onclose: () => void } = $props();
+  }: {
+    settings: Settings;
+    initial?: "general" | "sessions" | "appearance" | "shortcuts";
+    onclose: () => void;
+  } = $props();
 
-  type Section = "general" | "sessions" | "appearance";
+  type Section = "general" | "sessions" | "appearance" | "shortcuts";
   const SECTIONS: { id: Section; label: string }[] = [
     { id: "general", label: "General" },
     { id: "sessions", label: "Sessions" },
     { id: "appearance", label: "Appearance" },
+    { id: "shortcuts", label: "Shortcuts" },
   ];
   const FONTS: { id: UiFont; label: string }[] = [
     { id: "geist", label: "Geist" },
     { id: "system", label: "System" },
     { id: "mono", label: "JetBrains Mono" },
   ];
+  const isMac = navigator.userAgent.includes("Mac");
+  const mod = isMac ? "⌘" : "Ctrl+Shift+";
+
   const SCALES = [80, 90, 100, 110, 120, 130, 140, 150];
+
+  // Every shortcut, for the Shortcuts section. App shortcuts use ⌘ on macOS
+  // and Ctrl+Shift elsewhere, so the terminal keeps plain Ctrl keys.
+  const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
+    {
+      group: "Folders and windows",
+      keys: [
+        [`${mod}O`, "Open a folder"],
+        [`${mod}B`, "Show or hide the file tree"],
+        [`${mod}N`, "New file (in the shown file's folder)"],
+        ...(isMac ? ([["⇧⌘N", "New window"]] as [string, string][]) : []),
+      ],
+    },
+    {
+      group: "Sessions",
+      keys: [
+        [`${mod}T`, "New session from the first profile"],
+        [`${mod}1 – ${mod}9`, "Switch to session 1 to 9 (the number on its tab)"],
+        [`${mod}L`, "Send the selected lines to the active session"],
+        ["Double-click a tab", "Rename it"],
+      ],
+    },
+    {
+      group: "Preview and editor",
+      keys: [
+        [`${mod}E`, "Edit the shown file"],
+        [isMac ? "⌘S" : "Ctrl+S", "Save"],
+        [isMac ? "⌘Z / ⇧⌘Z" : "Ctrl+Z / Ctrl+Y", "Undo / redo"],
+        [isMac ? "⌘F" : "Ctrl+F", "Find in the file while editing"],
+        ["Esc", "Stop editing, or close the preview"],
+      ],
+    },
+    {
+      group: "Vim keys (when on, under Appearance)",
+      keys: [
+        ["i  or  e", "Edit the shown file"],
+        ["j / k", "Scroll down / up"],
+        ["gg / G", "Top / bottom"],
+        ["Ctrl+d / Ctrl+u", "Half a page down / up"],
+        [":w", "Save"],
+        [":q  ·  :q!", "Close the file  ·  without saving"],
+        [":wq  ·  :x  ·  ZZ", "Save and close"],
+      ],
+    },
+    { group: "App", keys: [[`${mod},`, "Settings"]] },
+  ];
 
   /** Profiles whose full commands (with what Pitwall adds) are shown. */
   let expanded = $state<Record<string, boolean>>({});
@@ -43,8 +97,6 @@
   let dialog: HTMLDialogElement;
 
   const invalid = $derived(draft.profiles.some((p) => !p.name.trim()));
-  const isMac = navigator.userAgent.includes("Mac");
-  const mod = isMac ? "⌘" : "Ctrl+Shift+";
 
   // Preview theme and font live; Cancel restores the saved ones.
   $effect(() => appearance.set(draft.theme));
@@ -239,6 +291,17 @@
             <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>), or pass the ready-made config file
             <code>$PITWALL_MCP_CONFIG</code>. Every session has these variables.
           </p>
+        {:else if section === "shortcuts"}
+          <h3>Shortcuts</h3>
+          {#each SHORTCUTS as g (g.group)}
+            <h4>{g.group}</h4>
+            <dl class="keys">
+              {#each g.keys as [keys, what] (keys)}
+                <dt><kbd>{keys}</kbd></dt>
+                <dd>{what}</dd>
+              {/each}
+            </dl>
+          {/each}
         {:else}
           <h3>Appearance</h3>
           <div class="row top">
@@ -291,7 +354,7 @@
             <span>Vim keys</span>
             <input type="checkbox" bind:checked={draft.editorVim} />
             <span class="muted">
-              In the editor (<code>:w</code> saves, <code>:q</code> leaves) and the preview (<code>i</code> edits,
+              In the editor (<code>:w</code> saves, <code>:q</code> closes the file) and the preview (<code>i</code> edits,
               <code>j</code>/<code>k</code>, <code>gg</code>/<code>G</code>)
             </span>
           </label>
@@ -386,6 +449,29 @@
   h3 {
     margin: 0 0 14px;
     font-size: calc(15px * var(--ui-scale));
+  }
+  h4 {
+    margin: 16px 0 6px;
+    color: var(--muted);
+    font-size: calc(12px * var(--ui-scale));
+    font-weight: 500;
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 5px 16px;
+    margin: 0;
+  }
+  .keys dd {
+    margin: 0;
+  }
+  .keys kbd {
+    padding: 1px 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: calc(12px * var(--ui-scale)) var(--mono);
+    white-space: pre;
   }
   h3.sub {
     margin-top: 22px;

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: only the commands Pitwall actually uses.",
-  "windows": ["main"],
+  "description": "App windows (main and win-2, win-3, ...): only the commands Pitwall actually uses.",
+  "windows": ["main", "win-*"],
   "permissions": [
     "core:default",
     "dialog:allow-open",
@@ -17,10 +17,12 @@
     "allow-list-dir",
     "allow-read-text",
     "allow-write-text",
+    "allow-create-file",
     "allow-git-status",
     "allow-file-diff",
     "allow-git-worktrees",
     "allow-edit-done",
+    "allow-new-window",
     "allow-set-app-icon",
     "allow-load-state",
     "allow-save-state",

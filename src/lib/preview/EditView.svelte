@@ -11,6 +11,7 @@
     path = "",
     vim = false,
     actions,
+    onhistory,
     onchange,
   }: {
     text: string;
@@ -19,8 +20,22 @@
     /** Vim keys; `:w` / `:q` call `actions`. */
     vim?: boolean;
     actions?: EditorActions;
+    /** How many steps can be undone / redone. */
+    onhistory?: (undo: number, redo: number) => void;
     onchange: (text: string) => void;
   } = $props();
+
+  let editor: { view: EditorView; m: typeof import("../codemirror") } | null = null;
+
+  /** Undo / redo in the editor, as ⌘Z / ⇧⌘Z do. */
+  export function undo() {
+    if (editor) editor.m.undo(editor.view);
+    editor?.view.focus();
+  }
+  export function redo() {
+    if (editor) editor.m.redo(editor.view);
+    editor?.view.focus();
+  }
 
   let host: HTMLDivElement;
   let error = $state<string | null>(null);
@@ -38,14 +53,16 @@
           initial,
           (t) => onchange(t),
           untrack(() => path),
-          untrack(() => ({ vim, actions })),
+          untrack(() => ({ vim, actions, onHistory: (u: number, r: number) => onhistory?.(u, r) })),
         );
+        editor = { view, m };
         view.focus();
       },
       (e) => (error = String(e)),
     );
     return () => {
       gone = true;
+      editor = null;
       view?.destroy();
     };
   });

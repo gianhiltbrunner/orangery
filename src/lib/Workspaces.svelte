@@ -10,11 +10,14 @@
     root,
     onswitch,
     onopen,
+    onnewwindow,
   }: {
     store: SessionStore;
     root: string | null;
     onswitch: (folder: string) => void;
     onopen: () => void;
+    /** Opens another window (its own folder and tabs). */
+    onnewwindow?: () => void;
   } = $props();
 
   let open = $state(false);
@@ -101,6 +104,11 @@
       <button role="menuitem" onclick={() => ((open = false), onopen())}>
         <span class="dot none"></span><span class="text"><span class="wname">Open folder…</span></span>
       </button>
+      {#if onnewwindow}
+        <button role="menuitem" onclick={() => ((open = false), onnewwindow())}>
+          <span class="dot none"></span><span class="text"><span class="wname">New window</span></span>
+        </button>
+      {/if}
     </div>
   {/if}
 </div>

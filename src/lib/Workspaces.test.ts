@@ -120,4 +120,21 @@ describe("Workspaces", () => {
     await tick();
     expect(flag()!.getAttribute("title")).toBe("2 other folders need you");
   });
+
+  it("opens a new window from the menu, when offered", async () => {
+    const store = new SessionStore();
+    store.setCurrent("/w/app");
+    const onnewwindow = vi.fn();
+    render(Workspaces, { store, root: "/w/app", onswitch: vi.fn(), onopen: vi.fn(), onnewwindow });
+    await fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!);
+    await fireEvent.click(within(screen.getByRole("menu")).getByText("New window"));
+    expect(onnewwindow).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("has no New window item without the callback", async () => {
+    const { button } = setup("/w/app");
+    await fireEvent.click(button());
+    expect(within(screen.getByRole("menu")).queryByText("New window")).toBeNull();
+  });
 });

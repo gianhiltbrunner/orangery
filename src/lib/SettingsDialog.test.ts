@@ -26,7 +26,7 @@ afterEach(() => {
   document.documentElement.style.removeProperty("--ui-scale");
 });
 
-function setup(initial?: "general" | "sessions" | "appearance", configure: (s: Settings) => void = () => {}) {
+function setup(initial?: "general" | "sessions" | "appearance" | "shortcuts", configure: (s: Settings) => void = () => {}) {
   const settings = new Settings();
   configure(settings);
   const onclose = vi.fn();
@@ -99,6 +99,29 @@ describe("SettingsDialog", () => {
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(saved[0].editorVim).toBe(true);
     expect(settings.editorVim).toBe(true);
+  });
+
+  it("lists every shortcut, vim keys included", async () => {
+    setup("shortcuts");
+    expect(screen.getByRole("heading", { name: "Shortcuts" })).toBeTruthy();
+    const rows = [...document.querySelectorAll(".keys dt")].map((dt) => [
+      dt.textContent!.trim(),
+      dt.nextElementSibling!.textContent!.trim(),
+    ]);
+    const has = (keys: string, what: RegExp) =>
+      expect(rows.some(([k, w]) => k === keys && what.test(w)), `${keys} ${what}`).toBe(true);
+    has("Ctrl+Shift+O", /Open a folder/);
+    has("Ctrl+Shift+N", /New file/);
+    has("Ctrl+Shift+E", /Edit the shown file/);
+    has("Ctrl+Shift+T", /New session/);
+    has("Ctrl+Shift+L", /Send the selected lines/);
+    has("Ctrl+Shift+,", /Settings/);
+    has("Ctrl+S", /Save/);
+    has(":q  ·  :q!", /Close the file/);
+    has(":wq  ·  :x  ·  ZZ", /Save and close/);
+    // New Window is a macOS menu item; elsewhere it's in the folder menu.
+    expect(rows.some(([, w]) => /New window/.test(w))).toBe(false);
+    expect(screen.getByText("Vim keys (when on, under Appearance)")).toBeTruthy();
   });
 
   it("saves general toggles", async () => {

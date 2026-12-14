@@ -57,6 +57,10 @@ export const openRoot = (path: string) => invoke<string>("open_root", { path });
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 export const readText = (path: string) => invoke<TextFile>("read_text", { path });
 /** `expected` null overwrites whatever is on disk. */
+/** Opens another window with its own folder and tabs. */
+export const newWindow = () => invoke<void>("new_window");
+/** Creates an empty file (and missing folders) in the open folder; never replaces one. */
+export const createFile = (path: string) => invoke<string>("create_file", { path });
 export const writeText = (path: string, contents: string, expected: string | null) =>
   invoke<WriteResult>("write_text", { path, contents, expected });
 export const gitStatus = () => invoke<GitChange[]>("git_status");

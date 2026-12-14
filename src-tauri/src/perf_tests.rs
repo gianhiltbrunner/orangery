@@ -431,7 +431,7 @@ fn perf_git_large_repo() {
 fn perf_mcp_latency() {
     struct Host;
     impl mcp::Host for Host {
-        fn selection(&self) -> Option<mcp::Selection> {
+        fn selection(&self, _: &mcp::Client) -> Option<mcp::Selection> {
             None
         }
         fn open_file(&self, _: &mcp::Client, _: &Path, _: Option<u32>, _: Option<u32>, _: bool) {}
@@ -439,7 +439,7 @@ fn perf_mcp_latency() {
         fn edit_file(&self, _: &mcp::Client, _: &Path, _: tokio::sync::oneshot::Sender<()>) {}
     }
     let registry = Arc::new(mcp::Registry::default());
-    let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/") });
+    let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/"), window: "main".into() });
     let port = mcp::serve(registry, Arc::new(Host)).unwrap();
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_selection","arguments":{}}}"#;
     let request = format!(

@@ -44,7 +44,7 @@ describe("new session menu", () => {
     await fireEvent.click(screen.getByTitle("New session"));
     const menu = screen.getByRole("menu", { name: "New session menu" });
     const items = within(menu).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
+    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,", "Keyboard shortcuts"]);
     expect(within(menu).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual(["Claude Code", "Shell"]);
     await fireEvent.click(within(menu).getByText("Shell"));
     expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
@@ -61,6 +61,13 @@ describe("new session menu", () => {
     await fireEvent.click(within(menu).getByText("Enable profiles…"));
     expect(onsettings).toHaveBeenCalledWith("sessions");
     expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
+  });
+
+  it("opens the shortcut overview from the menu", async () => {
+    const { onsettings } = setup();
+    await fireEvent.click(screen.getByTitle("New session"));
+    await fireEvent.click(within(screen.getByRole("menu", { name: "New session menu" })).getByText("Keyboard shortcuts"));
+    expect(onsettings).toHaveBeenCalledWith("shortcuts");
   });
 
   it("opens settings from the menu and closes on outside clicks", async () => {
@@ -80,7 +87,7 @@ describe("new session menu", () => {
     const { store, onsettings } = setup(["shell", "claude"]);
     const card = () => screen.queryByRole("menu", { name: "New session" });
     const items = within(card()!).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
+    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,", "Keyboard shortcuts"]);
     await fireEvent.click(within(card()!).getByText("Settings…"));
     expect(onsettings).toHaveBeenCalledWith();
     await fireEvent.click(within(card()!).getByText("Shell"));
@@ -439,6 +446,15 @@ describe("send and activeSession", () => {
 });
 
 describe("shortcuts", () => {
+  it("lets the app's ⌘E (edit) and ⌘N (new file) through the terminal", () => {
+    const { component } = setup();
+    expect(component.isShortcut(key("KeyE"))).toBe(true);
+    expect(component.isShortcut(key("KeyN"))).toBe(true);
+    // ...but Sessions itself doesn't handle them: App does.
+    expect(component.onKey(key("KeyE"))).toBe(false);
+    expect(component.onKey(key("KeyN"))).toBe(false);
+  });
+
   it("recognises Ctrl+Shift shortcuts off macOS", () => {
     const { component } = setup();
     expect(component.isShortcut(key("KeyT"))).toBe(true);

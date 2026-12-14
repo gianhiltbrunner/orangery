@@ -43,11 +43,14 @@ pub struct Selection {
 pub struct Client {
     pub session: u32,
     pub folder: PathBuf,
+    /// Label of the window the session's tab is in: its requests go there.
+    pub window: String,
 }
 
 /// Effects the tools have on the app; a trait so the protocol is testable.
 pub trait Host: Send + Sync {
-    fn selection(&self) -> Option<Selection>;
+    /// What the user selected in the preview of `client`'s window.
+    fn selection(&self, client: &Client) -> Option<Selection>;
     /// `diff`: show the file's uncommitted changes instead of its content.
     fn open_file(&self, client: &Client, path: &Path, line: Option<u32>, end_line: Option<u32>, diff: bool);
     fn status(&self, client: &Client, state: &str, message: Option<&str>);
@@ -232,7 +235,7 @@ fn text(s: impl Into<String>, is_error: bool) -> Value {
 fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
     let args = &params["arguments"];
     match params["name"].as_str().unwrap_or("") {
-        "get_selection" => match host.selection() {
+        "get_selection" => match host.selection(client) {
             Some(sel) => text(describe_selection(&sel, &client.folder), false),
             None => text("Nothing is selected in Pitwall.", false),
         },
@@ -299,7 +302,7 @@ mod tests {
     }
 
     impl Host for FakeHost {
-        fn selection(&self) -> Option<Selection> {
+        fn selection(&self, _: &Client) -> Option<Selection> {
             self.selection.clone()
         }
         fn open_file(&self, _: &Client, path: &Path, line: Option<u32>, end: Option<u32>, diff: bool) {
@@ -318,7 +321,7 @@ mod tests {
     }
 
     fn client(folder: &Path) -> Client {
-        Client { session: 1, folder: folder.to_path_buf() }
+        Client { session: 1, folder: folder.to_path_buf(), window: "main".into() }
     }
 
     #[test]
@@ -508,7 +511,7 @@ mod tests {
     #[test]
     fn serves_mcp_over_http_with_auth_and_origin_checks() {
         let registry = Arc::new(Registry::default());
-        let token = registry.register(Client { session: 1, folder: "/".into() });
+        let token = registry.register(Client { session: 1, folder: "/".into(), window: "main".into() });
         let port = serve(registry.clone(), Arc::new(FakeHost::default())).unwrap();
         let auth = format!("Bearer {token}");
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
@@ -534,7 +537,7 @@ mod tests {
     #[test]
     fn tokens_identify_sessions_until_unregistered() {
         let reg = Registry::default();
-        let t = reg.register(Client { session: 9, folder: "/x".into() });
+        let t = reg.register(Client { session: 9, folder: "/x".into(), window: "main".into() });
         assert_eq!(t.len(), 32);
         assert_eq!(reg.get(&t).unwrap().session, 9);
         reg.unregister(&t);
@@ -751,7 +754,7 @@ mod tests {
     fn http_status_reports_reach_the_host() {
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let token = reg.register(Client { session: 4, folder: "/".into() });
+        let token = reg.register(Client { session: 4, folder: "/".into(), window: "main".into() });
         for state in ["busy", "idle"] {
             let r = post(port, "/status", &token, &format!(r#"{{"state":"{state}"}}"#));
             assert_eq!((r.status, r.body.len()), (204, 0));
@@ -774,7 +777,7 @@ mod tests {
         std::fs::write(root.join("a.rs"), "x").unwrap();
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let token = reg.register(Client { session: 2, folder: root.clone() });
+        let token = reg.register(Client { session: 2, folder: root.clone(), window: "main".into() });
 
         let init = post(
             port,
@@ -815,8 +818,8 @@ mod tests {
         }
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let ta = reg.register(Client { session: 10, folder: root.join("a") });
-        let tb = reg.register(Client { session: 20, folder: root.join("b") });
+        let ta = reg.register(Client { session: 10, folder: root.join("a"), window: "main".into() });
+        let tb = reg.register(Client { session: 20, folder: root.join("b"), window: "main".into() });
         assert_ne!(ta, tb);
 
         post(port, "/status", &tb, r#"{"state":"busy"}"#);

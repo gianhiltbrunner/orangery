@@ -24,6 +24,7 @@
     editFor = null,
     oneditdone,
     vim = false,
+    autoEdit = null,
   }: {
     root: string;
     path: string;
@@ -42,6 +43,8 @@
     oneditdone?: (id: number) => void;
     /** Vim keys: `i` edits, j/k/gg/G/Ctrl-d/u move; in the editor `:w` / `:q`. */
     vim?: boolean;
+    /** Open this file in the editor once it's loaded (e.g. a file just created); `n` per request. */
+    autoEdit?: { path: string; n: number } | null;
   } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
@@ -123,6 +126,26 @@
   });
   const waiting = $derived(editFor && agentEdit?.id === editFor.id && editing ? editFor : null);
 
+  // A new file (or another request) opens straight in the editor.
+  let autoEdited = 0;
+  $effect(() => {
+    const r = autoEdit;
+    if (!r || r.n === autoEdited || r.path !== path || !file) return;
+    autoEdited = r.n;
+    untrack(() => editable && !edit && startEdit());
+  });
+
+  /** ⌘E: edit the shown file; false if it can't be edited. */
+  export function beginEdit() {
+    if (editing) return true;
+    if (!editable) return false;
+    startEdit();
+    return true;
+  }
+
+  let editor = $state<EditView>();
+  let history = $state({ undo: 0, redo: 0 });
+
   // Switching files with unsaved edits: ask, and go back to them if wanted.
   $effect(() => {
     const p = path;
@@ -156,6 +179,7 @@
   function startEdit() {
     if (!file || !editable) return;
     edit = new EditSession(path, file);
+    history = { undo: 0, redo: 0 };
     saveError = null;
   }
 
@@ -190,14 +214,13 @@
     }
   }
 
-  /** What vim's `:w` / `:q` do in the editor. */
+  /** What vim's `:w` / `:q` do in the editor: `:q` closes the file, like quitting vim. */
   const vimActions = {
     save: () => save(),
-    quit: (force: boolean) => {
-      if (force) {
-        edit = null;
-        host.focus();
-      } else stopEdit();
+    quit: async (force: boolean) => {
+      if (force) edit = null;
+      else await stopEdit(); // asks about unsaved edits; "keep editing" stays
+      if (!edit) onclose();
     },
   };
 
@@ -268,6 +291,9 @@
   const formatSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
   const saveKey = isMac ? "⌘S" : "Ctrl+S";
+  const editKey = isMac ? "⌘E" : "Ctrl+Shift+E";
+  const undoKey = isMac ? "⌘Z" : "Ctrl+Z";
+  const redoKey = isMac ? "⇧⌘Z" : "Ctrl+Y";
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -287,6 +313,14 @@
       </div>
     {/if}
     {#if editing}
+      <span class="history" role="group" aria-label="History">
+        <button class="action icon" onclick={() => editor?.undo()} disabled={!history.undo} title="Undo ({undoKey})"
+          >↶</button
+        >
+        <button class="action icon" onclick={() => editor?.redo()} disabled={!history.redo} title="Redo ({redoKey})"
+          >↷</button
+        >
+      </span>
       <button class="action" onclick={() => save()} disabled={!editing.dirty || editing.saving} title="Save ({saveKey})"
         >Save</button
       >
@@ -294,7 +328,7 @@
         >Done</button
       >
     {:else if editable}
-      <button class="action" onclick={startEdit} title="Edit this file">Edit</button>
+      <button class="action" onclick={startEdit} title="Edit this file ({editKey}{vim ? ' or i' : ''})">Edit</button>
     {/if}
     <button class="close" onclick={close} title="Close preview (Esc)">×</button>
   </header>
@@ -319,8 +353,10 @@
     {#if editing}
       {#key editing.generation}
         <EditView
+          bind:this={editor}
           {path}
           {vim}
+          onhistory={(u, r) => (history = { undo: u, redo: r })}
           actions={vimActions}
           text={editing.text}
           onchange={(t) => editing && (editing.text = t)}
@@ -428,6 +464,17 @@
   .banner.waiting {
     color: var(--fg);
     background: var(--selected);
+  }
+  .history {
+    display: flex;
+  }
+  .action.icon {
+    width: calc(24px * var(--ui-scale));
+    padding: 0;
+    font-size: calc(14px * var(--ui-scale));
+  }
+  .action:disabled {
+    opacity: 0.4;
   }
   .action.primary {
     color: var(--fg);

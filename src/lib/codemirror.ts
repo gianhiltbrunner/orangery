@@ -19,7 +19,18 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
+
+export { redo, undo };
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 
 const mono = 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace';
@@ -68,7 +79,7 @@ export const languageFor = (path: string) =>
 export interface EditorActions {
   save: () => Promise<void> | void;
   /** `force`: `:q!`, leave without asking about unsaved edits. */
-  quit: (force: boolean) => void;
+  quit: (force: boolean) => Promise<void> | void;
 }
 
 const actions = new WeakMap<EditorView, EditorActions>();
@@ -103,7 +114,12 @@ export function createEditor(
   doc: string,
   onChange: (text: string) => void,
   path = "",
-  opts: { vim?: boolean; actions?: EditorActions } = {},
+  opts: {
+    vim?: boolean;
+    actions?: EditorActions;
+    /** Called with how many steps can be undone and redone, after each change. */
+    onHistory?: (undo: number, redo: number) => void;
+  } = {},
 ) {
   const language = new Compartment();
   const keys = new Compartment();
@@ -133,6 +149,7 @@ export function createEditor(
         ]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) onChange(u.state.doc.toString());
+          if (u.transactions.length) opts.onHistory?.(undoDepth(u.state), redoDepth(u.state));
         }),
         theme,
       ],
