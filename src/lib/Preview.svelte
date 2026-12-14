@@ -446,6 +446,17 @@
   .banner span {
     flex: 1;
   }
+  .banner button {
+    padding: 2px 10px;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .banner button:hover {
+    background: var(--hover);
+  }
   .scroll-host:focus {
     outline: none;
   }

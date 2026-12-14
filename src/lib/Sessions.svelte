@@ -210,27 +210,30 @@
     </div>
   </div>
 
-  {#if menuOpen}
-    <div class="menu" role="menu">
-      {#each settings.enabled as p, i (p.id)}
-        <button role="menuitem" onclick={() => add(p)}>
-          <AgentIcon profile={p} />
-          <span class="name">{p.name}</span>
-          <span class="cmd">{p.command || "shell"}</span>
-          {#if i === 0}<kbd>{mod}T</kbd>{/if}
-        </button>
-      {:else}
-        <p class="none">No session profiles are enabled yet.</p>
-        <button role="menuitem" class="enable" onclick={() => ((menuOpen = false), onsettings("sessions"))}>
-          Enable profiles…
-        </button>
-      {/each}
-      <hr />
-      <button role="menuitem" onclick={() => ((menuOpen = false), onsettings())}>
-        <span class="spacer"></span><span class="name">Settings…</span>
-        <kbd>{mod},</kbd>
+  <!-- The profile list: the + menu, and the empty pane's card. -->
+  {#snippet profileList()}
+    {#each settings.enabled as p, i (p.id)}
+      <button role="menuitem" onclick={() => add(p)}>
+        <AgentIcon profile={p} />
+        <span class="name">{p.name}</span>
+        <span class="cmd">{p.command || "shell"}</span>
+        {#if i === 0}<kbd>{mod}T</kbd>{/if}
       </button>
-    </div>
+    {:else}
+      <p class="none">No session profiles are enabled yet.</p>
+      <button role="menuitem" class="enable" onclick={() => ((menuOpen = false), onsettings("sessions"))}>
+        Enable profiles…
+      </button>
+    {/each}
+    <hr />
+    <button role="menuitem" onclick={() => ((menuOpen = false), onsettings())}>
+      <span class="spacer"></span><span class="name">Settings…</span>
+      <kbd>{mod},</kbd>
+    </button>
+  {/snippet}
+
+  {#if menuOpen}
+    <div class="menu" role="menu" aria-label="New session menu">{@render profileList()}</div>
   {/if}
 
   <div class="panes">
@@ -259,12 +262,10 @@
     {/each}
     {#if store.visible.length === 0}
       <div class="empty">
-        {#each settings.enabled as p (p.id)}
-          <button onclick={() => add(p)}>New {p.name} session</button>
-        {:else}
-          <p class="none">Enable a session profile to start an agent or shell here.</p>
-          <button onclick={() => onsettings("sessions")}>Enable profiles…</button>
-        {/each}
+        <div class="menu card" role="menu" aria-label="New session">
+          <p class="title">New session</p>
+          {@render profileList()}
+        </div>
       </div>
     {/if}
   </div>
@@ -452,11 +453,16 @@
   .menu .enable {
     color: var(--link);
   }
-  .empty .none {
-    width: 100%;
-    margin: 0;
-    text-align: center;
+  /* The empty pane shows the + menu's list in place, as a card. */
+  .menu.card {
+    position: static;
+    width: min(340px, 100% - 32px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  }
+  .card .title {
+    margin: 4px 8px 6px;
     color: var(--muted);
+    font-size: calc(11px * var(--ui-scale));
   }
   .menu hr {
     border: 0;
@@ -478,11 +484,8 @@
     pointer-events: none;
   }
   .empty {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    place-items: center;
     height: 100%;
   }
 </style>

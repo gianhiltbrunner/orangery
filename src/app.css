@@ -80,3 +80,9 @@ select {
   font: inherit;
   letter-spacing: inherit;
 }
+
+/* Native checkboxes and radios in the theme's accent instead of system blue. */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--link);
+}

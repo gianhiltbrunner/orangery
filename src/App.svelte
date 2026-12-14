@@ -405,7 +405,9 @@
         {/key}
       {:else if ready}
         <div class="empty">
-          <button onclick={pickFolder}>Open folder</button>
+          <button class="open" onclick={pickFolder}>
+            <span>Open folder…</span><kbd>{isMac ? "⌘O" : "Ctrl+Shift+O"}</kbd>
+          </button>
         </div>
       {/if}
     </div>
@@ -596,6 +598,26 @@
     display: grid;
     place-items: center;
     height: 100%;
+  }
+  /* Like a row of the session menu (Sessions.svelte), on its own card. */
+  .empty .open {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 12px;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  }
+  .empty .open:hover {
+    background: var(--selected);
+  }
+  .empty .open kbd {
+    color: var(--muted);
+    font: inherit;
+    font-size: calc(11px * var(--ui-scale));
   }
   main {
     flex: 1;

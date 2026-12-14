@@ -42,12 +42,12 @@ describe("new session menu", () => {
   it("lists only enabled profiles and opens the chosen one", async () => {
     const { store } = setup();
     await fireEvent.click(screen.getByTitle("New session"));
-    const menu = screen.getByRole("menu");
+    const menu = screen.getByRole("menu", { name: "New session menu" });
     const items = within(menu).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
     expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
     expect(within(menu).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual(["Claude Code", "Shell"]);
     await fireEvent.click(within(menu).getByText("Shell"));
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
     expect(store.visible.map((s) => s.profile.name)).toEqual(["Shell"]);
     expect(tabs()).toHaveLength(1);
     expect(screen.getByTestId(`terminal-${store.active}`).dataset.command).toBe("");
@@ -56,11 +56,11 @@ describe("new session menu", () => {
   it("offers to enable profiles when none are enabled", async () => {
     const { onsettings } = setup([]);
     await fireEvent.click(screen.getByTitle("New session"));
-    const menu = screen.getByRole("menu");
+    const menu = screen.getByRole("menu", { name: "New session menu" });
     expect(within(menu).getByText("No session profiles are enabled yet.")).toBeTruthy();
     await fireEvent.click(within(menu).getByText("Enable profiles…"));
     expect(onsettings).toHaveBeenCalledWith("sessions");
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
   });
 
   it("opens settings from the menu and closes on outside clicks", async () => {
@@ -69,22 +69,30 @@ describe("new session menu", () => {
     await fireEvent.click(plus);
     expect(plus.getAttribute("aria-expanded")).toBe("true");
     await fireEvent.click(document.body);
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
     await fireEvent.click(plus);
-    await fireEvent.click(screen.getByText("Settings…"));
+    const menu = screen.getByRole("menu", { name: "New session menu" });
+    await fireEvent.click(within(menu).getByText("Settings…"));
     expect(onsettings).toHaveBeenCalledWith();
   });
 
-  it("shows start buttons in an empty folder", async () => {
-    const { store } = setup(["shell"]);
-    await fireEvent.click(screen.getByText("New Shell session"));
-    expect(store.visible).toHaveLength(1);
-    expect(screen.queryByText("New Shell session")).toBeNull();
+  it("shows the same list as the + menu in an empty folder", async () => {
+    const { store, onsettings } = setup(["shell", "claude"]);
+    const card = () => screen.queryByRole("menu", { name: "New session" });
+    const items = within(card()!).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
+    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
+    await fireEvent.click(within(card()!).getByText("Settings…"));
+    expect(onsettings).toHaveBeenCalledWith();
+    await fireEvent.click(within(card()!).getByText("Shell"));
+    expect(store.visible.map((s) => s.profile.name)).toEqual(["Shell"]);
+    expect(card()).toBeNull();
   });
 
   it("the empty-state enable button opens the sessions section", async () => {
     const { onsettings } = setup([]);
-    await fireEvent.click(screen.getByText("Enable profiles…"));
+    const card = screen.getByRole("menu", { name: "New session" });
+    expect(within(card).getByText("No session profiles are enabled yet.")).toBeTruthy();
+    await fireEvent.click(within(card).getByText("Enable profiles…"));
     expect(onsettings).toHaveBeenCalledWith("sessions");
   });
 });
@@ -478,6 +486,6 @@ describe("shortcuts", () => {
     expect(component.onKey(e)).toBe(true);
     expect(e.defaultPrevented).toBe(true);
     await tick();
-    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.getByRole("menu", { name: "New session menu" })).toBeTruthy();
   });
 });
