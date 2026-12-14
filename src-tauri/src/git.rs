@@ -137,6 +137,12 @@ pub fn parse_porcelain(out: &[u8]) -> Vec<(String, Status, Option<String>)> {
     changes
 }
 
+/// Absolute path for `rel` as git prints it (forward slashes), with the
+/// platform's separators so it matches the file tree's paths on Windows.
+fn from_git(top: &Path, rel: &str) -> String {
+    rel.split('/').fold(top.to_path_buf(), |p, c| p.join(c)).to_string_lossy().into_owned()
+}
+
 /// Changed files under `root` (absolute paths, sorted). Empty, not an error,
 /// for folders outside git.
 pub fn status(root: &Path) -> anyhow::Result<Vec<Change>> {
@@ -145,7 +151,7 @@ pub fn status(root: &Path) -> anyhow::Result<Vec<Change>> {
     if !out.status.success() {
         anyhow::bail!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    let abs = |rel: &str| top.join(rel).to_string_lossy().into_owned();
+    let abs = |rel: &str| from_git(&top, rel);
     let mut changes: Vec<Change> = parse_porcelain(&out.stdout)
         .into_iter()
         .map(|(path, status, old)| Change { path: abs(&path), status, old_path: old.as_deref().map(abs) })
@@ -248,7 +254,7 @@ fn change_of(root: &Path, top: &Path, rel: &Path) -> anyhow::Result<Option<Chang
     Ok(parse_porcelain(entry)
         .into_iter()
         .next()
-        .map(|(path, status, _)| Change { path: top.join(path).to_string_lossy().into_owned(), status, old_path: None }))
+        .map(|(path, status, _)| Change { path: from_git(top, &path), status, old_path: None }))
 }
 
 /// Line diff of `path` between HEAD and the working tree. Untracked files are
