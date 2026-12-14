@@ -2,6 +2,7 @@
   import { onMount, untrack } from "svelte";
   import {
     FONT_SIZE,
+    MCP_AGENTS,
     newId,
     type Settings,
     type SettingsData,
@@ -54,7 +55,7 @@
   }
 
   function addProfile() {
-    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true });
+    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true, mcp: false });
   }
 
   function removeProfile(i: number) {
@@ -145,9 +146,10 @@
           <p class="help">
             Tabs come back after a restart. The <em>resume</em> command runs instead of the command
             for the first restored tab of that profile in each folder (e.g.
-            <code>codex resume --last</code>); empty means the command. Each tab has a stable
-            <code>$PITWALL_TAB_ID</code>: a resume command using it runs for every tab, so each can
-            reopen its own conversation (Claude: <code>--session-id</code> / <code>--resume</code>).
+            <code>codex resume --last</code>); empty means the command. Claude tabs each reopen their
+            own conversation: Pitwall gives every tab an id and adds it to <code>claude</code> and
+            <code>claude --resume</code>. Custom profiles can use the id as
+            <code>$PITWALL_TAB_ID</code>; a resume command using it runs for every tab.
           </p>
           <div class="grid">
             <span class="head" title="Shown in the + menu">On</span>
@@ -155,6 +157,7 @@
             <span class="head">Name</span>
             <span class="head">Command</span>
             <span class="head">Resume with</span>
+            <span class="head" title="Connect to Pitwall's MCP server (known agents)">MCP</span>
             <span></span>
             {#each draft.profiles as p, i (p.id)}
               <input type="checkbox" bind:checked={p.enabled} aria-label="Enable {p.name || 'profile'}" />
@@ -178,6 +181,17 @@
                 autocapitalize="off"
                 autocomplete="off"
               />
+              {#if MCP_AGENTS.includes(p.id)}
+                <input
+                  type="checkbox"
+                  class="mcp"
+                  bind:checked={p.mcp}
+                  aria-label="Connect {p.name || 'profile'} to Pitwall's MCP server"
+                  title="Lets {p.name || 'the agent'} read your preview selection and show you files"
+                />
+              {:else}
+                <span></span>
+              {/if}
               <span class="actions">
                 <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
                 <button
@@ -191,6 +205,13 @@
             {/each}
           </div>
           <button type="button" class="add" onclick={addProfile}>+ Add profile</button>
+          <p class="help note">
+            <strong>MCP</strong> lets an agent read what you selected in the preview and show you files.
+            Pitwall runs the server itself, on 127.0.0.1 with a separate token per tab. For other
+            agents, point their MCP settings at <code>$PITWALL_MCP_URL</code> (Streamable HTTP, header
+            <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>), or pass the ready-made config file
+            <code>$PITWALL_MCP_CONFIG</code>. Every session has these variables.
+          </p>
         {:else}
           <h3>Appearance</h3>
           <div class="row top">
@@ -416,9 +437,16 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: auto auto 110px 1fr 1fr auto;
+    grid-template-columns: auto auto 110px 1fr 1fr auto auto;
     gap: 6px 8px;
     align-items: center;
+  }
+  .mcp {
+    justify-self: center;
+  }
+  .note {
+    margin-top: 16px;
+    font-size: calc(12px * var(--ui-scale));
   }
   .head {
     color: var(--muted);

@@ -44,7 +44,7 @@ describe("new session menu", () => {
     await fireEvent.click(screen.getByTitle("New session"));
     const menu = screen.getByRole("menu");
     const items = within(menu).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude --session-id \"$PITWALL_TAB_ID\" --mcp-config \"$PITWALL_MCP_CONFIG\" Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
+    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
     expect(within(menu).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual(["Claude Code", "Shell"]);
     await fireEvent.click(within(menu).getByText("Shell"));
     expect(screen.queryByRole("menu")).toBeNull();

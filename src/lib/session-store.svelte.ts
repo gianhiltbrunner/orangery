@@ -1,4 +1,4 @@
-import type { Profile } from "./settings.svelte";
+import { resumesTab, type Profile } from "./settings.svelte";
 
 export type Status = "busy" | "idle" | "attention" | "exited";
 
@@ -279,8 +279,8 @@ export class SessionStore {
   }
 }
 
-/** Whether a command refers to the tab's own id, so it can resume exactly that tab. */
-export const usesTabId = (command: string) => command.includes("PITWALL_TAB_ID");
+/** Whether a resume command reopens the tab's own conversation (see `resumesTab`). */
+export const usesTabId = resumesTab;
 
 const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

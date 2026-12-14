@@ -10,7 +10,7 @@
   import Sessions from "./lib/Sessions.svelte";
   import Workspaces from "./lib/Workspaces.svelte";
   import Worktrees from "./lib/Worktrees.svelte";
-  import { Settings, upgradeSnapshot } from "./lib/settings.svelte";
+  import { sessionProfile, Settings, upgradeSnapshot } from "./lib/settings.svelte";
   import {
     loadState,
     openRoot,
@@ -104,7 +104,7 @@
 
   function openStartup() {
     const p = settings.startupProfile();
-    if (p) store.add(p, store.current);
+    if (p) store.add(sessionProfile(p), store.current);
   }
 
   async function pickFolder() {

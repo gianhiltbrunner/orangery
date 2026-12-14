@@ -2,7 +2,7 @@
   import { ask } from "@tauri-apps/plugin-dialog";
   import type { Signal } from "./osc";
   import { sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
-  import type { Profile, Settings } from "./settings.svelte";
+  import { sessionProfile, type Profile, type Settings } from "./settings.svelte";
   import AgentIcon from "./AgentIcon.svelte";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
@@ -40,7 +40,7 @@
   }
 
   export function add(profile: Profile) {
-    store.add(profile, store.current);
+    store.add(sessionProfile(profile), store.current);
     menuOpen = false;
   }
 

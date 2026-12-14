@@ -146,6 +146,34 @@ describe("SettingsDialog", () => {
     expect(settings.profiles.map((p) => p.id)).not.toContain("codex");
   });
 
+  it("shows plain commands with an MCP toggle for known agents only", async () => {
+    const { settings, saveButton, onclose } = setup("sessions");
+    const commands = screen.getAllByLabelText<HTMLInputElement>("Command").map((i) => i.value);
+    expect(commands).toEqual(["claude", "codex", "opencode", "pi", ""]);
+    const resumes = screen.getAllByLabelText<HTMLInputElement>("Resume command").map((i) => i.value);
+    expect(resumes).toEqual(["claude --resume", "codex resume --last || codex", "opencode --continue || opencode", "pi --continue || pi", ""]);
+    const toggles = screen.getAllByLabelText<HTMLInputElement>(/^Connect .* to Pitwall's MCP server$/);
+    expect(toggles.map((t) => t.getAttribute("aria-label"))).toEqual([
+      "Connect Claude to Pitwall's MCP server",
+      "Connect Codex to Pitwall's MCP server",
+      "Connect opencode to Pitwall's MCP server",
+      "Connect pi to Pitwall's MCP server",
+    ]);
+    expect(toggles.every((t) => t.checked)).toBe(true);
+    // Custom profiles get no toggle, but the note explains how to connect them.
+    await fireEvent.click(screen.getByRole("button", { name: "+ Add profile" }));
+    expect(screen.getAllByLabelText(/^Connect .* to Pitwall's MCP server$/)).toHaveLength(4);
+    expect(screen.getByText(/Pitwall runs the server itself, on 127\.0\.0\.1/)).toBeTruthy();
+    expect(screen.getByText("$PITWALL_MCP_URL")).toBeTruthy();
+
+    await fireEvent.click(screen.getAllByTitle("Remove")[5]);
+    await fireEvent.click(toggles[1]);
+    await fireEvent.click(saveButton());
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(saved[0].profiles.map((p) => p.mcp)).toEqual([true, false, true, true, false]);
+    expect(settings.profile("codex")!.mcp).toBe(false);
+  });
+
   it("reorders profiles, keeping the ends fixed", async () => {
     const { names } = setup("sessions");
     const up = () => screen.getAllByTitle<HTMLButtonElement>("Move up");

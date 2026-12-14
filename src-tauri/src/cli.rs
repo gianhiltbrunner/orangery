@@ -50,7 +50,7 @@ Settings (applied to the running app at once):
   settings path                      Print the settings file's path
   profile list [--json]              List session profiles
   profile add --name <n> --command <c> [--resume <c>] [--disabled]
-  profile edit <id> [--name <n>] [--command <c>] [--resume <c>]
+  profile edit <id> [--name <n>] [--command <c>] [--resume <c>] [--mcp on|off]
   profile enable|disable|remove <id>
 
   help, --help                       This text
@@ -471,7 +471,8 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                 let on = if p["enabled"] == true { "on " } else { "off" };
                 let start = if startup.as_deref() == Some(id) { " (opens on start)" } else { "" };
                 let command = p["command"].as_str().filter(|c| !c.is_empty()).unwrap_or("(shell)");
-                text.push_str(&format!("{on}  {id:<12} {:<12} {command}{start}\n", p["name"].as_str().unwrap_or("")));
+                let mcp = if p["mcp"] == true { " [mcp]" } else { "" };
+                text.push_str(&format!("{on}  {id:<12} {:<12} {command}{mcp}{start}\n", p["name"].as_str().unwrap_or("")));
             }
             write!(out, "{text}").map_err(|e| Error::Failed(e.to_string()))
         }
@@ -500,17 +501,24 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         }
         Some("edit") => {
             let Some((id, rest)) = rest.split_first() else { return usage("profile edit needs a profile id") };
-            let opts = options(rest, &["--name", "--command", "--resume"], &[])?;
+            let opts = options(rest, &["--name", "--command", "--resume", "--mcp"], &[])?;
             if opts.is_empty() {
-                return usage("profile edit needs --name, --command or --resume");
+                return usage("profile edit needs --name, --command, --resume or --mcp");
             }
             let p = find_profile(file.profiles()?, id)?;
             for (k, v) in opts {
                 let v = v.unwrap_or("").trim();
-                if k == "--name" && v.is_empty() {
-                    return usage("--name can't be empty");
+                match k {
+                    "--name" if v.is_empty() => return usage("--name can't be empty"),
+                    "--mcp" => {
+                        // Only Claude, Codex, opencode and pi know how; the app ignores it elsewhere.
+                        let on = parse_setting("notifications", v, &[]).map_err(|_| {
+                            Error::Usage(format!("--mcp must be on or off, not {v:?}"))
+                        })?;
+                        p["mcp"] = on;
+                    }
+                    _ => p[&k[2..]] = json!(v),
                 }
-                p[&k[2..]] = json!(v);
             }
             file.save()
         }
@@ -899,6 +907,22 @@ mod tests {
         assert_eq!(cli(&e, &["profile", "edit", "codex", "--enabled", "x"]).0, 2);
         assert_eq!(cli(&e, &["profile", "edit", "nobody", "--name", "x"]).0, 2);
         assert_eq!(cli(&e, &["profile", "edit"]).0, 2);
+    }
+
+    #[test]
+    fn profile_edit_turns_mcp_on_and_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        saved(tmp.path());
+        let e = env(tmp.path());
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--mcp", "off"]).0, 0);
+        assert_eq!(read(tmp.path())["profiles"][0]["mcp"], false);
+        assert!(!cli(&e, &["profile", "list"]).1.lines().next().unwrap().contains("[mcp]"));
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--mcp", "on"]).0, 0);
+        assert_eq!(read(tmp.path())["profiles"][0]["mcp"], true);
+        assert!(cli(&e, &["profile", "list"]).1.lines().next().unwrap().contains("[mcp]"));
+        let (code, _, err) = cli(&e, &["profile", "edit", "claude", "--mcp", "sometimes"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("--mcp must be on or off"), "{err}");
     }
 
     // --- session commands ---
