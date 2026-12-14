@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  BUSY_MS,
   folderKey,
   IDLE_MS,
   NOTIFY_GAP_MS,
@@ -22,6 +23,12 @@ describe("SessionStore", () => {
     store.onattention = (s, msg) => alerts.push(`${s.profile.name}: ${msg}`);
     store.setCurrent("/a");
   });
+
+  /** Steady output from `from` to `to`, like a working agent. */
+  const stream = (key: number, from: number, to: number) => {
+    for (let t = from; t < to; t += 100) store.output(key, t);
+    store.output(key, to);
+  };
 
   it("keeps tabs per folder", () => {
     const a = store.add(claude, "/a");
@@ -55,8 +62,7 @@ describe("SessionStore", () => {
   it("flags background agents that go quiet after real work", () => {
     const bg = store.add(claude, "/a");
     store.add(shell, "/a"); // now the active one
-    store.output(bg.key, 0);
-    store.output(bg.key, WORK_MS);
+    stream(bg.key, 0, WORK_MS);
     expect(bg.status).toBe("busy");
     store.tick(WORK_MS + IDLE_MS + 1);
     expect(bg.status).toBe("attention");
@@ -65,8 +71,7 @@ describe("SessionStore", () => {
 
   it("does not flag short bursts or sessions the user is watching", () => {
     const s = store.add(claude, "/a");
-    store.output(s.key, 0);
-    store.output(s.key, WORK_MS);
+    stream(s.key, 0, WORK_MS);
     store.tick(WORK_MS + IDLE_MS + 1);
     expect(s.status).toBe("idle");
     const bg = store.add(shell, "/a");
@@ -180,8 +185,7 @@ describe("SessionStore", () => {
 
     it("keeps a session busy until it has been quiet longer than IDLE_MS", () => {
       const bg = store.add(claude, "/b");
-      store.output(bg.key, 0);
-      store.output(bg.key, WORK_MS);
+      stream(bg.key, 0, WORK_MS);
       store.tick(WORK_MS + IDLE_MS);
       expect(bg.status).toBe("busy");
       store.tick(WORK_MS + IDLE_MS + 1);
@@ -190,8 +194,7 @@ describe("SessionStore", () => {
 
     it("drops a short background burst back to idle without alerting", () => {
       const bg = store.add(claude, "/b");
-      store.output(bg.key, 0);
-      store.output(bg.key, WORK_MS - 1);
+      stream(bg.key, 0, WORK_MS - 1);
       store.tick(WORK_MS + IDLE_MS);
       expect(bg.status).toBe("idle");
       expect(alerts).toEqual([]);
@@ -199,10 +202,21 @@ describe("SessionStore", () => {
 
     it("output only marks the start of a busy period once", () => {
       const s = store.add(claude, "/b");
-      store.output(s.key, 10);
-      store.output(s.key, 20);
+      stream(s.key, 10, 10 + BUSY_MS * 2);
       expect(s.busySince).toBe(10);
-      expect(s.lastOutput).toBe(20);
+      expect(s.lastOutput).toBe(10 + BUSY_MS * 2);
+    });
+
+    it("ignores brief redraws from an idle program", () => {
+      const s = store.add(claude, "/b");
+      store.add(shell, "/b");
+      // A redraw every few seconds never adds up to a burst.
+      for (let t = 0; t < 30_000; t += IDLE_MS + 1) store.output(s.key, t);
+      stream(s.key, 40_000, 40_000 + BUSY_MS - 100);
+      expect(s.status).toBe("idle");
+      store.output(s.key, 40_000 + BUSY_MS);
+      expect(s.status).toBe("busy");
+      expect(s.busySince).toBe(40_000);
     });
   });
 
@@ -265,8 +279,7 @@ describe("SessionStore", () => {
       expect(store.seen(s)).toBe(true);
       store.setWindowFocused(false);
       expect(store.seen(s)).toBe(false);
-      store.output(s.key, 0);
-      store.output(s.key, WORK_MS);
+      stream(s.key, 0, WORK_MS);
       store.tick(WORK_MS + IDLE_MS + 1);
       expect(s.status).toBe("attention");
       // Activating while unfocused doesn't count as seeing it.

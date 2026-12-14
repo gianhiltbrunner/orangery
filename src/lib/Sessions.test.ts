@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mounted, stub, typed } from "../test/TerminalStub.svelte";
-import { SessionStore } from "./session-store.svelte";
+import { BUSY_MS, SessionStore } from "./session-store.svelte";
 import Sessions from "./Sessions.svelte";
 import { Settings } from "./settings.svelte";
 
@@ -236,7 +236,13 @@ describe("tabs", () => {
     term.ontitle!("✳ Planning");
     await tick();
     expect(tabs()[0].querySelector(".label")!.textContent).toBe("Planning");
+    const now = vi.spyOn(performance, "now");
+    now.mockReturnValue(0);
     term.onoutput!();
+    expect(s.lastOutput).toBe(0);
+    now.mockReturnValue(BUSY_MS);
+    term.onoutput!();
+    now.mockRestore();
     expect(s.status).toBe("busy");
     term.onsignal!({ kind: "progress", busy: false, error: false });
     expect(s.source).toBe("agent");

@@ -21,6 +21,8 @@ export interface Session {
   message: string;
   lastOutput: number;
   busySince: number;
+  /** Start of the current output burst; null after a quiet spell. */
+  burstStart: number | null;
   /** The process runs only once started; restored tabs start when first shown. */
   started: boolean;
   /** Start with the profile's resume command instead of its command. */
@@ -44,6 +46,8 @@ export interface SavedState {
 
 /** Output quieter than this counts as idle. */
 export const IDLE_MS = 1500;
+/** Output must keep coming this long before a session shows as busy, so idle redraws don't. */
+export const BUSY_MS = 1000;
 /** Only output bursts longer than this count as work worth flagging. */
 export const WORK_MS = 3000;
 /** Minimum gap between two notifications from the same session. */
@@ -94,6 +98,7 @@ export class SessionStore {
       message: "",
       lastOutput: 0,
       busySince: 0,
+      burstStart: null,
       started: true,
       resume: false,
       ...opts,
@@ -158,10 +163,11 @@ export class SessionStore {
   output(key: number, now: number) {
     const s = this.find(key);
     if (!s || s.status === "exited") return;
+    if (s.burstStart === null || now - s.lastOutput > IDLE_MS) s.burstStart = now;
     s.lastOutput = now;
-    if (s.source === "activity" && s.status !== "busy") {
+    if (s.source === "activity" && s.status !== "busy" && now - s.burstStart >= BUSY_MS) {
       s.status = "busy";
-      s.busySince = now;
+      s.busySince = s.burstStart;
     }
   }
 

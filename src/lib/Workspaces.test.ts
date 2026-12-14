@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
-import { SessionStore } from "./session-store.svelte";
+import { BUSY_MS, SessionStore } from "./session-store.svelte";
 import Workspaces from "./Workspaces.svelte";
 
 const shell = { name: "Shell", command: "", resume: "" };
@@ -45,6 +45,7 @@ describe("Workspaces", () => {
       store.add(shell, null); // home sessions aren't a folder
       store.setCurrent("/w/app");
       store.output(a.key, 0);
+      store.output(a.key, BUSY_MS);
       store.notify(b.key, "", 0);
     });
     await fireEvent.click(button());
