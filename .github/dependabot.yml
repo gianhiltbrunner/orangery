@@ -1,0 +1,60 @@
+# Weekly dependency updates. Minor and patch updates of each ecosystem come
+# as one grouped PR and merge themselves once CI passes (see
+# workflows/dependabot-automerge.yml); major updates come one per PR and wait
+# for review. Security updates are separate, ignore the cooldown and also
+# merge themselves when they aren't major.
+#
+# cooldown: a release is only proposed once it is a week old, so a
+# compromised version that gets yanked within days never reaches auto-merge.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    # package.json pins exact versions; keep it that way.
+    versioning-strategy: increase
+    groups:
+      npm:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "deps(npm)"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "deps(cargo)"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "deps(actions)"
+    open-pull-requests-limit: 5
