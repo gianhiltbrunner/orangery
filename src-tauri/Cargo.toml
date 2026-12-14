@@ -38,7 +38,7 @@ dunce = "=1.0.5"
 notify-debouncer-full = "=0.8.0"
 percent-encoding = "=2.3.2"
 axum = { version = "=0.8.9", default-features = false, features = ["tokio", "http1"] }
-tokio = { version = "=1.54.2", features = ["net"] }
+tokio = { version = "=1.54.2", features = ["net", "sync"] }
 getrandom = "=0.4.4"
 similar = "=3.3.0"
 

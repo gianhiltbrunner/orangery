@@ -436,6 +436,7 @@ fn perf_mcp_latency() {
         }
         fn open_file(&self, _: &mcp::Client, _: &Path, _: Option<u32>, _: Option<u32>, _: bool) {}
         fn status(&self, _: &mcp::Client, _: &str, _: Option<&str>) {}
+        fn edit_file(&self, _: &mcp::Client, _: &Path, _: tokio::sync::oneshot::Sender<()>) {}
     }
     let registry = Arc::new(mcp::Registry::default());
     let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/") });

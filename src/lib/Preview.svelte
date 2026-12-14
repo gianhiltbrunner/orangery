@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ask } from "@tauri-apps/plugin-dialog";
+  import { untrack } from "svelte";
   import { EditSession } from "./edit-session.svelte";
   import { git } from "./git-status.svelte";
   import { readText, writeText, type TextFile } from "./ipc";
@@ -20,6 +21,8 @@
     request = 0,
     onopen,
     onclose,
+    editFor = null,
+    oneditdone,
   }: {
     root: string;
     path: string;
@@ -32,6 +35,10 @@
     request?: number;
     onopen: (path: string) => void;
     onclose: () => void;
+    /** A file `pitwall edit` opened (e.g. as git's $EDITOR): edit it right away. */
+    editFor?: { id: number; path: string; label: string } | null;
+    /** The edit `editFor` started has ended (Done, Esc, or dropped). */
+    oneditdone?: (id: number) => void;
   } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
@@ -86,6 +93,33 @@
     return () => (stale = true);
   });
 
+  // `pitwall edit`: open the requested file in the editor once it's loaded.
+  let agentEdit = $state<{ id: number; path: string } | null>(null);
+  /** The last request started: each one opens the editor once. */
+  let startedId = 0;
+  $effect(() => {
+    const r = editFor;
+    if (!r || r.path !== path || !file || r.id === startedId) return;
+    if (edit && edit.path !== path) return; // the switch prompt below decides first
+    untrack(() => {
+      startedId = r.id;
+      agentEdit = { id: r.id, path: r.path };
+      if (file!.binary || file!.truncated) return void (agentEdit = null), oneditdone?.(r.id);
+      view = "file";
+      edit = new EditSession(path, file!);
+      saveError = null;
+    });
+  });
+  // ... and report when that edit ends, however it ends.
+  $effect(() => {
+    const [e, a] = [edit, agentEdit];
+    if (a && (!e || e.path !== a.path)) {
+      agentEdit = null;
+      untrack(() => oneditdone?.(a.id));
+    }
+  });
+  const waiting = $derived(editFor && agentEdit?.id === editFor.id && editing ? editFor : null);
+
   // Switching files with unsaved edits: ask, and go back to them if wanted.
   $effect(() => {
     const p = path;
@@ -123,7 +157,11 @@
   }
 
   async function stopEdit() {
-    if (edit?.dirty && !(await confirmDiscard(edit))) return;
+    if (waiting && edit?.dirty) {
+      // Done for a waiting program: keep the text, it's what it reads next.
+      await save();
+      if (edit?.dirty) return;
+    } else if (edit?.dirty && !(await confirmDiscard(edit))) return;
     edit = null;
     host.focus();
   }
@@ -195,12 +233,19 @@
       <button class="action" onclick={() => save()} disabled={!editing.dirty || editing.saving} title="Save ({saveKey})"
         >Save</button
       >
-      <button class="action" onclick={stopEdit} title="Stop editing (Esc)">Done</button>
+      <button class="action" class:primary={!!waiting} onclick={stopEdit} title={waiting ? "Save and hand back (Esc)" : "Stop editing (Esc)"}
+        >Done</button
+      >
     {:else if editable}
       <button class="action" onclick={startEdit} title="Edit this file">Edit</button>
     {/if}
     <button class="close" onclick={close} title="Close preview (Esc)">×</button>
   </header>
+  {#if waiting && !editing?.conflict}
+    <div class="banner waiting">
+      <span><strong>{waiting.label}</strong> is waiting for this file. Done saves it and hands it back.</span>
+    </div>
+  {/if}
   {#if editing?.conflict}
     <div class="banner">
       <span>{editing.conflict === "deleted" ? "This file was deleted on disk." : "This file changed on disk."}</span>
@@ -316,6 +361,14 @@
   .close:hover {
     color: var(--fg);
     background: var(--hover);
+  }
+  .banner.waiting {
+    color: var(--fg);
+    background: var(--selected);
+  }
+  .action.primary {
+    color: var(--fg);
+    background: var(--selected);
   }
   .banner {
     display: flex;

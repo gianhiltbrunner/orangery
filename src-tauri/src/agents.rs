@@ -9,7 +9,8 @@
 //!
 //! Sessions also get the `pitwall` CLI (see cli.rs): a launcher for the app's
 //! own executable in a folder put first on `PATH`, `PITWALL_BIN` pointing at
-//! the executable, and `PITWALL_CONFIG_DIR` where its settings live.
+//! the executable, `PITWALL_CONFIG_DIR` where its settings live, and
+//! `EDITOR=pitwall edit --wait`.
 
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,10 @@ impl Agents {
             ("PITWALL_BIN".into(), self.exe.to_string_lossy().into_owned()),
             ("PITWALL_CONFIG_DIR".into(), self.config_dir.to_string_lossy().into_owned()),
             ("PATH".into(), self.path_with_bin(std::env::var_os("PATH"))),
+            // Programs that open an editor (git commit, Claude's Ctrl+G) use
+            // Pitwall's. A user's own `export EDITOR=…` in their shell config
+            // runs later and wins; $VISUAL is left alone for the same reason.
+            ("EDITOR".into(), "pitwall edit --wait".into()),
         ])
     }
 
@@ -195,6 +200,7 @@ mod tests {
         let env: std::collections::HashMap<_, _> = agents.session_env("a").unwrap().into_iter().collect();
         assert_eq!(env["PITWALL_BIN"], Path::new("/app/Pitwall").to_string_lossy());
         assert_eq!(env["PITWALL_CONFIG_DIR"], Path::new("/config").to_string_lossy());
+        assert_eq!(env["EDITOR"], "pitwall edit --wait");
         let first = std::env::split_paths(&env["PATH"]).next().unwrap();
         assert_eq!(first, tmp.path().join("bin"));
         #[cfg(unix)]

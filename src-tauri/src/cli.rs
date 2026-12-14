@@ -31,13 +31,15 @@ pub const FONT_SIZE: (i64, i64) = (9, 24);
 /// Built-in profile ids, as `BUILTIN_PROFILES` in src/lib/settings.svelte.ts.
 pub const BUILTIN_PROFILES: &[&str] = &["claude", "codex", "opencode", "pi", "shell"];
 
-const COMMANDS: &[&str] = &["open", "selection", "status", "settings", "profile", "help"];
+const COMMANDS: &[&str] = &["open", "edit", "selection", "status", "settings", "profile", "help"];
 
 const HELP: &str = "\
 Usage: pitwall <command> [args]
 
 Inside a Pitwall session:
   open <path>[:line[-end]] [--diff]   Show a file in the preview (--diff: its changes)
+  edit [--wait] <path>               Open a file in Pitwall's editor; --wait returns when
+                                     you click Done (sessions have EDITOR='pitwall edit --wait')
   selection                          Print the text selected in the preview
   status busy|idle|attention [msg]   Report this session's state (e.g. from agent hooks)
 
@@ -165,6 +167,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         None | Some("help" | "-h" | "--help") => write!(out, "{HELP}").map_err(|e| Error::Failed(e.to_string())),
         Some("--version") => say(out, &format!("pitwall {}", env!("CARGO_PKG_VERSION"))),
         Some("open") => open(rest, env, out),
+        Some("edit") => edit(rest, env),
         Some("selection") => {
             no_more(rest)?;
             let text = call_tool(env, "get_selection", json!({}))?;
@@ -230,6 +233,34 @@ fn split_lines(spec: &str, cwd: &Path) -> Result<(String, Option<u32>, Option<u3
     }
 }
 
+/// `pitwall edit [--wait] <path>`: what `$EDITOR` runs in Pitwall sessions.
+fn edit(args: &[String], env: &Env) -> Result {
+    let mut wait = false;
+    let mut path = None;
+    for a in args {
+        match a.as_str() {
+            "--wait" | "-w" => wait = true,
+            // Editors are often called as `$EDITOR +12 file`; the line is ignored.
+            s if s.starts_with('+') && s[1..].bytes().all(|b| b.is_ascii_digit()) => {}
+            s if s.starts_with('-') => return usage(format!("unknown option {s:?}")),
+            s if path.is_none() => path = Some(s),
+            s => return usage(format!("edit takes one file, not also {s:?}")),
+        }
+    }
+    let Some(path) = path else { return usage("edit needs a file") };
+    let path = env.cwd.join(path);
+    if !path.is_file() {
+        return failed(format!("no such file: {}", path.display()));
+    }
+    let body = json!({ "path": path.to_string_lossy(), "wait": wait });
+    let timeout = if wait { None } else { Some(Duration::from_secs(15)) };
+    let (code, reply) = post_with(env, "/edit", &body, timeout)?;
+    match code {
+        204 => Ok(()),
+        _ => failed(format!("Pitwall answered {code}: {}", reply.trim())),
+    }
+}
+
 fn status(args: &[String], env: &Env) -> Result {
     let Some((state, message)) = args.split_first() else { return usage("status needs busy, idle or attention") };
     if !matches!(state.as_str(), "busy" | "idle" | "attention") {
@@ -264,6 +295,11 @@ fn call_tool(env: &Env, name: &str, arguments: Value) -> Result<String> {
 
 /// POSTs JSON to the running app; only ever to localhost.
 fn post(env: &Env, path: &str, body: &Value) -> Result<(u16, String)> {
+    post_with(env, path, body, Some(Duration::from_secs(15)))
+}
+
+/// `post` with a read timeout; `None` waits as long as the app takes.
+fn post_with(env: &Env, path: &str, body: &Value, timeout: Option<Duration>) -> Result<(u16, String)> {
     let (Some(url), Some(token)) = (&env.url, &env.token) else {
         return failed("not inside a Pitwall session (PITWALL_MCP_URL and PITWALL_MCP_TOKEN are not set)");
     };
@@ -274,7 +310,7 @@ fn post(env: &Env, path: &str, body: &Value) -> Result<(u16, String)> {
     }
     let unreachable = |e: std::io::Error| Error::Failed(format!("Pitwall isn't reachable at {addr} ({e}); is it still running?"));
     let mut stream = TcpStream::connect(addr).map_err(unreachable)?;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).map_err(unreachable)?;
+    stream.set_read_timeout(timeout).map_err(unreachable)?;
     let body = body.to_string();
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
@@ -952,7 +988,8 @@ mod tests {
     fn session_commands_need_a_session() {
         let tmp = tempfile::tempdir().unwrap();
         let e = env(tmp.path());
-        for args in [&["open", "a.rs"][..], &["selection"], &["status", "busy"]] {
+        std::fs::write(tmp.path().join("msg.txt"), "").unwrap();
+        for args in [&["open", "a.rs"][..], &["selection"], &["status", "busy"], &["edit", "msg.txt"]] {
             let (code, _, err) = cli(&e, args);
             assert_eq!(code, 1, "{args:?}");
             assert!(err.contains("not inside a Pitwall session"), "{err}");
@@ -994,6 +1031,7 @@ mod tests {
         selection: Mutex<Option<mcp::Selection>>,
         opened: Mutex<Vec<(PathBuf, Option<u32>, Option<u32>, bool)>>,
         statuses: Mutex<Vec<(u32, String, Option<String>)>>,
+        edits: Mutex<Vec<(PathBuf, Option<tokio::sync::oneshot::Sender<()>>)>>,
     }
 
     impl mcp::Host for Host {
@@ -1005,6 +1043,9 @@ mod tests {
         }
         fn status(&self, client: &mcp::Client, state: &str, message: Option<&str>) {
             self.statuses.lock().unwrap().push((client.session, state.into(), message.map(str::to_owned)));
+        }
+        fn edit_file(&self, _: &mcp::Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
+            self.edits.lock().unwrap().push((path.to_path_buf(), Some(done)));
         }
     }
 
@@ -1088,6 +1129,80 @@ mod tests {
             *host.statuses.lock().unwrap(),
             [(7, "busy".into(), None), (7, "attention".into(), Some("Allow edit?".into())), (7, "idle".into(), None)]
         );
+    }
+
+    #[test]
+    fn edit_opens_a_file_and_returns_at_once_without_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("msg.txt"), "").unwrap();
+        let (host, _registry, env) = session(&root);
+        let (code, _, err) = cli(&env, &["edit", "msg.txt"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let edits = host.edits.lock().unwrap();
+        assert_eq!(edits.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [root.join("msg.txt")]);
+    }
+
+    #[test]
+    fn edit_wait_returns_only_when_the_user_is_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        // Outside the session's folder, like git's or Claude's temp files can be.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = dunce::canonicalize(elsewhere.path()).unwrap().join("COMMIT_EDITMSG");
+        std::fs::write(&file, "").unwrap();
+        let (host, _registry, env) = session(&root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = file.to_string_lossy().into_owned();
+        std::thread::spawn(move || tx.send(cli(&env, &["edit", "--wait", "+1", &path])).unwrap());
+        // Wait until the app has the edit, then check the CLI is still blocked.
+        let done = loop {
+            if let Some((p, done)) = host.edits.lock().unwrap().first_mut() {
+                assert_eq!(*p, file);
+                break done.take().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "still waiting for Done");
+        done.send(()).unwrap();
+        let (code, _, err) = rx.recv_timeout(Duration::from_secs(10)).expect("returns after Done");
+        assert_eq!((code, err.as_str()), (0, ""));
+    }
+
+    #[test]
+    fn edit_wait_returns_when_the_app_drops_the_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("a"), "").unwrap();
+        let (host, _registry, env) = session(&root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(cli(&env, &["edit", "--wait", "a"])).unwrap());
+        loop {
+            let mut edits = host.edits.lock().unwrap();
+            if let Some((_, done)) = edits.first_mut() {
+                drop(done.take()); // e.g. the window reloaded
+                break;
+            }
+            drop(edits);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("returns").0, 0);
+    }
+
+    #[test]
+    fn edit_checks_its_arguments_and_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        let (host, _registry, env) = session(&root);
+        for args in [&["edit"][..], &["edit", "--force", "x"], &["edit", "a", "b"]] {
+            assert_eq!(cli(&env, args).0, 2, "{args:?}");
+        }
+        let (code, _, err) = cli(&env, &["edit", "missing.txt"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("no such file"), "{err}");
+        assert_eq!(cli(&env, &["edit", "dir"]).0, 1);
+        assert!(host.edits.lock().unwrap().is_empty());
     }
 
     #[test]
