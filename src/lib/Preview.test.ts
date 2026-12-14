@@ -306,4 +306,104 @@ describe("Preview editing", () => {
     await fireEvent.click(screen.getByTitle<HTMLButtonElement>("Close preview (Esc)"));
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
   });
+
+  describe("pitwall edit ($EDITOR)", () => {
+    const MSG = "/repo/.git/COMMIT_EDITMSG";
+    const request = { id: 7, path: MSG, label: "Claude" };
+    const change = async (t: string) => {
+      (views.get("edit")!.onchange as (t: string) => void)(t);
+      await tick();
+    };
+
+    async function waitingEdit(text = "") {
+      disk[MSG] = { text };
+      const oneditdone = vi.fn();
+      const r = setup(MSG, { editFor: request, oneditdone });
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      return { ...r, oneditdone };
+    }
+
+    it("opens the requested file straight in the editor and says who waits", async () => {
+      const { oneditdone } = await waitingEdit("# Please enter the commit message");
+      expect(views.get("edit")!.text).toBe("# Please enter the commit message");
+      expect(screen.getByText("Claude").closest(".banner")!.textContent).toContain("is waiting for this file");
+      expect(screen.getByTitle("Save and hand back (Esc)").classList.contains("primary")).toBe(true);
+      expect(oneditdone).not.toHaveBeenCalled();
+    });
+
+    it("Done saves the text and hands the file back, without asking", async () => {
+      const { oneditdone } = await waitingEdit();
+      await change("Fix the build");
+      await fireEvent.click(screen.getByTitle("Save and hand back (Esc)"));
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(7));
+      expect(writes).toEqual([{ path: MSG, contents: "Fix the build", expected: "t1" }]);
+      expect(askMock).not.toHaveBeenCalled();
+      expect(shown()).toBe("code");
+      expect(screen.queryByText("is waiting for this file", { exact: false })).toBeNull();
+    });
+
+    it("Done without changes hands it back at once", async () => {
+      const { oneditdone } = await waitingEdit("text");
+      await fireEvent.click(screen.getByTitle("Save and hand back (Esc)"));
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledOnce());
+      expect(writes).toEqual([]);
+    });
+
+    it("Escape does the same as Done", async () => {
+      const { oneditdone } = await waitingEdit();
+      await change("msg");
+      screen.getByTestId("view").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(7));
+      expect(writes.map((w) => w.contents)).toEqual(["msg"]);
+    });
+
+    it("keeps editing when saving hits a conflict, and doesn't hand back", async () => {
+      const { oneditdone } = await waitingEdit("a");
+      writeResult = () => ({ status: "conflict" });
+      await change("b");
+      await fireEvent.click(screen.getByTitle("Save and hand back (Esc)"));
+      await vi.waitFor(() => expect(screen.getByText("This file changed on disk.")).toBeTruthy());
+      expect(shown()).toBe("edit");
+      expect(oneditdone).not.toHaveBeenCalled();
+    });
+
+    it("hands back binary or truncated files without editing them", async () => {
+      disk[MSG] = { text: "", binary: true };
+      const oneditdone = vi.fn();
+      setup(MSG, { editFor: request, oneditdone });
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(7));
+      expect(shown()).not.toBe("edit");
+    });
+
+    it("waits for the requested file to be shown", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      disk[MSG] = { text: "" };
+      const oneditdone = vi.fn();
+      const { rerender } = setup("/r/a.ts", { editFor: request, oneditdone });
+      await vi.waitFor(() => expect(shown()).toBe("code"));
+      await rerender({ path: MSG });
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      expect(oneditdone).not.toHaveBeenCalled();
+    });
+
+    it("an ordinary edit of another file is not handed to anyone", async () => {
+      disk["/r/a.ts"] = { text: "x" };
+      const oneditdone = vi.fn();
+      setup("/r/a.ts", { editFor: null, oneditdone });
+      await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      await fireEvent.click(screen.getByTitle("Stop editing (Esc)"));
+      expect(oneditdone).not.toHaveBeenCalled();
+      expect(screen.queryByText("is waiting for this file", { exact: false })).toBeNull();
+    });
+
+    it("starts again for a new request on the same file", async () => {
+      const { oneditdone, rerender } = await waitingEdit();
+      await fireEvent.click(screen.getByTitle("Save and hand back (Esc)"));
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(7));
+      await rerender({ editFor: { ...request, id: 8 } });
+      await vi.waitFor(() => expect(shown()).toBe("edit"));
+      await fireEvent.click(screen.getByTitle("Save and hand back (Esc)"));
+      await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(8));
+    });
+  });
 });

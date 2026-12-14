@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -12,6 +12,7 @@
   import Worktrees from "./lib/Worktrees.svelte";
   import { sessionProfile, Settings, upgradeSnapshot } from "./lib/settings.svelte";
   import {
+    editDone,
     loadState,
     openRoot,
     quitApp,
@@ -53,6 +54,19 @@
   const settings = new Settings();
   const store = new SessionStore();
   let showSettings = $state(false);
+  /** A file `pitwall edit` (a session's $EDITOR) asked to edit, until the user is done. */
+  let agentEdit = $state<{ id: number; path: string; label: string } | null>(null);
+
+  function finishEdit(id: number) {
+    editDone(id).catch(() => {});
+    if (agentEdit?.id === id) agentEdit = null;
+  }
+
+  // Leaving the file (another file, closed preview, other folder) ends the edit,
+  // so a waiting program never hangs.
+  $effect(() => {
+    if (agentEdit && selected !== agentEdit.path) untrack(() => finishEdit(agentEdit!.id));
+  });
   let settingsSection = $state<"general" | "sessions">("general");
 
   function openSettings(section: "general" | "sessions" = "general") {
@@ -305,6 +319,17 @@
         openFile(p.path, p.line ? { start: p.line, end: p.endLine ?? p.line } : null, p.mode);
       },
     );
+    // `pitwall edit` (git commit, Claude's Ctrl+G, ...): open it in the editor.
+    const unlistenEdit = listen<{ session: number; path: string; id: number }>("agent-edit-file", ({ payload: p }) => {
+      if (agentEdit) finishEdit(agentEdit.id);
+      if (!root) {
+        finishEdit(p.id);
+        return flash("Open a folder to edit files in Pitwall");
+      }
+      const s = store.find(p.session);
+      agentEdit = { id: p.id, path: p.path, label: s ? sessionLabel(s) : "A session" };
+      openFile(p.path);
+    });
     const timer = setInterval(() => store.tick(performance.now()), 500);
     store.setWindowFocused(document.hasFocus());
     // Closing the window or quitting (Cmd+Q, our own menu item) with unsaved
@@ -320,7 +345,9 @@
       unlistenClose.then((f) => f());
       unlistenQuit.then((f) => f());
       clearInterval(timer);
-      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings]) u.then((f) => f());
+      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings, unlistenEdit]) {
+        u.then((f) => f());
+      }
     };
   });
 
@@ -394,6 +421,8 @@
           bind:this={preview}
           {root}
           path={selected}
+          editFor={agentEdit}
+          oneditdone={finishEdit}
           {version}
           lines={highlight}
           mode={previewMode}

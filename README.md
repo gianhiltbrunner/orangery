@@ -46,6 +46,7 @@ Every Pitwall session has a `pitwall` command on its `PATH`, so agents and scrip
 
 ```sh
 pitwall open docs/plan.md:10-20         # show a file in the preview (--diff for its changes)
+pitwall edit --wait msg.txt             # edit a file in Pitwall, return when you click Done
 pitwall selection                       # print what's selected in the preview
 pitwall status attention "Allow edit?"  # report this session's state, e.g. from agent hooks
 pitwall settings set theme nord         # theme, uiFont, uiScale, terminalFontSize, ... (`settings keys`)
@@ -53,7 +54,7 @@ pitwall profile add --name Aider --command aider
 pitwall profile enable codex
 ```
 
-`open`, `selection` and `status` work inside Pitwall sessions only (they use the session's token). `settings` and `profile` edit the settings file with the same checks as the Settings dialog, and the running app picks changes up at once. A profile added from outside is announced in the app, since profiles are commands Pitwall runs. Outside a session the CLI is the app's executable itself (`/Applications/Pitwall.app/Contents/MacOS/Pitwall settings …`), and `$PITWALL_BIN` points to it inside one.
+`open`, `edit`, `selection` and `status` work inside Pitwall sessions only (they use the session's token). Sessions set `EDITOR="pitwall edit --wait"`, so `git commit`, Claude Code's Ctrl+G and other programs that open an editor use Pitwall's; an `export EDITOR=…` in your shell config still wins. `settings` and `profile` edit the settings file with the same checks as the Settings dialog, and the running app picks changes up at once. A profile added from outside is announced in the app, since profiles are commands Pitwall runs. Outside a session the CLI is the app's executable itself (`/Applications/Pitwall.app/Contents/MacOS/Pitwall settings …`), and `$PITWALL_BIN` points to it inside one.
 
 ## Build from source
 

@@ -5,7 +5,9 @@
 //!
 //! Each session gets its own bearer token, so a request identifies the tab it
 //! came from. `POST /status` is a side channel for agents (or hooks) to report
-//! working/idle without involving the model.
+//! working/idle without involving the model, and `POST /edit` opens a file in
+//! the editor for `pitwall edit` (the sessions' `$EDITOR`), optionally waiting
+//! until the user is done with it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,8 +23,9 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_SELECTION_CHARS: usize = 20_000;
 
-const INSTRUCTIONS: &str = "Pitwall is the app hosting this terminal. Use its tools to read what the user selected \
-     and to show them files. Its `pitwall` CLI changes settings and session profiles: see `pitwall help`.";
+const INSTRUCTIONS: &str = "Pitwall is the editor hosting this terminal: when the user says \"the editor\" or \"the app\" \
+     they mean Pitwall, and $EDITOR opens files in it. Use its tools to read what the user selected and to show them \
+     files. Its `pitwall` CLI changes its settings and session profiles: see `pitwall help`.";
 
 /// What the user selected in the preview. Lines are 1-based and inclusive;
 /// `None` when the preview has no line numbers (Markdown, PDF).
@@ -48,6 +51,9 @@ pub trait Host: Send + Sync {
     /// `diff`: show the file's uncommitted changes instead of its content.
     fn open_file(&self, client: &Client, path: &Path, line: Option<u32>, end_line: Option<u32>, diff: bool);
     fn status(&self, client: &Client, state: &str, message: Option<&str>);
+    /// Opens `path` (an existing file) for editing. `done` fires when the
+    /// user is done with it; dropping it ends a waiting request too.
+    fn edit_file(&self, client: &Client, path: &Path, done: tokio::sync::oneshot::Sender<()>);
 }
 
 #[derive(Default)]
@@ -136,6 +142,24 @@ async fn handle_http(registry: &Registry, host: &dyn Host, req: Request) -> Resp
                 return StatusCode::BAD_REQUEST.into_response();
             }
             host.status(&client, state, msg["message"].as_str());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        "/edit" => {
+            // Any file the session names: its process can read it anyway, and
+            // the app grants the preview that one file only while it's open.
+            let Some(path) = msg["path"].as_str().map(Path::new).filter(|p| p.is_absolute()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let Ok(path) = dunce::canonicalize(path) else { return StatusCode::NOT_FOUND.into_response() };
+            if !path.is_file() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let (done, finished) = tokio::sync::oneshot::channel();
+            host.edit_file(&client, &path, done);
+            if msg["wait"] == true {
+                // Err: the app dropped the edit (closed window, reload); still done.
+                let _ = finished.await;
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -270,6 +294,8 @@ mod tests {
         selection: Option<Selection>,
         opened: Mutex<Vec<(PathBuf, Option<u32>, Option<u32>, bool)>>,
         statuses: Mutex<Vec<(u32, String, Option<String>)>>,
+        /// Requested edits, with the sender a test fires to finish one.
+        edits: Mutex<Vec<(PathBuf, Option<tokio::sync::oneshot::Sender<()>>)>>,
     }
 
     impl Host for FakeHost {
@@ -278,6 +304,9 @@ mod tests {
         }
         fn open_file(&self, _: &Client, path: &Path, line: Option<u32>, end: Option<u32>, diff: bool) {
             self.opened.lock().unwrap().push((path.to_path_buf(), line, end, diff));
+        }
+        fn edit_file(&self, _: &Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
+            self.edits.lock().unwrap().push((path.to_path_buf(), Some(done)));
         }
         fn status(&self, client: &Client, state: &str, message: Option<&str>) {
             self.statuses.lock().unwrap().push((client.session, state.into(), message.map(Into::into)));

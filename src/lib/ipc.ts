@@ -62,6 +62,8 @@ export const writeText = (path: string, contents: string, expected: string | nul
 export const gitStatus = () => invoke<GitChange[]>("git_status");
 export const fileDiff = (path: string) => invoke<FileDiff>("file_diff", { path });
 export const gitWorktrees = () => invoke<Worktree[]>("git_worktrees");
+/** The user is done with a file `pitwall edit` opened (lets `--wait` return). */
+export const editDone = (id: number) => invoke<void>("edit_done", { id });
 
 export function ptySpawn(
   session: number,

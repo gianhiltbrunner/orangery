@@ -33,6 +33,36 @@ struct AppState {
     selection: Arc<Mutex<Option<mcp::Selection>>>,
     /// Reloads settings.json when the CLI (or a hand edit) changes it.
     settings_watcher: Mutex<Option<fs::Watcher>>,
+    /// Files opened by `pitwall edit`, by edit id: they may be outside the
+    /// open folder, so each grants the preview that one file until it's done.
+    edits: Arc<Edits>,
+}
+
+#[derive(Default)]
+struct Edits {
+    next: std::sync::atomic::AtomicU64,
+    open: Mutex<HashMap<u64, (PathBuf, tokio::sync::oneshot::Sender<()>)>>,
+}
+
+impl Edits {
+    fn start(&self, path: &Path, done: tokio::sync::oneshot::Sender<()>) -> u64 {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.open.lock().unwrap().insert(id, (path.to_path_buf(), done));
+        id
+    }
+
+    /// Ends an edit, letting a waiting `pitwall edit --wait` return.
+    fn finish(&self, id: u64) {
+        if let Some((_, done)) = self.open.lock().unwrap().remove(&id) {
+            let _ = done.send(());
+        }
+    }
+
+    /// `path` if an open edit granted it (exact file, after canonicalizing).
+    fn granted(&self, path: &Path) -> Option<PathBuf> {
+        let path = dunce::canonicalize(path).ok()?;
+        self.open.lock().unwrap().values().any(|(p, _)| *p == path).then_some(path)
+    }
 }
 
 impl AppState {
@@ -49,12 +79,18 @@ impl AppState {
     // Files can also come from the repository's other work trees (see
     // `git::within_repo`): agents often work in one next to the open folder.
     fn read_text(&self, path: &str) -> Result<fs::TextFile, String> {
-        let (_, file) = git::within_repo(&self.root()?, Path::new(path), fs::resolve_within).map_err(err)?;
+        let file = match self.edits.granted(Path::new(path)) {
+            Some(file) => file,
+            None => git::within_repo(&self.root()?, Path::new(path), fs::resolve_within).map_err(err)?.1,
+        };
         fs::read_text(&file, MAX_TEXT_BYTES).map_err(err)
     }
 
     fn write_text(&self, path: &str, contents: &str, expected: Option<&str>) -> Result<fs::WriteResult, String> {
-        let (_, file) = git::within_repo(&self.root()?, Path::new(path), fs::resolve_writable).map_err(err)?;
+        let file = match self.edits.granted(Path::new(path)) {
+            Some(file) => file,
+            None => git::within_repo(&self.root()?, Path::new(path), fs::resolve_writable).map_err(err)?.1,
+        };
         if file.is_dir() {
             return Err("is a directory".into());
         }
@@ -80,6 +116,7 @@ impl AppState {
 struct AppHost {
     app: tauri::AppHandle,
     selection: Arc<Mutex<Option<mcp::Selection>>>,
+    edits: Arc<Edits>,
 }
 
 impl mcp::Host for AppHost {
@@ -95,6 +132,14 @@ impl mcp::Host for AppHost {
                 "session": client.session, "path": path, "line": line, "endLine": end_line, "mode": mode
             }),
         );
+    }
+
+    fn edit_file(&self, client: &mcp::Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
+        let id = self.edits.start(path, done);
+        let sent = self.app.emit("agent-edit-file", serde_json::json!({ "session": client.session, "path": path, "id": id }));
+        if sent.is_err() {
+            self.edits.finish(id);
+        }
     }
 
     fn status(&self, client: &mcp::Client, state: &str, message: Option<&str>) {
@@ -248,6 +293,13 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// The user is done with a file `pitwall edit` opened: a waiting
+/// `pitwall edit --wait` returns, and the preview loses access to the file.
+#[tauri::command]
+fn edit_done(state: State<AppState>, id: u64) {
+    state.edits.finish(id);
+}
+
 /// The user's current preview selection, for the `get_selection` tool.
 #[tauri::command]
 fn set_selection(state: State<AppState>, selection: Option<mcp::Selection>) {
@@ -329,6 +381,11 @@ fn end_all(state: &AppState) {
     for id in ids {
         state.end_pty(id);
     }
+    // The page that showed them is gone: let waiting `pitwall edit`s return.
+    let edits: Vec<u64> = state.edits.open.lock().unwrap().keys().copied().collect();
+    for id in edits {
+        state.edits.finish(id);
+    }
 }
 
 /// macOS app menu with "Settings…" (⌘,) after "About", and a Quit that asks
@@ -408,7 +465,11 @@ pub fn run() {
             main_window(app)?;
             perf::mark("window_created");
             let state = app.state::<AppState>();
-            let host = Arc::new(AppHost { app: app.handle().clone(), selection: state.selection.clone() });
+            let host = Arc::new(AppHost {
+                app: app.handle().clone(),
+                selection: state.selection.clone(),
+                edits: state.edits.clone(),
+            });
             // Agents still work as plain terminals if the server can't start.
             match mcp::serve(state.mcp.clone(), host) {
                 Ok(port) => {
@@ -457,6 +518,7 @@ pub fn run() {
             git_status,
             file_diff,
             git_worktrees,
+            edit_done,
             load_state,
             save_state,
             set_selection,
@@ -657,6 +719,47 @@ mod tests {
         end_all(&state);
         assert!(tokens.iter().all(|t| state.mcp.get(t).is_none()));
         assert!(state.tokens.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn edits_grant_exactly_their_file_until_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(base.join("open")).unwrap();
+        let msg = base.join("COMMIT_EDITMSG");
+        std::fs::write(&msg, "wip").unwrap();
+        std::fs::write(base.join("other.txt"), "no").unwrap();
+        let state = opened(&base.join("open"));
+        assert!(state.read_text(&s(msg.clone())).is_err());
+
+        let (done, mut finished) = tokio::sync::oneshot::channel();
+        let id = state.edits.start(&msg, done);
+        assert_eq!(state.read_text(&s(msg.clone())).unwrap().text, "wip");
+        // Through another spelling of the same file, too.
+        assert_eq!(state.read_text(&s(base.join("open/../COMMIT_EDITMSG"))).unwrap().text, "wip");
+        assert!(matches!(state.write_text(&s(msg.clone()), "Fix it", None), Ok(fs::WriteResult::Saved { .. })));
+        assert_eq!(std::fs::read_to_string(&msg).unwrap(), "Fix it");
+        // Only that file.
+        assert!(state.read_text(&s(base.join("other.txt"))).is_err());
+        assert!(finished.try_recv().is_err(), "still open");
+
+        state.edits.finish(id);
+        assert!(finished.try_recv().is_ok(), "the waiting edit returns");
+        assert!(state.read_text(&s(msg.clone())).is_err(), "access ends with the edit");
+        state.edits.finish(id); // twice: no-op
+    }
+
+    #[test]
+    fn end_all_releases_waiting_edits() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("f");
+        std::fs::write(&f, "").unwrap();
+        let (done, mut finished) = tokio::sync::oneshot::channel();
+        state.edits.start(&dunce::canonicalize(&f).unwrap(), done);
+        end_all(&state);
+        assert!(finished.try_recv().is_ok());
+        assert!(state.edits.open.lock().unwrap().is_empty());
     }
 
     #[cfg(unix)]
