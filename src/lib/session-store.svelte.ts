@@ -4,6 +4,7 @@ import {
   validAwsProfile,
   validAwsRegion,
   validHost,
+  validMountPath,
   type Profile,
   type SandboxRun,
 } from "./settings.svelte";
@@ -316,6 +317,9 @@ function validSandbox(v: unknown): v is SandboxRun {
     (r.deny === undefined || (strings(r.deny) && r.deny.every(validHost))) &&
     (r.inject === undefined || typeof r.inject === "boolean") &&
     (r.mcp === undefined || typeof r.mcp === "boolean") &&
+    (r.mounts === undefined ||
+      (Array.isArray(r.mounts) &&
+        r.mounts.every((m) => !!m && typeof m.path === "string" && validMountPath(m.path) && typeof m.write === "boolean"))) &&
     (r.aws === undefined ||
       r.aws === null ||
       (typeof r.aws === "object" && validAwsProfile(r.aws.profile) && validAwsRegion(r.aws.region))) &&

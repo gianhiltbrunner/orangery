@@ -8,14 +8,27 @@
     sessionProfile,
     validAwsRegion,
     validHost,
+    validMountPath,
+    type Profile,
     type Settings,
     type SettingsData,
     type UiFont,
   } from "./settings.svelte";
   import { THEMES, themeById } from "./themes";
-  import { awsProfiles, sandboxPolicy, sandboxPolicyRemove, sandboxPolicySet, sandboxStatus } from "./ipc";
+  import {
+    awsProfiles,
+    claudeLoginRemove,
+    claudeLoginSet,
+    claudeLoginStatus,
+    sandboxPolicy,
+    sandboxPolicyRemove,
+    sandboxPolicySet,
+    sandboxStatus,
+  } from "./ipc";
   import { explainSbx, needsSignIn } from "./sbx-errors";
   import AgentIcon from "./AgentIcon.svelte";
+  import Info from "./Info.svelte";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { appearance } from "./theme.svelte";
 
   let {
@@ -102,6 +115,45 @@
   let selectedId = $state<string | null>(null);
   const current = $derived(draft.profiles.find((p) => p.id === selectedId) ?? draft.profiles[0]);
   let hostError = $state<string | null>(null);
+
+  /** Adds a folder (read-only) to a sandboxed profile, picked in the system dialog. */
+  async function addFolder(p: Profile) {
+    const picked = await openDialog({ directory: true, title: "A folder for the sandbox" });
+    if (typeof picked !== "string") return;
+    if (!validMountPath(picked)) return void (hostError = `Docker Sandboxes can't take this path: ${picked}`);
+    hostError = null;
+    if (!p.sandboxMounts.some((m) => m.path === picked)) p.sandboxMounts.push({ path: picked, write: false });
+  }
+
+  /** Whether a Claude subscription login for sandboxes is stored. */
+  let claudeLogin = $state<boolean | undefined>(undefined);
+  let loginToken = $state("");
+  let loginMessage = $state<string | null>(null);
+  $effect(() => {
+    if ((section !== "sandbox" && section !== "sessions") || claudeLogin !== undefined) return;
+    claudeLoginStatus().then(
+      (s) => (claudeLogin = s),
+      () => (claudeLogin = false),
+    );
+  });
+  async function storeClaudeLogin() {
+    try {
+      await claudeLoginSet(loginToken.trim());
+      claudeLogin = true;
+      loginToken = "";
+      loginMessage = null;
+    } catch (e) {
+      loginMessage = String(e);
+    }
+  }
+  async function removeClaudeLogin() {
+    try {
+      await claudeLoginRemove();
+      claudeLogin = false;
+    } catch (e) {
+      loginMessage = String(e);
+    }
+  }
   /** The host's AWS profiles; null when there are none (no CLI). */
   let awsList = $state<string[] | null | undefined>(undefined);
   $effect(() => {
@@ -112,34 +164,62 @@
     );
   });
 
-  // Sandbox: what's installed, and sbx's global network rules.
+  // Sandbox: what's installed, whether it's set up, and sbx's global rules.
   let sbx = $state<{ sbx: string | null; sbxVersion: string | null } | undefined>(undefined);
   let policy = $state<string | null>(null);
+  /** Why reading the rules failed (sbx's error), if it did. */
+  let policyError = $state<string | null>(null);
   let policyHost = $state("");
   let policyBusy = $state(false);
   let policyMessage = $state<string | null>(null);
-  /** sbx answered "not signed in to Docker". */
-  let signedOut = $state(false);
 
+  const SETUP_STEPS = [
+    { id: "install", title: "Install sbx" },
+    { id: "login", title: "Sign in to Docker" },
+    { id: "policy", title: "Choose the Balanced network policy" },
+  ] as const;
+  /** The first setup step left, "ready" when there's none. */
+  const sbxSetup = $derived.by(() => {
+    if (sbx === undefined) return "checking";
+    if (!sbx.sbx) return "install";
+    if (policy === null && policyError === null) return "checking";
+    if (policyError !== null && needsSignIn(policyError)) return "login";
+    if (policyError !== null && /network policy has not been initialized/i.test(policyError)) return "policy";
+    return "ready";
+  });
+  /** An sbx error the steps don't explain (e.g. its service isn't answering). */
+  const sbxProblem = $derived(sbxSetup === "ready" && policyError ? explainSbx(policyError) : null);
+  /** `sbx version v0.56.0 2b95… (build …)` → `v0.56.0`. */
+  const sbxShortVersion = (v: string | null) => v?.match(/v\d+\.\d+\.\d+\S*/)?.[0] ?? "installed";
+
+  function checkSbx() {
+    sandboxStatus().then(
+      (s) => {
+        sbx = s;
+        if (s.sbx) loadPolicy();
+      },
+      () => (sbx = { sbx: null, sbxVersion: null }),
+    );
+  }
+  function recheckSbx() {
+    // The effect below asks again.
+    sbx = undefined;
+    policy = policyError = null;
+  }
   $effect(() => {
     if (section !== "sandbox" && section !== "sessions") return;
-    if (sbx === undefined) {
-      sandboxStatus().then(
-        (s) => {
-          sbx = s;
-          if (s.sbx) loadPolicy();
-        },
-        () => (sbx = { sbx: null, sbxVersion: null }),
-      );
-    }
+    if (sbx === undefined) untrack(checkSbx);
   });
 
   function loadPolicy() {
     sandboxPolicy().then(
-      (p) => (policy = p || "(no rules)"),
+      (p) => {
+        policy = p || "(no rules)";
+        policyError = null;
+      },
       (e) => {
-        signedOut = needsSignIn(e);
-        policy = signedOut ? null : `Couldn't read the rules: ${explainSbx(e)}`;
+        policy = null;
+        policyError = String(e);
       },
     );
   }
@@ -155,7 +235,6 @@
       policyHost = "";
       loadPolicy();
     } catch (e) {
-      signedOut = needsSignIn(e);
       policyMessage = explainSbx(e);
     } finally {
       policyBusy = false;
@@ -182,7 +261,7 @@
   function addProfile() {
     selectedId = null;
     queueMicrotask(() => (selectedId = draft.profiles.at(-1)?.id ?? null));
-    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" });
+    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "", sandboxMounts: [] });
   }
 
   function removeProfile(i: number) {
@@ -250,25 +329,41 @@
             <input type="checkbox" bind:checked={draft.reopenLastFolder} />
             <span>Reopen the last folder on launch</span>
           </label>
+          <label class="row check">
+            <input type="checkbox" bind:checked={draft.mcpServer} />
+            <span>Pitwall's MCP server</span>
+            {#if settings.mcpRunning !== draft.mcpServer}<span class="muted">applies after a restart</span>{/if}
+            <Info label="About Pitwall's MCP server">
+              Lets agents read what you selected in the preview and show you files, on 127.0.0.1 with a
+              token per tab. It also brings <code>$EDITOR</code> and the <code>pitwall</code> command into
+              sandboxes, and AWS for them. Off: none of it, here or in any sandbox (for policies that
+              allow local MCP servers only in a sandbox). For other agents on this computer, point their
+              MCP settings at <code>$PITWALL_MCP_URL</code> with the header
+              <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>, or pass the config file
+              <code>$PITWALL_MCP_CONFIG</code>; every session has these variables.
+            </Info>
+          </label>
 
           <h3 class="sub">Notifications</h3>
           <label class="row check">
             <input type="checkbox" bind:checked={draft.notifications} />
             <span>Notify me when a session I can't see needs me</span>
+            <Info label="About notifications">
+              Pitwall understands the signals agents send: terminal notifications (OSC 9, 777 and 99), the
+              bell, and progress reports (OSC 9;4). For programs that send none, a long burst of output
+              followed by silence counts too. In Claude Code, set <code>/config</code> → Notifications to
+              “iTerm2” or “Terminal bell” so its questions reach you.
+            </Info>
           </label>
-          <p class="help">
-            Pitwall understands the signals agents send: terminal notifications (OSC 9, 777 and 99),
-            the bell, and progress reports (OSC 9;4). For programs that send none, a long burst of
-            output followed by silence counts too. In Claude Code, set <code>/config</code> →
-            Notifications to “iTerm2” or “Terminal bell” so its questions reach you.
-          </p>
         {:else if section === "sessions"}
-          <h3>Session profiles</h3>
-          <p class="help">
-            Each profile opens a terminal tab: by default its command is typed into your login shell,
-            so your PATH applies. Leave the command empty for a plain shell. Tick a profile to show it
-            in the + menu; the first one opens with {mod}T.
-          </p>
+          <h3>
+            Session profiles
+            <Info label="About session profiles">
+              Each profile opens a terminal tab: by default its command is typed into your login shell, so
+              your PATH applies. Leave the command empty for a plain shell. Tick a profile to show it in
+              the + menu; the first one opens with {mod}T.
+            </Info>
+          </h3>
           <div class="profiles">
             <ul class="plist" aria-label="Profiles">
               {#each draft.profiles as p, i (p.id)}
@@ -318,7 +413,13 @@
                   />
                 </label>
                 <label class="field">
-                  <span>Resume with</span>
+                  <span
+                    >Resume with
+                    <Info label="About resuming">
+                      Runs instead of the command when a tab comes back after a restart (e.g.
+                      <code>codex resume --last</code>). Claude tabs each reopen their own conversation.
+                    </Info></span
+                  >
                   <input
                     class="mono"
                     bind:value={p.resume}
@@ -329,13 +430,18 @@
                     autocomplete="off"
                   />
                 </label>
-                <p class="help small">
-                  Runs instead of the command when a tab comes back after a restart (e.g.
-                  <code>codex resume --last</code>). Claude tabs each reopen their own conversation.
-                </p>
 
                 <div class="field">
-                  <span>Runs in</span>
+                  <span
+                    >Runs in
+                    <Info label="About running in a sandbox">
+                      A Docker Sandbox is a microVM per tab that sees only the session's folder (and the folders
+                      you add), with network access set by rules (<code>sbx</code>, installed separately; see
+                      Sandbox). While Pitwall's MCP server is on, Pitwall comes along: <code>$EDITOR</code> and a
+                      <code>pitwall</code> command (open, edit, selection, status) from a read-only folder, plus
+                      an allow rule for Pitwall's port on that sandbox only.
+                    </Info></span
+                  >
                   <div class="segmented" role="radiogroup" aria-label="Runs in">
                     <button
                       type="button"
@@ -355,23 +461,52 @@
                     >
                   </div>
                 </div>
+                {#if forced}<p class="help small">Required: agents must run in a sandbox (Settings › Sandbox).</p>{/if}
                 {#if boxed}
-                  <p class="help small">
-                    A microVM that sees only the session's folder (<a href="#sandbox" onclick={(e) => (e.preventDefault(), (section = "sandbox"))}>sbx</a>,
-                    installed separately).
-                    {#if draft.mcpServer}
-                      Pitwall comes along: <code>$EDITOR</code> and a <code>pitwall</code> command (open,
-                      edit, selection, status), from a read-only folder, plus an allow rule for Pitwall's
-                      port on this sandbox only.
-                    {:else}
-                      Pitwall's MCP server is off, so nothing of Pitwall goes into the sandbox.
-                    {/if}
-                    {#if forced}Required: agents must run in a sandbox.{/if}
-                  </p>
-                  {#each [{ key: "sandboxAllow", label: "Also allowed hosts", hint: "e.g. registry.npmjs.org, 192.168.1.10:1234" }, { key: "sandboxDeny", label: "Blocked hosts", hint: "e.g. *.example.com" }] as list (list.key)}
+                  <h4 class="perm">Permissions</h4>
+                  <div class="field top">
+                    <span
+                      >Files
+                      <Info label="About files in the sandbox">
+                        The session's folder is always there, read and write, at the same path. Folders you add
+                        appear at their own path too, read-only unless you allow writing. They're given when a
+                        tab's sandbox is created, so tabs that come back after a restart keep what they had.
+                        The whole disk and your home folder can't be added.
+                      </Info></span
+                    >
+                    <div class="mounts">
+                      <div class="mount"><span>Session folder</span><span class="muted">read and write</span></div>
+                      {#each p.sandboxMounts as m, j (m.path)}
+                        <div class="mount">
+                          <code title={m.path}>{m.path}</code>
+                          <div class="segmented compact" role="radiogroup" aria-label="Access to {m.path}">
+                            <button type="button" role="radio" aria-checked={!m.write} class:on={!m.write} onclick={() => (m.write = false)}
+                              >Read</button
+                            >
+                            <button type="button" role="radio" aria-checked={m.write} class:on={m.write} onclick={() => (m.write = true)}
+                              >Read and write</button
+                            >
+                          </div>
+                          <button type="button" class="x" title="Remove {m.path}" onclick={() => p.sandboxMounts.splice(j, 1)}>×</button>
+                        </div>
+                      {/each}
+                      <div><button type="button" onclick={() => addFolder(p)}>Add folder…</button></div>
+                    </div>
+                  </div>
+                  {#each [{ key: "sandboxAllow", label: "Allowed hosts", hint: "e.g. registry.npmjs.org, 192.168.1.10:1234" }, { key: "sandboxDeny", label: "Blocked hosts", hint: "e.g. *.example.com" }] as list (list.key)}
                     {@const hosts = p[list.key as "sandboxAllow" | "sandboxDeny"]}
                     <div class="field top">
-                      <span>{list.label}</span>
+                      <span
+                        >{list.label}
+                        {#if list.key === "sandboxAllow"}
+                          <Info label="About network access">
+                            On top of the rules for all sandboxes under Sandbox (the Balanced policy already
+                            allows common developer services). A host, a <code>*.</code> wildcard or an address,
+                            optionally with a port. Press Enter to add. Agents can also ask you for a host while
+                            they work.
+                          </Info>
+                        {/if}</span
+                      >
                       <div class="hosts">
                         {#each hosts as h, j (h)}
                           <span class="chip">
@@ -402,7 +537,16 @@
                   {/each}
                   {#if hostError}<p class="error small">{hostError}</p>{/if}
                   <div class="field">
-                    <span>AWS</span>
+                    <span
+                      >AWS
+                      <Info label="About AWS in the sandbox">
+                        Requests are signed again on this computer with the chosen profile's credentials (SSO
+                        and roles work); the sandbox only gets a placeholder key. Calls that would hand it
+                        credentials of its own (<code>sts:AssumeRole</code>, <code>iam:CreateAccessKey</code>, …)
+                        are refused. Everything else the profile allows works, so use a dedicated, minimal role.
+                        Needs Pitwall's MCP server (General).
+                      </Info></span
+                    >
                     <div class="aws">
                       <select bind:value={p.awsProfile} aria-label="AWS profile" disabled={!draft.mcpServer}>
                         <option value="">Off</option>
@@ -422,22 +566,33 @@
                           autocomplete="off"
                         />
                       {/if}
+                      {#if !draft.mcpServer}
+                        <span class="muted">needs Pitwall's MCP server</span>
+                      {:else if awsList === null}
+                        <span class="muted">no AWS profiles on this computer</span>
+                      {:else if p.awsProfile && !validAwsRegion(p.awsRegion)}
+                        <span class="error">Set a region.</span>
+                      {/if}
                     </div>
                   </div>
-                  <p class="help small">
-                    {#if !draft.mcpServer}
-                      AWS goes through Pitwall's server, which is off.
-                    {:else if awsList === null}
-                      No AWS profiles found (the aws CLI isn't installed or has none).
-                    {:else}
-                      Requests are signed on this computer with this profile's credentials (SSO and roles
-                      work); the sandbox only gets a placeholder key. Use a dedicated, minimal role.
-                      {#if p.awsProfile && !validAwsRegion(p.awsRegion)}<span class="error">Set a region.</span>{/if}
-                    {/if}
-                  </p>
-                  <p class="help small">
-                    For this agent's sandboxes, on top of the global rules under Sandbox. Press Enter to add.
-                  </p>
+                  {#if run.sandbox?.agent === "claude"}
+                    <div class="field">
+                      <span
+                        >Claude login
+                        <Info label="About Claude's login in sandboxes">
+                          Each tab gets a fresh sandbox, so Claude would ask you to log in every time. Store a
+                          token for your subscription once under Sandbox and every Claude sandbox starts signed
+                          in.
+                        </Info></span
+                      >
+                      {#if claudeLogin}
+                        <span>Your subscription <span class="muted">(stored under Sandbox)</span></span>
+                      {:else}
+                        <a href="#sandbox" onclick={(e) => (e.preventDefault(), (section = "sandbox"))}>Set up under Sandbox</a>
+                      {/if}
+                    </div>
+                  {/if}
+                  <h4 class="perm">Pitwall</h4>
                 {/if}
                 {#if boxed ? MCP_AGENTS.includes(p.id) && p.id !== "pi" : MCP_AGENTS.includes(p.id)}
                   <label class="field check">
@@ -448,11 +603,11 @@
                       disabled={!draft.mcpServer}
                       aria-label="Connect {p.name || 'profile'} to Pitwall's MCP server"
                     />
-                    <span class="muted">
-                      {draft.mcpServer
-                        ? "Lets it read your preview selection and show you files"
-                        : "Pitwall's MCP server is off (Settings > Sandbox)"}
-                    </span>
+                    {#if !draft.mcpServer}<span class="muted">Pitwall's MCP server is off (General)</span>{/if}
+                    <Info label="About MCP for this agent">
+                      Lets it read what you selected in the preview and show you files, through Pitwall's MCP
+                      server (127.0.0.1, a token per tab).
+                    </Info>
                   </label>
                 {/if}
 
@@ -471,6 +626,7 @@
                         "sbx run --name pitwall-<tab id>",
                         run.sandbox!.agent,
                         "<folder>",
+                        ...(run.sandbox!.mounts ?? []).map((m) => (m.write ? m.path : `${m.path}:ro`)),
                         ...(run.sandbox!.inject ? ["<Pitwall's files>:ro"] : []),
                         ...(extra.length || args.length ? ["--", ...extra, ...args] : []),
                       ].join(" ")}
@@ -488,69 +644,110 @@
               </section>
             {/if}
           </div>
-          <p class="help mcpnote">
-            <strong>MCP</strong> lets an agent read what you selected in the preview and show you files.
-            Pitwall runs the server itself, on 127.0.0.1 with a separate token per tab. For other
-            agents on this computer, point their MCP settings at <code>$PITWALL_MCP_URL</code>
-            (Streamable HTTP, header <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>), or pass
-            the ready-made config file <code>$PITWALL_MCP_CONFIG</code>. Every session has these
-            variables.
-          </p>
         {:else if section === "sandbox"}
-          <h3>Sandbox</h3>
-          <p class="help">
-            Agents can run in a Docker Sandbox: a microVM per tab that sees only the session's folder,
-            with network access set by rules. Pitwall doesn't ship it: install <code>sbx</code> from
-            Docker and sign in once with <code>sbx login</code>. Docker Desktop isn't needed.
-          </p>
-          <div class="row">
-            <span>Docker Sandboxes</span>
-            {#if sbx === undefined}
-              <span class="muted">Checking…</span>
-            {:else if sbx.sbx}
-              <span>
-                Installed{sbx.sbxVersion ? `: ${sbx.sbxVersion}` : ""}{signedOut ? " · not signed in" : ""}
-                <span class="muted">({sbx.sbx})</span>
-              </span>
-            {:else}
-              <span class="muted">
-                Not installed. macOS: <code>brew trust docker/tap &amp;&amp; brew install docker/tap/sbx</code> ·
-                Windows: <code>winget install -h Docker.sbx</code> · Ubuntu: <code>sudo apt install docker-sbx</code>
-              </span>
+          <h3>
+            Sandbox
+            <Info label="About Docker Sandboxes">
+              Agents can run in a Docker Sandbox: a microVM per tab that sees only the session's folder, with
+              network access set by rules. Pitwall doesn't ship it, and Docker Desktop isn't needed. Choose
+              which profiles use it under Sessions.
+            </Info>
+          </h3>
+          {#if sbxSetup === "checking"}
+            <p class="muted">Checking Docker Sandboxes…</p>
+          {:else if sbxSetup !== "ready"}
+            <h3 class="sub">Set up Docker Sandboxes</h3>
+            <p class="help">Once per computer account, in a terminal tab:</p>
+            <ol class="steps" aria-label="Setup steps">
+              {#each SETUP_STEPS as step, i (step.id)}
+                {@const done = SETUP_STEPS.findIndex((s) => s.id === sbxSetup) > i}
+                {@const current = step.id === sbxSetup}
+                <li class:done class:current aria-current={current ? "step" : undefined}>
+                  <span class="mark" aria-hidden="true">{done ? "✓" : i + 1}</span>
+                  <div>
+                    <strong>{step.title}</strong>{#if done}<span class="muted"> · done</span>{/if}
+                    {#if step.id === "install"}
+                      {#if done && sbx?.sbx}<span class="muted"> ({sbxShortVersion(sbx.sbxVersion)}, {sbx.sbx})</span>{/if}
+                      {#if !done}
+                        <p class="help small">
+                          macOS: <code>brew trust docker/tap &amp;&amp; brew install docker/tap/sbx</code><br />
+                          Windows: <code>winget install -h Docker.sbx</code> · Ubuntu: <code>sudo apt install docker-sbx</code>
+                        </p>
+                      {/if}
+                    {:else if step.id === "login"}
+                      {#if !done}
+                        <p class="help small"><code>sbx login</code> (opens Docker's sign-in in your browser)</p>
+                      {/if}
+                    {:else if !done}
+                      <p class="help small">
+                        <code>sbx policy init balanced</code> (common developer services allowed, everything else
+                        blocked until you allow it)
+                      </p>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ol>
+            {#if sbxProblem}<p class="help small">{sbxProblem}</p>{/if}
+            <button type="button" onclick={recheckSbx}>Check again</button>
+            {#if draft.requireSandbox}
+              <label class="row check">
+                <span>Agents must run in a sandbox</span>
+                <input type="checkbox" bind:checked={draft.requireSandbox} />
+                <span class="muted">On: agent tabs won't start until the setup is done</span>
+              </label>
             {/if}
-          </div>
-          {#if signedOut}
-            <p class="warning" role="alert">
-              <strong>Not signed in to Docker.</strong> Sandboxes can't start until you run
-              <code>sbx login</code> once in a terminal tab on this computer account (it opens Docker's
-              sign-in in your browser). Then reopen Settings.
-            </p>
-          {/if}
-          <label class="row check">
-            <span>Agents must run in a sandbox</span>
-            <input type="checkbox" bind:checked={draft.requireSandbox} />
-            <span class="muted">Claude, Codex, opencode and other agents never start on this computer; plain shells still do</span>
-          </label>
-          <label class="row check">
-            <span>Pitwall's MCP server</span>
-            <input type="checkbox" bind:checked={draft.mcpServer} />
-            <span class="muted">
-              Lets agents read your selection and show you files (127.0.0.1, a token per tab), and brings
-              <code>$EDITOR</code> and the <code>pitwall</code> command into sandboxes. Off: none of it, here
-              or in any sandbox (for policies that allow local MCP servers only in a sandbox). Applies
-              after a restart{settings.mcpRunning !== draft.mcpServer ? " (pending)" : ""}.
-            </span>
-          </label>
+          {:else}
+            <div class="row">
+              <span>Docker Sandboxes</span>
+              <span>{sbxShortVersion(sbx?.sbxVersion ?? null)} <span class="muted">({sbx?.sbx})</span></span>
+            </div>
+            <label class="row check">
+              <input type="checkbox" bind:checked={draft.requireSandbox} />
+              <span>Agents must run in a sandbox</span>
+              <Info label="About requiring a sandbox">
+                Claude, Codex, opencode and other agents then never start on this computer; plain shells
+                still do.
+              </Info>
+            </label>
+            <div class="row">
+              <span
+                >Claude login
+                <Info label="About Claude's login in sandboxes">
+                  Each tab gets a fresh sandbox, so Claude would ask you to log in every time. Run
+                  <code>claude setup-token</code> once in a terminal tab here (it opens your browser and makes a
+                  one-year token for your subscription) and paste the token. Pitwall keeps it in a file only you
+                  can read and hands it to Claude in each sandbox, never on a command line. Like a
+                  <code>/login</code>, the token is then inside the sandbox: revoke it on claude.ai if one may
+                  have leaked it. Stored right away, outside Save.
+                </Info></span
+              >
+              {#if claudeLogin}
+                <span>Stored</span>
+                <button type="button" onclick={removeClaudeLogin}>Remove</button>
+              {:else}
+                <input
+                  type="password"
+                  class="mono"
+                  bind:value={loginToken}
+                  placeholder="token from claude setup-token"
+                  aria-label="Claude token"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button type="button" disabled={!loginToken.trim()} onclick={storeClaudeLogin}>Store</button>
+              {/if}
+            </div>
+            {#if loginMessage}<p class="error small">{loginMessage}</p>{/if}
 
-          <h3 class="sub">Network rules for all sandboxes</h3>
-          <p class="help">
-            sbx's own policy (<code>sbx policy</code>), shared by every sandbox and applied right away,
-            outside Save. Agents can add their own on their profile page.
-          </p>
-          {#if sbx?.sbx}
-            {#if !signedOut}
-              <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
-            {/if}
+            <h3 class="sub">
+              Network rules for all sandboxes
+              <Info label="About the network rules">
+                sbx's own policy (<code>sbx policy</code>), shared by every sandbox and applied right away,
+                outside Save. Each profile can add its own under Sessions.
+              </Info>
+            </h3>
+            <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
             <div class="row">
               <input
                 class="mono"
@@ -566,8 +763,6 @@
               <button type="button" disabled={policyBusy} onclick={() => changePolicy("remove")}>Remove rule</button>
             </div>
             {#if policyMessage}<p class="help small">{policyMessage}</p>{/if}
-          {:else}
-            <p class="help">Install sbx to see and change its rules.</p>
           {/if}
         {:else if section === "shortcuts"}
           <h3>Shortcuts</h3>
@@ -629,12 +824,12 @@
             </div>
           </div>
           <label class="row check">
-            <span>Vim keys</span>
             <input type="checkbox" bind:checked={draft.editorVim} />
-            <span class="muted">
-              In the editor (<code>:w</code> saves, <code>:q</code> closes the file) and the preview (<code>i</code> edits,
-              <code>j</code>/<code>k</code>, <code>gg</code>/<code>G</code>)
-            </span>
+            <span>Vim keys</span>
+            <Info label="About vim keys">
+              In the editor (<code>:w</code> saves, <code>:q</code> closes the file) and the preview (<code>i</code>
+              edits, <code>j</code>/<code>k</code>, <code>gg</code>/<code>G</code>). All shortcuts are under Shortcuts.
+            </Info>
           </label>
           <label class="row">
             <span>Interface text size</span>
@@ -834,10 +1029,6 @@
   .row.check > span {
     width: auto;
   }
-  .mcpnote {
-    margin-top: 16px;
-    font-size: calc(12px * var(--ui-scale));
-  }
   .profiles {
     display: grid;
     grid-template-columns: 220px 1fr;
@@ -920,7 +1111,51 @@
     align-items: start;
   }
   .field.check {
-    grid-template-columns: 110px auto 1fr;
+    display: flex;
+    gap: 8px;
+  }
+  .field.check > span:first-child {
+    width: 110px;
+    flex: none;
+  }
+  h3,
+  .field > span:first-child,
+  .row > span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  h4.perm {
+    margin: 18px 0 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .mounts {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .mount {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mount code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;
+    text-align: left;
+  }
+  .segmented.compact button {
+    padding: 1px 8px;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .mount .x {
+    padding: 0 6px;
   }
   .field > span:first-child {
     color: var(--muted);
@@ -963,14 +1198,43 @@
   .error {
     color: var(--git-deleted);
   }
-  .warning {
+  .steps {
+    list-style: none;
     margin: 0 0 14px;
-    padding: 8px 10px;
+    padding: 0;
+    display: grid;
+    gap: 10px;
+  }
+  .steps li {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    color: var(--muted);
+  }
+  .steps li.current {
     color: var(--fg);
-    background: var(--panel);
-    border: 1px solid var(--git-modified);
-    border-left-width: 3px;
-    border-radius: 6px;
+  }
+  .steps .mark {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 0.8em;
+    border: 1px solid var(--border);
+  }
+  .steps li.current .mark {
+    border-color: var(--link);
+    color: var(--link);
+  }
+  .steps li.done .mark {
+    background: var(--git-added);
+    border-color: var(--git-added);
+    color: var(--bg);
+  }
+  .steps p {
+    margin: 4px 0 0;
   }
   .policy {
     max-height: 160px;

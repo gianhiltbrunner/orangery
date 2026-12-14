@@ -434,6 +434,23 @@ async fn sandbox_prepare(state: State<'_, AppState>, spec: sandbox::SandboxSpec,
         .map_err(err)?
 }
 
+/// Whether a Claude subscription login for sandboxes is stored.
+#[tauri::command]
+fn claude_login_status(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(sandbox::claude_login_path(&config_dir(&app)?).is_file())
+}
+
+/// Stores a token from `claude setup-token` for Claude in sandboxes.
+#[tauri::command]
+fn claude_login_set(app: tauri::AppHandle, token: String) -> Result<(), String> {
+    sandbox::set_claude_login(&config_dir(&app)?, &token)
+}
+
+#[tauri::command]
+fn claude_login_remove(app: tauri::AppHandle) -> Result<(), String> {
+    sandbox::remove_claude_login(&config_dir(&app)?)
+}
+
 /// The host's AWS profiles, for choosing which one signs a sandbox's requests.
 #[tauri::command]
 async fn aws_profiles() -> Result<Vec<String>, String> {
@@ -506,7 +523,9 @@ fn pty_spawn(
                 .ok_or("Docker Sandboxes (sbx) isn't installed. See Settings > Sandbox.")?;
             let inj = state.injection(spec);
             let client = mcp::Client { sandbox: Some(spec.name.clone()), ..client };
-            let argv = sandbox::sbx_argv_with(&sbx, spec, &cwd, inj.as_ref())?;
+            // Claude's subscription login, if the user stored one.
+            let login = config_dir(&app).ok().map(|d| sandbox::claude_login_path(&d)).filter(|p| p.is_file());
+            let argv = sandbox::sbx_argv_full(&sbx, spec, &cwd, inj.as_ref(), login.as_deref())?;
             // The sandbox's token (from its folder) opens this session.
             let token = match &inj {
                 Some(inj) => {
@@ -805,6 +824,9 @@ pub fn run() {
             sandbox_prepare,
             sandbox_allow,
             aws_profiles,
+            claude_login_status,
+            claude_login_set,
+            claude_login_remove,
             mcp_running,
             set_app_icon,
             load_state,

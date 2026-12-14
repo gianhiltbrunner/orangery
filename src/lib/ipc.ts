@@ -86,7 +86,15 @@ export interface SandboxSpec {
   mcp?: boolean;
   /** AWS through Pitwall's signing proxy, as this host profile. */
   aws?: { profile: string; region: string } | null;
+  /** More host folders, read-only unless `write`. */
+  mounts?: { path: string; write: boolean }[];
 }
+
+/** Whether a Claude subscription login for sandboxes is stored. */
+export const claudeLoginStatus = () => invoke<boolean>("claude_login_status");
+/** Stores a token from `claude setup-token` (kept in a file only this user can read). */
+export const claudeLoginSet = (token: string) => invoke<void>("claude_login_set", { token });
+export const claudeLoginRemove = () => invoke<void>("claude_login_remove");
 
 /** The host's AWS profiles (`aws configure list-profiles`). */
 export const awsProfiles = () => invoke<string[]>("aws_profiles");

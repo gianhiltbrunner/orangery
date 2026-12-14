@@ -42,6 +42,88 @@ pub struct SandboxSpec {
     /// AWS through Pitwall's signing proxy, as this host profile.
     #[serde(default)]
     pub aws: Option<AwsSpec>,
+    /// More host folders for the sandbox, at the same path, read-only
+    /// unless `write`. Given when the sandbox is created.
+    #[serde(default)]
+    pub mounts: Vec<Mount>,
+}
+
+/// A host folder a sandbox also gets.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Mount {
+    pub path: String,
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// A folder a sandbox may get: an existing folder, absolute, not the whole
+/// disk or the home folder (keys, cloud logins, shell history), and without
+/// the `:` sbx uses to separate options. Returns it canonical.
+pub fn valid_mount(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(format!("{path}: give the full path"));
+    }
+    let canon = dunce::canonicalize(p).map_err(|_| format!("{path}: no such folder"))?;
+    if !canon.is_dir() {
+        return Err(format!("{path}: not a folder"));
+    }
+    let text = canon.to_string_lossy();
+    let colon_ok = |i: usize| cfg!(windows) && i == 1;
+    if text.char_indices().any(|(i, c)| c == ':' && !colon_ok(i)) || text.contains(',') {
+        return Err(format!("{path}: sbx can't take a path with ':' or ','"));
+    }
+    if canon.parent().is_none() || home.and_then(|h| dunce::canonicalize(h).ok()).is_some_and(|h| h == canon) {
+        return Err(format!("{path}: too broad; pick the folder the agent needs"));
+    }
+    Ok(canon)
+}
+
+/// Where the Claude subscription login for sandboxes is kept: an env file
+/// (`CLAUDE_CODE_OAUTH_TOKEN=…`, from `claude setup-token`) only this user
+/// can read, handed to `sbx run --env-file` so it's never on a command line.
+pub fn claude_login_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("secrets").join("claude-login.env")
+}
+
+/// A token from `claude setup-token` (`sk-ant-oat01-…`), loosely: the
+/// prefix, then URL-safe characters only, so it can't break the env file.
+pub fn valid_claude_token(t: &str) -> bool {
+    t.starts_with("sk-ant-")
+        && (20..=400).contains(&t.len())
+        && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// Stores the token (0600, written then renamed into place).
+pub fn set_claude_login(config_dir: &Path, token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if !valid_claude_token(token) {
+        return Err("that isn't a token from `claude setup-token` (it starts with sk-ant-)".into());
+    }
+    let path = claude_login_path(config_dir);
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(".claude-login.env.tmp");
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        open.mode(0o600);
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut f = open.open(&tmp).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut f, format!("CLAUDE_CODE_OAUTH_TOKEN={token}\n").as_bytes()).map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+pub fn remove_claude_login(config_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(claude_login_path(config_dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// AWS for a sandbox: the host profile whose credentials sign its requests.
@@ -386,6 +468,18 @@ pub fn sbx_argv(sbx: &Path, spec: &SandboxSpec, folder: &Path) -> Result<Vec<Str
 }
 
 pub fn sbx_argv_with(sbx: &Path, spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Result<Vec<String>, String> {
+    sbx_argv_full(sbx, spec, folder, inj, None)
+}
+
+/// [`sbx_argv_with`], plus Claude's login for Claude sandboxes (an env
+/// file, read by sbx on each attach).
+pub fn sbx_argv_full(
+    sbx: &Path,
+    spec: &SandboxSpec,
+    folder: &Path,
+    inj: Option<&Injection>,
+    claude_login: Option<&Path>,
+) -> Result<Vec<String>, String> {
     if spec.provider != "sbx" {
         return Err(format!("unknown sandbox provider {:?}", spec.provider));
     }
@@ -399,6 +493,9 @@ pub fn sbx_argv_with(sbx: &Path, spec: &SandboxSpec, folder: &Path, inj: Option<
         return Err("the session folder must be absolute".into());
     }
     let mut argv = vec![sbx.to_string_lossy().into_owned(), "run".into(), "--name".into(), spec.name.clone()];
+    if let Some(file) = claude_login.filter(|_| spec.agent == "claude") {
+        argv.extend(["--env-file".into(), file.to_string_lossy().into_owned()]);
+    }
     let mut args = inj.map(|inj| inj.agent_args(&spec.agent)).unwrap_or_default();
     args.extend(spec.args.iter().cloned());
     if !args.is_empty() {
@@ -408,9 +505,15 @@ pub fn sbx_argv_with(sbx: &Path, spec: &SandboxSpec, folder: &Path, inj: Option<
     Ok(argv)
 }
 
-/// `sbx create --name <name> [-e …] <agent> <folder> [<pitwall dir>:ro]`.
+/// `sbx create --name <name> [-e …] <agent> <folder> [<folders>] [<pitwall dir>:ro]`.
 pub fn create_args(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Result<Vec<String>, String> {
     sbx_argv_with(Path::new("sbx"), spec, folder, inj)?; // validates
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    let mounts = spec
+        .mounts
+        .iter()
+        .map(|m| valid_mount(&m.path, home.as_deref()).map(|p| (p, m.write)))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut create: Vec<String> = vec!["create".into(), "--name".into(), spec.name.clone()];
     if let Some(inj) = inj {
         for e in inj.env(tab_id(&spec.name)) {
@@ -419,6 +522,9 @@ pub fn create_args(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -
     }
     create.push(spec.agent.clone());
     create.push(folder.to_string_lossy().into_owned());
+    for (path, write) in mounts {
+        create.push(if write { path.to_string_lossy().into_owned() } else { format!("{}:ro", path.display()) });
+    }
     if let Some(inj) = inj {
         create.push(format!("{}:ro", inj.dir.display()));
     }
@@ -457,6 +563,7 @@ mod tests {
             inject: false,
             mcp: false,
             aws: None,
+            mounts: vec![],
         }
     }
 
@@ -716,6 +823,7 @@ mod live {
             inject: false,
             mcp: false,
             aws: None,
+            mounts: vec![],
         };
         prepare(&spec, &folder, None).expect("create the sandbox");
         // Twice, as for a restored tab: an existing sandbox is fine.
@@ -783,6 +891,7 @@ mod live {
             inject: false,
             mcp: false,
             aws: None,
+            mounts: vec![],
         };
         prepare(&spec, &folder, None).expect("create the sandbox and set its rules");
         let listed = run_sbx(&["ls"], Duration::from_secs(30)).expect("sbx ls");
@@ -858,6 +967,7 @@ mod live {
             inject: true,
             mcp: true,
             aws: None,
+            mounts: vec![],
         };
         prepare(&spec, &folder, Some(&inj)).expect("create with Pitwall's folder, env and port rule");
         let script = inj.dir.join("pitwall").to_string_lossy().into_owned();
@@ -952,12 +1062,75 @@ mod live {
             inject: false,
             mcp: false,
             aws: None,
+            mounts: vec![],
         };
         prepare(&spec, &folder, None).unwrap();
         let env = run_sbx(&["exec", &name, "sh", "-c", "echo \"[$EDITOR][$PITWALL_BIN][$PITWALL_MCP_TOKEN]\""], Duration::from_secs(120)).unwrap();
         assert_eq!(env.trim(), "[][][]");
         let rules = sandbox_policy_list(&name).unwrap();
         assert!(!rules.contains("localhost:"), "no rule for Pitwall's port:\n{rules}");
+    }
+
+    /// Extra folders (read-only and writable) and an env file on attach, the
+    /// way Claude's login reaches a sandbox (a dummy variable here).
+    #[test]
+    #[ignore = "needs a signed-in sbx; run with npm run test:sbx"]
+    fn sbx_live_extra_folders_and_an_env_file() {
+        let dir = workspace();
+        let folder = dunce::canonicalize(dir.path()).unwrap();
+        let extra = workspace();
+        let base = dunce::canonicalize(extra.path()).unwrap();
+        let (docs, out) = (base.join("docs"), base.join("out"));
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(docs.join("readme.txt"), "from the host").unwrap();
+        let env_file = base.join("login.env");
+        std::fs::write(&env_file, "PITWALL_ENV_TEST=reached-the-sandbox\n").unwrap();
+        let name = unique("pitwall-test-");
+        let _cleanup = Cleanup(name.clone());
+        let spec = SandboxSpec {
+            provider: "sbx".into(),
+            agent: "shell".into(),
+            args: vec![],
+            name: name.clone(),
+            allow: vec![],
+            deny: vec![],
+            inject: false,
+            mcp: false,
+            aws: None,
+            mounts: vec![
+                Mount { path: docs.to_string_lossy().into_owned(), write: false },
+                Mount { path: out.to_string_lossy().into_owned(), write: true },
+            ],
+        };
+        prepare(&spec, &folder, None).expect("create the sandbox with its folders");
+        let mut argv = sbx_argv(&sbx(), &spec, &folder).unwrap();
+        argv.splice(4..4, ["--env-file".to_string(), env_file.to_string_lossy().into_owned()]);
+        let ptys = crate::pty::PtyManager::default();
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = output.clone();
+        let id = ptys.spawn(&argv, &folder, &[], 120, 30, move |b| sink.lock().unwrap().extend(b), || {}).expect("spawn sbx run");
+        let text = || String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+        wait_for("a shell in the sandbox", Duration::from_secs(600), || {
+            let _ = ptys.write(id, b"echo PITWALL_$((6*7))_OK\r");
+            std::thread::sleep(Duration::from_millis(750));
+            text().contains("PITWALL_42_OK")
+        });
+        let cmd = format!(
+            "{{ echo \"env=$PITWALL_ENV_TEST\"; cat '{docs}/readme.txt'; touch '{docs}/new' 2>/dev/null && echo docs-writable || echo docs-read-only; echo hi > '{out}/made-inside' && echo out-writable; }} > '{folder}/result.txt' 2>&1\r",
+            docs = docs.display(),
+            out = out.display(),
+            folder = folder.display()
+        );
+        ptys.write(id, cmd.as_bytes()).unwrap();
+        let result = folder.join("result.txt");
+        wait_for("the result", Duration::from_secs(30), || std::fs::read_to_string(&result).is_ok_and(|s| s.contains("writable")));
+        let r = std::fs::read_to_string(&result).unwrap();
+        assert!(r.contains("env=reached-the-sandbox"), "the env file reaches the session: {r}");
+        assert!(r.contains("from the host"), "the extra folder is there, same path: {r}");
+        assert!(r.contains("docs-read-only") && !docs.join("new").exists(), "read-only stays read-only: {r}");
+        assert!(r.contains("out-writable") && out.join("made-inside").exists(), "writable is writable: {r}");
+        let _ = ptys.kill(id);
     }
 
     /// AWS in a sandbox through Pitwall's signing proxy, against real AWS.
@@ -1019,6 +1192,7 @@ mod live {
             inject: true,
             mcp: false,
             aws: None,
+            mounts: vec![],
         };
         prepare(&spec, &folder, Some(&inj)).expect("sandbox with AWS files and the proxy's port");
         let exec = |cmd: &str| run_sbx(&["exec", &name, "sh", "-c", cmd], Duration::from_secs(120));
@@ -1057,6 +1231,88 @@ mod live {
         ))
         .unwrap();
         assert!(forged.contains("unknown access key"), "{forged}");
+    }
+}
+
+#[cfg(test)]
+mod folders_and_login {
+    use super::*;
+
+    fn spec(mounts: Vec<Mount>) -> SandboxSpec {
+        SandboxSpec {
+            provider: "sbx".into(),
+            agent: "claude".into(),
+            args: vec![],
+            name: "pitwall-abc".into(),
+            allow: vec![],
+            deny: vec![],
+            inject: false,
+            mcp: false,
+            aws: None,
+            mounts,
+        }
+    }
+
+    #[test]
+    fn extra_folders_are_read_only_unless_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (docs, out) = (base.join("docs"), base.join("out"));
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        let m = |p: &Path, write| Mount { path: p.to_string_lossy().into_owned(), write };
+        let args = create_args(&spec(vec![m(&docs, false), m(&out, true)]), Path::new("/w/repo"), None).unwrap();
+        assert_eq!(
+            args[args.len() - 3..],
+            ["/w/repo".to_string(), format!("{}:ro", docs.display()), out.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
+    fn refuses_folders_that_are_missing_too_broad_or_unsafe_for_sbx() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let odd = base.join("a:b");
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(base.join("file"), "").unwrap();
+        for (path, why) in [
+            ("relative/path".to_string(), "full path"),
+            (base.join("missing").to_string_lossy().into_owned(), "no such folder"),
+            (base.join("file").to_string_lossy().into_owned(), "not a folder"),
+            (odd.to_string_lossy().into_owned(), "':'"),
+            ("/".to_string(), "too broad"),
+            (base.to_string_lossy().into_owned(), "too broad"),
+        ] {
+            let err = valid_mount(&path, Some(&base)).unwrap_err();
+            assert!(err.contains(why), "{path}: {err}");
+        }
+        assert!(create_args(&spec(vec![Mount { path: "/nope/x".into(), write: false }]), Path::new("/w"), None).is_err());
+    }
+
+    #[test]
+    fn claude_login_is_a_private_env_file_given_to_claude_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let token = format!("sk-ant-oat01-{}", "A1b2_-".repeat(10));
+        assert!(set_claude_login(tmp.path(), "sk-ant-x\nEVIL=1").is_err());
+        assert!(set_claude_login(tmp.path(), "not-a-token-at-all-really").is_err());
+        set_claude_login(tmp.path(), &format!("  {token}\n")).unwrap();
+        let path = claude_login_path(tmp.path());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("CLAUDE_CODE_OAUTH_TOKEN={token}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let argv = |agent: &str| {
+            let s = SandboxSpec { agent: agent.into(), ..spec(vec![]) };
+            sbx_argv_full(Path::new("/bin/sbx"), &s, Path::new("/w"), None, Some(&path)).unwrap()
+        };
+        assert_eq!(argv("claude")[..6], ["/bin/sbx", "run", "--name", "pitwall-abc", "--env-file", &path.to_string_lossy()]);
+        assert!(!argv("codex").contains(&"--env-file".to_string()), "only Claude gets Claude's login");
+        assert!(!argv("claude").iter().any(|a| a.contains("sk-ant")), "never on the command line");
+        remove_claude_login(tmp.path()).unwrap();
+        remove_claude_login(tmp.path()).unwrap();
+        assert!(!path.exists());
     }
 }
 

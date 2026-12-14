@@ -282,6 +282,7 @@
                   inject: s.profile.sandbox.inject,
                   mcp: s.profile.sandbox.mcp,
                   aws: s.profile.sandbox.aws,
+                  mounts: s.profile.sandbox.mounts,
                   error: s.profile.sandbox.error,
                 }
               : null}

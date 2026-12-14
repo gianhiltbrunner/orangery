@@ -61,6 +61,9 @@ Settings (applied to the running app at once):
                                            (AWS in its sandbox, signed on this
                                             computer as that host profile; the
                                             secret never enters the sandbox)
+                    [--folder <path>[:rw]] [--unlist-folder <path>]
+                                           (more folders for its sandbox, read-
+                                            only unless :rw; repeat to add more)
   profile enable|disable|remove <id>
 
 Sandbox (Docker Sandboxes' sbx, installed separately; Pitwall never installs it):
@@ -69,6 +72,10 @@ Sandbox (Docker Sandboxes' sbx, installed separately; Pitwall never installs it)
   sandbox rules                      sbx's global network rules (sbx policy ls)
   sandbox allow|block <host>         Allow / block a host for every sandbox
   sandbox remove <host>              Drop a global rule
+  sandbox claude-login set|remove    Claude's subscription login for every
+                                     Claude sandbox: run `claude setup-token`,
+                                     then pipe the token in (stdin), e.g.
+                                     pbpaste | pitwall sandbox claude-login set
   Hosts: a domain (*.wildcard ok), an IPv4 address or [v6], optionally :port.
 
   help, --help                       This text
@@ -85,6 +92,8 @@ pub struct Env {
     pub config_dir: Option<PathBuf>,
     /// Relative paths given to `open` are resolved against this.
     pub cwd: PathBuf,
+    /// What stdin holds, for tests; `None` reads the real stdin.
+    pub input: Option<String>,
 }
 
 impl Env {
@@ -95,6 +104,7 @@ impl Env {
             token: var("PITWALL_MCP_TOKEN"),
             config_dir: var("PITWALL_CONFIG_DIR").map(PathBuf::from).or_else(default_config_dir),
             cwd: std::env::current_dir().unwrap_or_default(),
+            input: None,
         }
     }
 }
@@ -565,7 +575,7 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
             let Some((id, rest)) = rest.split_first() else { return usage("profile edit needs a profile id") };
             let valued = [
                 "--name", "--command", "--resume", "--mcp", "--sandbox", "--allow-host", "--deny-host", "--unlist-host",
-                "--aws-profile", "--aws-region",
+                "--aws-profile", "--aws-region", "--folder", "--unlist-folder",
             ];
             let opts = options(rest, &valued, &[])?;
             if opts.is_empty() {
@@ -589,6 +599,28 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                             return usage(format!("--aws-region needs a region like eu-central-1, not {v:?}"));
                         }
                         p["awsRegion"] = json!(v);
+                    }
+                    "--folder" | "--unlist-folder" => {
+                        let (raw, write) = match v.strip_suffix(":rw") {
+                            Some(p) if k == "--folder" => (p, true),
+                            _ => (v.strip_suffix(":ro").unwrap_or(v), false),
+                        };
+                        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+                        let path = env.cwd.join(raw);
+                        let path = if k == "--folder" {
+                            crate::sandbox::valid_mount(&path.to_string_lossy(), home.as_deref()).map_err(Error::Usage)?
+                        } else {
+                            dunce::canonicalize(&path).unwrap_or(path)
+                        };
+                        let path = path.to_string_lossy().into_owned();
+                        if !p["sandboxMounts"].is_array() {
+                            p["sandboxMounts"] = json!([]);
+                        }
+                        let mounts = p["sandboxMounts"].as_array_mut().unwrap();
+                        mounts.retain(|m| m["path"] != path.as_str());
+                        if k == "--folder" {
+                            mounts.push(json!({ "path": path, "write": write }));
+                        }
                     }
                     "--allow-host" | "--deny-host" | "--unlist-host" => {
                         if !crate::sandbox::valid_host(v) {
@@ -671,8 +703,9 @@ fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                 file.as_ref().and_then(|f| f.data.get(key)).and_then(Value::as_bool).unwrap_or(default)
             };
             let (require, mcp) = (flag("requireSandbox", false), flag("mcpServer", true));
+            let login = env.config_dir.as_deref().is_some_and(|d| crate::sandbox::claude_login_path(d).is_file());
             if json_out {
-                let v = json!({ "sbx": s.sbx, "sbxVersion": s.sbx_version, "requireSandbox": require, "mcpServer": mcp });
+                let v = json!({ "sbx": s.sbx, "sbxVersion": s.sbx_version, "requireSandbox": require, "mcpServer": mcp, "claudeLogin": login });
                 return write(out, &serde_json::to_string_pretty(&v).unwrap_or_default());
             }
             let installed = match (&s.sbx, &s.sbx_version) {
@@ -685,9 +718,10 @@ fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
             write(
                 out,
                 &format!(
-                    "Docker Sandboxes: {installed}\nAgents must run in a sandbox: {}\nPitwall's MCP server: {}",
+                    "Docker Sandboxes: {installed}\nAgents must run in a sandbox: {}\nPitwall's MCP server: {}\nClaude login for sandboxes: {}",
                     if require { "yes" } else { "no" },
-                    if mcp { "on" } else { "off" }
+                    if mcp { "on" } else { "off" },
+                    if login { "stored" } else { "none (see sandbox claude-login)" }
                 ),
             )
         }
@@ -706,8 +740,32 @@ fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
             let said = crate::sandbox::policy_remove(&host).map_err(Error::Failed)?;
             write(out, if said.is_empty() { "done" } else { &said })
         }
+        Some("claude-login") => {
+            let dir = env.config_dir.as_deref().ok_or_else(|| Error::Failed("no config folder".into()))?;
+            match rest.first().map(String::as_str) {
+                Some("set") => {
+                    no_more(&rest[1..])?;
+                    let token = match &env.input {
+                        Some(s) => s.clone(),
+                        None => {
+                            let mut s = String::new();
+                            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| Error::Failed(e.to_string()))?;
+                            s
+                        }
+                    };
+                    crate::sandbox::set_claude_login(dir, &token).map_err(Error::Usage)?;
+                    write(out, "Stored. New Claude tabs in sandboxes are signed in with it.")
+                }
+                Some("remove") => {
+                    no_more(&rest[1..])?;
+                    crate::sandbox::remove_claude_login(dir).map_err(Error::Failed)?;
+                    write(out, "Removed.")
+                }
+                _ => usage("sandbox claude-login needs set (token on stdin) or remove"),
+            }
+        }
         Some(other) => usage(format!("unknown sandbox command {other:?}")),
-        None => usage("sandbox needs a command: status, rules, allow, block or remove"),
+        None => usage("sandbox needs a command: status, rules, allow, block, remove or claude-login"),
     }
 }
 
@@ -747,7 +805,7 @@ mod tests {
     use super::*;
 
     fn env(dir: &Path) -> Env {
-        Env { url: None, token: None, config_dir: Some(dir.to_path_buf()), cwd: dir.to_path_buf() }
+        Env { url: None, token: None, config_dir: Some(dir.to_path_buf()), cwd: dir.to_path_buf(), input: None }
     }
 
     /// Runs `pitwall <args>` and returns (exit code, stdout, stderr).
@@ -953,7 +1011,7 @@ mod tests {
 
     #[test]
     fn no_config_dir_is_an_error() {
-        let e = Env { url: None, token: None, config_dir: None, cwd: PathBuf::from(".") };
+        let e = Env { url: None, token: None, config_dir: None, cwd: PathBuf::from("."), input: None };
         assert_eq!(cli(&e, &["settings"]).0, 1);
         assert_eq!(cli(&e, &["settings", "path"]).0, 1);
     }
@@ -1128,6 +1186,39 @@ mod tests {
     }
 
     #[test]
+    fn profile_folders_and_claude_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        saved(tmp.path());
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(base.join("docs")).unwrap();
+        std::fs::create_dir_all(base.join("out")).unwrap();
+        let mut e = env(tmp.path());
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--folder", "docs", "--folder", "out:rw"]).0, 0);
+        let mounts = read(tmp.path())["profiles"][0]["sandboxMounts"].clone();
+        assert_eq!(
+            mounts,
+            json!([
+                { "path": base.join("docs").to_string_lossy(), "write": false },
+                { "path": base.join("out").to_string_lossy(), "write": true }
+            ])
+        );
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--unlist-folder", "docs"]).0, 0);
+        assert_eq!(read(tmp.path())["profiles"][0]["sandboxMounts"].as_array().unwrap().len(), 1);
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--folder", "missing"]).0, 2);
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--folder", "/"]).0, 2);
+
+        e.input = Some("not a token".into());
+        assert_eq!(cli(&e, &["sandbox", "claude-login", "set"]).0, 2);
+        e.input = Some(format!("sk-ant-oat01-{}\n", "x".repeat(40)));
+        let (code, said, _) = cli(&e, &["sandbox", "claude-login", "set"]);
+        assert_eq!((code, said.contains("Stored")), (0, true));
+        assert!(crate::sandbox::claude_login_path(tmp.path()).is_file());
+        assert!(cli(&e, &["sandbox", "status"]).1.contains("Claude login for sandboxes: stored"));
+        assert_eq!(cli(&e, &["sandbox", "claude-login", "remove"]).0, 0);
+        assert!(!crate::sandbox::claude_login_path(tmp.path()).exists());
+    }
+
+    #[test]
     fn profile_aws_settings() {
         let tmp = tempfile::tempdir().unwrap();
         saved(tmp.path());
@@ -1269,6 +1360,7 @@ mod tests {
             token: Some(token),
             config_dir: None,
             cwd: folder.to_path_buf(),
+            input: None,
         };
         (host, registry, env)
     }

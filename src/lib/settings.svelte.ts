@@ -29,7 +29,30 @@ export interface Profile {
   awsProfile: string;
   /** Its default region. */
   awsRegion: string;
+  /** In a sandbox: more host folders, at the same path (read-only unless `write`). */
+  sandboxMounts: Mount[];
 }
+
+/** A host folder a sandbox also gets. */
+export interface Mount {
+  path: string;
+  write: boolean;
+}
+
+/**
+ * A folder path a sandbox can get: absolute, without the `:` or `,` sbx uses
+ * as separators (a Windows drive letter's colon is fine). The app checks the
+ * rest (exists, not the whole disk or home folder) when it creates the sandbox.
+ */
+export const validMountPath = (p: string) =>
+  (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)) && !/[,]/.test(p) && !p.slice(2).includes(":") && p.length > 1;
+
+const mountList = (v: unknown): Mount[] =>
+  Array.isArray(v)
+    ? v
+        .filter((m): m is Mount => !!m && typeof m === "object" && typeof m.path === "string" && validMountPath(m.path))
+        .map((m) => ({ path: m.path, write: m.write === true }))
+    : [];
 
 /** An AWS profile name Pitwall passes to the aws CLI (same check as Rust). */
 export const validAwsProfile = (p: string) => /^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]{0,127}$/.test(p);
@@ -219,6 +242,7 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandboxDeny: [],
     awsProfile: "",
     awsRegion: "",
+    sandboxMounts: [],
   },
   {
     id: "codex",
@@ -232,6 +256,7 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandboxDeny: [],
     awsProfile: "",
     awsRegion: "",
+    sandboxMounts: [],
   },
   {
     id: "opencode",
@@ -245,9 +270,10 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandboxDeny: [],
     awsProfile: "",
     awsRegion: "",
+    sandboxMounts: [],
   },
-  { id: "pi", name: "pi", command: "pi", resume: orElse("pi --continue", "pi"), enabled: false, mcp: true, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" },
-  { id: "shell", name: "Shell", command: "", resume: "", enabled: false, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" },
+  { id: "pi", name: "pi", command: "pi", resume: orElse("pi --continue", "pi"), enabled: false, mcp: true, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "", sandboxMounts: [] },
+  { id: "shell", name: "Shell", command: "", resume: "", enabled: false, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "", sandboxMounts: [] },
 ];
 
 /**
@@ -322,6 +348,8 @@ export interface SandboxRun {
   mcp?: boolean;
   /** AWS through Pitwall's signing proxy, as this host profile. */
   aws?: { profile: string; region: string } | null;
+  /** More host folders for the sandbox. */
+  mounts?: Mount[];
   /** Why it can't run in a sandbox; the tab shows this instead of starting. */
   error?: string;
 }
@@ -337,9 +365,13 @@ export function isAgent(p: Pick<Profile, "id" | "command">) {
 
 /** How `p` runs in a Docker Sandbox (agent, args, resume args), or why it can't. */
 export function sandboxRun(
-  p: Pick<Profile, "command" | "resume"> & Partial<Pick<Profile, "sandboxAllow" | "sandboxDeny">>,
+  p: Pick<Profile, "command" | "resume"> & Partial<Pick<Profile, "sandboxAllow" | "sandboxDeny" | "sandboxMounts">>,
 ): SandboxRun {
-  const rules = { allow: [...(p.sandboxAllow ?? [])], deny: [...(p.sandboxDeny ?? [])] };
+  const rules = {
+    allow: [...(p.sandboxAllow ?? [])],
+    deny: [...(p.sandboxDeny ?? [])],
+    mounts: (p.sandboxMounts ?? []).map((m) => ({ ...m })),
+  };
   const run = sandboxRunOf(p);
   return run.error ? run : { ...run, ...rules };
 }
@@ -436,6 +468,7 @@ export function normalize(raw: unknown): SettingsData {
             sandboxDeny: hostList(p.sandboxDeny),
             awsProfile: typeof p.awsProfile === "string" && validAwsProfile(p.awsProfile) ? p.awsProfile : "",
             awsRegion: typeof p.awsRegion === "string" && validAwsRegion(p.awsRegion) ? p.awsRegion : "",
+            sandboxMounts: mountList(p.sandboxMounts),
           });
         })
     : structuredClone(DEFAULTS.profiles);

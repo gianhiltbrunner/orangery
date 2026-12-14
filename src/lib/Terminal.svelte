@@ -44,6 +44,7 @@
       inject?: boolean;
       mcp?: boolean;
       aws?: { profile: string; region: string } | null;
+      mounts?: { path: string; write: boolean }[];
       error?: string;
     } | null;
     /** Folder to start in; null = home. */
@@ -159,6 +160,7 @@
           inject: sandbox.inject ?? false,
           mcp: sandbox.mcp ?? false,
           aws: sandbox.aws ?? null,
+          mounts: sandbox.mounts ?? [],
         }
       : null;
     if (spec && !cwd) {

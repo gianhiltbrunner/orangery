@@ -50,6 +50,7 @@ describe("settings", () => {
       sandboxDeny: [],
       awsProfile: "",
       awsRegion: "",
+      sandboxMounts: [],
     });
     // Built-ins added since: offered once. Claude and Shell were seen before, so not re-added.
     expect(s.profiles.map((p) => p.id)).toEqual(["x", "codex", "opencode", "pi"]);
@@ -315,6 +316,7 @@ describe("settings", () => {
       sandboxDeny: [],
       awsProfile: "",
       awsRegion: "",
+      sandboxMounts: [],
     });
 
     it.each([
@@ -405,6 +407,7 @@ describe("settings", () => {
       sandboxDeny: [],
       awsProfile: "",
       awsRegion: "",
+      sandboxMounts: [],
       ...extra,
     });
 
@@ -434,6 +437,7 @@ describe("settings", () => {
         resumeArgs: ["--continue"],
         allow: [],
         deny: [],
+        mounts: [],
       });
       expect(sandboxRun(p("codex", "codex resume --last || codex"))).toMatchObject({ agent: "codex", resumeArgs: ["resume", "--last"] });
       expect(sandboxRun(p("opencode"))).toMatchObject({ agent: "opencode", args: [], resumeArgs: [] });
@@ -477,6 +481,35 @@ describe("settings", () => {
       expect(sessionProfile(withAws, { mcp: false }).sandbox?.aws).toBeNull();
       expect(sessionProfile({ ...withAws, awsRegion: "" }).sandbox?.aws).toBeNull();
       expect(sessionProfile(claude).sandbox?.aws).toBeNull();
+    });
+
+    it("keeps a sandbox's extra folders, dropping paths sbx can't take", () => {
+      const s = normalize({
+        profiles: [
+          {
+            id: "a",
+            name: "A",
+            command: "claude",
+            sandboxMounts: [
+              { path: "/data/docs", write: false },
+              { path: "/data/out", write: true },
+              { path: "relative", write: true },
+              { path: "/a:b", write: false },
+              { path: "C:\\work\\x", write: "yes" },
+              "nonsense",
+            ],
+          },
+        ],
+      });
+      expect(s.profiles[0].sandboxMounts).toEqual([
+        { path: "/data/docs", write: false },
+        { path: "/data/out", write: true },
+        { path: "C:\\work\\x", write: false },
+      ]);
+      const claude = { ...BUILTIN_PROFILES.find((b) => b.id === "claude")!, sandbox: "sbx" as const };
+      expect(sessionProfile({ ...claude, sandboxMounts: [{ path: "/data/docs", write: false }] }).sandbox?.mounts).toEqual([
+        { path: "/data/docs", write: false },
+      ]);
     });
 
     it("keeps valid AWS settings and drops bad ones", () => {

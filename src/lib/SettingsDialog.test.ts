@@ -11,6 +11,9 @@ let failSave: string | null;
 let sbx: { sbx: string | null; sbxVersion: string | null };
 let policyCalls: [string, unknown][];
 let policyError: string | null;
+let claudeLogin: boolean;
+let loginCalls: [string, unknown][];
+let picked: string | null;
 
 beforeEach(() => {
   saved = [];
@@ -18,7 +21,18 @@ beforeEach(() => {
   sbx = { sbx: null, sbxVersion: null };
   policyCalls = [];
   policyError = null;
+  claudeLogin = false;
+  loginCalls = [];
+  picked = null;
   mockIPC((cmd, args) => {
+    if (cmd === "plugin:dialog|open") return picked;
+    if (cmd === "claude_login_status") return claudeLogin;
+    if (cmd === "claude_login_set" || cmd === "claude_login_remove") {
+      loginCalls.push([cmd, args]);
+      const token = (args as { token?: string }).token;
+      if (cmd === "claude_login_set" && !token?.startsWith("sk-ant-")) throw "that isn't a token from `claude setup-token`";
+      return;
+    }
     if (cmd === "sandbox_status") return sbx;
     if (cmd === "aws_profiles") return ["bafu-agent-test", "DeveloperAccess-1"];
     if (cmd === "sandbox_policy") {
@@ -57,11 +71,14 @@ function setup(initial?: "general" | "sessions" | "sandbox" | "appearance" | "sh
   return { settings, onclose, saveButton, names, pick, field, ...r };
 }
 
+const runsIn = (name: string) =>
+  within(screen.getByRole("radiogroup", { name: "Runs in" })).getByRole<HTMLButtonElement>("radio", { name });
+
 describe("SettingsDialog", () => {
   it("opens modally at the requested section", () => {
     setup("sessions");
     expect(screen.getByRole("dialog", { hidden: true }).hasAttribute("open")).toBe(true);
-    expect(screen.getByRole("heading", { name: "Session profiles" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Session profiles/ })).toBeTruthy();
   });
 
   it("defaults to General and switches sections", async () => {
@@ -148,7 +165,7 @@ describe("SettingsDialog", () => {
   it("saves general toggles", async () => {
     const { settings, saveButton, onclose } = setup("general");
     await fireEvent.click(screen.getByLabelText("Reopen the last folder on launch"));
-    await fireEvent.click(screen.getByLabelText("Notify me when a session I can't see needs me"));
+    await fireEvent.click(screen.getByRole("checkbox", { name: /^Notify me when a session I can't see needs me/ }));
     await fireEvent.click(saveButton());
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(settings.reopenLastFolder).toBe(false);
@@ -225,8 +242,7 @@ describe("SettingsDialog", () => {
     }
     await pick("Shell");
     expect(screen.queryByLabelText(/^Connect .* to Pitwall's MCP server$/)).toBeNull();
-    expect(screen.getByText(/Pitwall runs the server itself, on 127\.0\.0\.1/)).toBeTruthy();
-    expect(screen.getByText("$PITWALL_MCP_URL")).toBeTruthy();
+    expect(screen.queryByLabelText("About MCP for this agent")).toBeNull();
     await pick("Codex");
     await fireEvent.click(screen.getByLabelText("Connect Codex to Pitwall's MCP server"));
     await fireEvent.click(saveButton());
@@ -252,9 +268,6 @@ describe("SettingsDialog", () => {
   });
 
   describe("sandbox per profile", () => {
-    const runsIn = (name: string) =>
-      within(screen.getByRole("radiogroup", { name: "Runs in" })).getByRole<HTMLButtonElement>("radio", { name });
-
     it("runs a profile in a Docker Sandbox with Pitwall along, showing the sbx command", async () => {
       const { pick } = setup("sessions");
       await pick("Codex");
@@ -278,7 +291,8 @@ describe("SettingsDialog", () => {
       const { pick } = setup("sessions", (s) => (s.mcpServer = false));
       await pick("Claude");
       await fireEvent.click(runsIn("Docker Sandbox"));
-      expect(screen.getByText(/nothing of Pitwall goes into the sandbox/)).toBeTruthy();
+      expect(screen.getByText("Pitwall's MCP server is off (General)")).toBeTruthy();
+      expect(screen.getByText("needs Pitwall's MCP server")).toBeTruthy();
       const codes = [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
       expect(codes[0]).toBe("sbx run --name pitwall-<tab id> claude <folder>");
       expect(screen.getByLabelText<HTMLInputElement>("Connect Claude to Pitwall's MCP server").disabled).toBe(true);
@@ -300,9 +314,9 @@ describe("SettingsDialog", () => {
         input.value = host;
         await fireEvent.keyDown(input, { key: "Enter" });
       };
-      await add("Also allowed hosts", "registry.npmjs.org");
-      await add("Also allowed hosts", "192.168.1.10:1234");
-      await add("Also allowed hosts", "registry.npmjs.org"); // no duplicates
+      await add("Allowed hosts", "registry.npmjs.org");
+      await add("Allowed hosts", "192.168.1.10:1234");
+      await add("Allowed hosts", "registry.npmjs.org"); // no duplicates
       await add("Blocked hosts", "*.example.com");
       await add("Blocked hosts", "--evil");
       expect(screen.getByText("Not a host name or address: --evil")).toBeTruthy();
@@ -348,18 +362,110 @@ describe("SettingsDialog", () => {
     });
   });
 
+  describe("sandbox permissions per profile", () => {
+    it("adds folders read-only, can allow writing, and shows them in the sbx command", async () => {
+      const { pick, saveButton, settings, onclose } = setup("sessions");
+      await pick("Claude");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      picked = "/Users/me/docs";
+      await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+      await vi.waitFor(() => expect(screen.getByText("/Users/me/docs")).toBeTruthy());
+      picked = "/Users/me/out";
+      await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+      await vi.waitFor(() => expect(screen.getByText("/Users/me/out")).toBeTruthy());
+      const access = within(screen.getByRole("radiogroup", { name: "Access to /Users/me/out" }));
+      await fireEvent.click(access.getByRole("radio", { name: "Read and write" }));
+      // Same folder twice, or one sbx can't take: not added.
+      picked = "/Users/me/docs";
+      await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+      picked = "/Users/me/a,b";
+      await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+      await vi.waitFor(() => expect(screen.getByText(/can't take this path: \/Users\/me\/a,b/)).toBeTruthy());
+      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain("<folder> /Users/me/docs:ro /Users/me/out");
+      await fireEvent.click(screen.getByTitle("Remove /Users/me/docs"));
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(settings.profile("claude")!.sandboxMounts).toEqual([{ path: "/Users/me/out", write: true }]);
+    });
+
+    it("points a sandboxed Claude at the stored login", async () => {
+      const { pick } = setup("sessions");
+      await pick("Claude");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      await vi.waitFor(() => expect(screen.getByText("Set up under Sandbox")).toBeTruthy());
+      await fireEvent.click(screen.getByText("Set up under Sandbox"));
+      expect(screen.getByRole("heading", { name: /^Sandbox/ })).toBeTruthy();
+    });
+  });
+
   describe("sandbox section", () => {
-    it("says how to install sbx when it's missing, and never installs it", async () => {
+    const steps = () =>
+      [...screen.getByRole("list", { name: "Setup steps" }).querySelectorAll("li")].map(
+        (li) => `${li.classList.contains("done") ? "done" : li.classList.contains("current") ? "now" : "todo"}: ${li.querySelector("strong")!.textContent}`,
+      );
+
+    it("shows only the setup steps while sbx is missing, and never installs it", async () => {
       setup("sandbox");
-      await vi.waitFor(() => expect(screen.getByText(/Not installed/)).toBeTruthy());
+      await vi.waitFor(() => expect(steps()).toEqual(["now: Install sbx", "todo: Sign in to Docker", "todo: Choose the Balanced network policy"]));
       expect(screen.getByText("brew trust docker/tap && brew install docker/tap/sbx")).toBeTruthy();
       expect(screen.queryByLabelText("Current network rules")).toBeNull();
+      expect(screen.queryByText("Agents must run in a sandbox")).toBeNull();
+    });
+
+    it("walks through signing in and the network policy, then checks again", async () => {
+      sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx version v0.56.0 2b95432640d3 (build 48145090917.1)" };
+      policyError = "error: not signed in to Docker\n  try: sbx login";
+      setup("sandbox");
+      await vi.waitFor(() => expect(steps()).toEqual(["done: Install sbx", "now: Sign in to Docker", "todo: Choose the Balanced network policy"]));
+      expect(screen.getByText(/v0\.56\.0, \/opt\/homebrew\/bin\/sbx/)).toBeTruthy();
+      expect(screen.getByText("sbx login")).toBeTruthy();
+      expect(screen.queryByText(/try: sbx login/)).toBeNull();
+      policyError = "error: global network policy has not been initialized\n  try: sbx policy init <allow-all|balanced|deny-all>";
+      await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await vi.waitFor(() => expect(steps()).toEqual(["done: Install sbx", "done: Sign in to Docker", "now: Choose the Balanced network policy"]));
+      expect(screen.getByText("sbx policy init balanced")).toBeTruthy();
+      policyError = null;
+      await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe("ALLOW  api.anthropic.com"));
+      expect(screen.queryByRole("list", { name: "Setup steps" })).toBeNull();
+    });
+
+    it("keeps a way to turn off 'agents must run in a sandbox' during setup", async () => {
+      // Turned on earlier (or through the CLI), and sbx isn't there.
+      const { saveButton, onclose } = setup("sandbox", (s) => (s.requireSandbox = true));
+      await vi.waitFor(() => expect(screen.getByText(/agent tabs won't start until the setup is done/)).toBeTruthy());
+      const box = screen.getByText("Agents must run in a sandbox").closest("label")!.querySelector("input")!;
+      await fireEvent.click(box);
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(saved[0]).toMatchObject({ requireSandbox: false });
+    });
+
+    it("stores Claude's subscription login right away, and removes it", async () => {
+      sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.56.0" };
+      setup("sandbox");
+      const token = await vi.waitFor(() => screen.getByLabelText<HTMLInputElement>("Claude token"));
+      expect(token.type).toBe("password");
+      await fireEvent.input(token, { target: { value: "oops" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Store" }));
+      await vi.waitFor(() => expect(screen.getByText(/isn't a token from `claude setup-token`/)).toBeTruthy());
+      await fireEvent.input(token, { target: { value: "  sk-ant-oat01-abc  " } });
+      await fireEvent.click(screen.getByRole("button", { name: "Store" }));
+      await vi.waitFor(() => expect(screen.getByText("Stored")).toBeTruthy());
+      expect(screen.queryByLabelText("Claude token")).toBeNull();
+      await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await vi.waitFor(() => expect(screen.getByLabelText("Claude token")).toBeTruthy());
+      expect(loginCalls).toEqual([
+        ["claude_login_set", { token: "oops" }],
+        ["claude_login_set", { token: "sk-ant-oat01-abc" }],
+        ["claude_login_remove", {}],
+      ]);
     });
 
     it("shows the installed version and sbx's global rules, and changes them through sbx", async () => {
       sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.60.1" };
       setup("sandbox");
-      await vi.waitFor(() => expect(screen.getByText(/Installed: sbx v0\.60\.1/)).toBeTruthy());
+      await vi.waitFor(() => expect(screen.getByText(/v0\.60\.1/)).toBeTruthy());
       await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe("ALLOW  api.anthropic.com"));
       const host = screen.getByLabelText<HTMLInputElement>("Host for a network rule");
       await fireEvent.input(host, { target: { value: "192.168.1.10" } });
@@ -382,24 +488,16 @@ describe("SettingsDialog", () => {
       expect(policyCalls).toHaveLength(3);
     });
 
-    it("says plainly when Docker isn't signed in, instead of sbx's raw error", async () => {
+    it("saves 'agents must run in a sandbox' (sandbox) and the MCP server switch (general)", async () => {
       sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.56.0" };
-      policyError = "error: not signed in to Docker\n  try: sbx login";
-      setup("sandbox");
-      await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Not signed in to Docker\..*sbx login/s));
-      expect(screen.getByText(/· not signed in/)).toBeTruthy();
-      expect(screen.queryByLabelText("Current network rules")).toBeNull();
-      expect(screen.queryByText(/try: sbx login/)).toBeNull();
-    });
-
-    it("saves 'agents must run in a sandbox' and the MCP server switch", async () => {
       const { settings, saveButton, onclose } = setup("sandbox");
+      await vi.waitFor(() => expect(screen.getByText("Agents must run in a sandbox")).toBeTruthy());
       const box = (text: string) => screen.getByText(text).closest("label")!.querySelector<HTMLInputElement>("input")!;
       expect(box("Agents must run in a sandbox").checked).toBe(false);
-      expect(box("Pitwall's MCP server").checked).toBe(true);
       await fireEvent.click(box("Agents must run in a sandbox"));
+      await fireEvent.click(screen.getByRole("button", { name: "General" }));
       await fireEvent.click(box("Pitwall's MCP server"));
-      expect(screen.getByText(/Applies after a restart \(pending\)/)).toBeTruthy();
+      expect(screen.getByText("applies after a restart")).toBeTruthy();
       await fireEvent.click(saveButton());
       await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
       expect(saved[0]).toMatchObject({ requireSandbox: true, mcpServer: false });
