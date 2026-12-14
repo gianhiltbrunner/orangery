@@ -1,0 +1,284 @@
+// @vitest-environment happy-dom
+import { render } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { themeById, type TerminalColors } from "./themes";
+
+// xterm needs a real canvas and layout, so a fake stands in: it records its
+// options and lets tests fire its events.
+const xterm = vi.hoisted(() => {
+  class FakeTerminal {
+    static all: FakeTerminal[] = [];
+    options: Record<string, unknown>;
+    cols = 80;
+    rows = 24;
+    written: string[] = [];
+    focused = 0;
+    disposed = false;
+    data?: (d: string) => void;
+    resize?: (s: { cols: number; rows: number }) => void;
+    bell?: () => void;
+    title?: (t: string) => void;
+    osc = new Map<number, (data: string) => boolean>();
+    parser = { registerOscHandler: (code: number, f: (data: string) => boolean) => this.osc.set(code, f) };
+    constructor(options: Record<string, unknown>) {
+      this.options = { ...options };
+      FakeTerminal.all.push(this);
+    }
+    loadAddon() {}
+    open() {}
+    attachCustomKeyEventHandler() {}
+    write(s: string | Uint8Array) {
+      this.written.push(typeof s === "string" ? s : new TextDecoder().decode(s));
+    }
+    focus() {
+      this.focused++;
+    }
+    dispose() {
+      this.disposed = true;
+    }
+    onData(f: (d: string) => void) {
+      this.data = f;
+    }
+    onResize(f: (s: { cols: number; rows: number }) => void) {
+      this.resize = f;
+    }
+    onBell(f: () => void) {
+      this.bell = f;
+    }
+    onTitleChange(f: (t: string) => void) {
+      this.title = f;
+    }
+  }
+  const fits = { count: 0 };
+  class FakeFit {
+    fit() {
+      fits.count++;
+    }
+  }
+  return { FakeTerminal, FakeFit, fits };
+});
+
+const ipc = vi.hoisted(() => ({
+  calls: [] as [string, ...unknown[]][],
+  spawn: { result: Promise.resolve(7) as Promise<number> },
+  onData: null as ((b: Uint8Array) => void) | null,
+}));
+
+const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>(), unlistened: 0 }));
+
+vi.mock("@xterm/xterm", () => ({ Terminal: xterm.FakeTerminal }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: xterm.FakeFit }));
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    onContextLoss() {}
+  },
+}));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, f: (e: { payload: unknown }) => void) => {
+    events.handlers.set(name, f);
+    return Promise.resolve(() => events.unlistened++);
+  },
+}));
+vi.mock("./ipc", () => ({
+  ptySpawn: (session: number, cwd: string | null, cols: number, rows: number, onData: (b: Uint8Array) => void) => {
+    ipc.calls.push(["spawn", session, cwd, cols, rows]);
+    ipc.onData = onData;
+    return ipc.spawn.result;
+  },
+  ptyWrite: (id: number, data: string) => ipc.calls.push(["write", id, data]),
+  ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
+  ptyKill: (id: number) => ipc.calls.push(["kill", id]),
+}));
+
+import TerminalHost from "../test/TerminalHost.svelte";
+import Terminal from "./Terminal.svelte";
+
+const light = themeById("light")!.terminal;
+const nord = themeById("nord")!.terminal;
+
+beforeEach(() => {
+  xterm.FakeTerminal.all.length = 0;
+  xterm.fits.count = 0;
+  ipc.calls.length = 0;
+  ipc.spawn.result = Promise.resolve(7);
+  events.handlers.clear();
+  events.unlistened = 0;
+  Object.defineProperty(document, "fonts", { configurable: true, value: { load: () => Promise.resolve([]) } });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+type Props = {
+  active?: boolean;
+  theme?: TerminalColors;
+  fontSize?: number;
+  command?: string | null;
+  onsignal?: (s: unknown) => void;
+  ontitle?: (t: string) => void;
+  onexit?: () => void;
+  onoutput?: () => void;
+};
+
+/** Renders a terminal and waits for it to start (fonts load, then xterm opens). */
+async function setup(props: Props = {}) {
+  const all = { active: true, theme: light, fontSize: 13, session: 1, cwd: "/r", command: null, ...props };
+  const r = render(Terminal, all);
+  await vi.waitFor(() => expect(xterm.FakeTerminal.all).toHaveLength(1));
+  await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "resize")).toBe(true));
+  const term = xterm.FakeTerminal.all[0];
+  return { ...r, term, props: all };
+}
+
+/** A terminal inside TerminalHost, whose props change one at a time. */
+async function hosted(initial: { active: boolean; theme: TerminalColors; fontSize: number }) {
+  const r = render(TerminalHost, { initial });
+  await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "resize")).toBe(true));
+  const set = async (next: Partial<typeof initial>) => {
+    r.component.set(next);
+    await tick();
+  };
+  return { term: xterm.FakeTerminal.all[0], set };
+}
+
+describe("Terminal colours", () => {
+  it("opens with the theme's colours", async () => {
+    const { term } = await setup({ theme: nord });
+    expect(term.options.theme).toEqual(nord);
+  });
+
+  it("copies the colours rather than handing xterm the theme object", async () => {
+    const { term } = await setup({ theme: nord });
+    expect(term.options.theme).not.toBe(nord);
+  });
+
+  it("switches colours when the theme changes, without refitting or grabbing focus", async () => {
+    const { term, set } = await hosted({ active: true, theme: light, fontSize: 13 });
+    const [fits, focused] = [xterm.fits.count, term.focused];
+    await set({ theme: nord });
+    expect(term.options.theme).toEqual(nord);
+    await set({ theme: themeById("solarized-light")!.terminal });
+    expect(term.options.theme).toEqual(themeById("solarized-light")!.terminal);
+    expect(xterm.fits.count).toBe(fits);
+    expect(term.focused).toBe(focused);
+  });
+
+  it("switches colours of a hidden terminal too", async () => {
+    const { term, set } = await hosted({ active: false, theme: light, fontSize: 13 });
+    await set({ theme: nord });
+    expect(term.options.theme).toEqual(nord);
+    expect(term.focused).toBe(0);
+  });
+
+  it("refits when the font size changes, and only then", async () => {
+    const { term, set } = await hosted({ active: true, theme: light, fontSize: 13 });
+    const fits = xterm.fits.count;
+    await set({ fontSize: 16 });
+    expect(term.options.fontSize).toBe(16);
+    expect(xterm.fits.count).toBe(fits + 1);
+    await set({ theme: nord });
+    expect(xterm.fits.count).toBe(fits + 1);
+    expect(term.options.fontSize).toBe(16);
+  });
+
+  it("focuses and refits when it becomes the active tab", async () => {
+    const { term, set } = await hosted({ active: false, theme: light, fontSize: 13 });
+    const [focused, fits] = [term.focused, xterm.fits.count];
+    await set({ active: true });
+    expect(term.focused).toBe(focused + 1);
+    expect(xterm.fits.count).toBe(fits + 1);
+  });
+});
+
+describe("Terminal session", () => {
+  it("spawns a pty in its folder at its size and types the command", async () => {
+    await setup({ command: "claude" });
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["write", 7, "claude\r"]));
+    expect(ipc.calls[0]).toEqual(["spawn", 1, "/r", 80, 24]);
+    expect(ipc.calls).toContainEqual(["resize", 7, 80, 24]);
+  });
+
+  it("types nothing for a plain shell", async () => {
+    await setup({ command: null });
+    expect(ipc.calls.filter((c) => c[0] === "write")).toEqual([]);
+  });
+
+  it("writes pty output to xterm and reports it", async () => {
+    const onoutput = vi.fn();
+    const { term } = await setup({ onoutput });
+    ipc.onData!(new TextEncoder().encode("hello"));
+    expect(term.written).toContain("hello");
+    expect(onoutput).toHaveBeenCalledOnce();
+  });
+
+  it("sends keystrokes and resizes to the pty", async () => {
+    const { term } = await setup();
+    term.data!("ls\r");
+    term.resize!({ cols: 100, rows: 30 });
+    expect(ipc.calls).toContainEqual(["write", 7, "ls\r"]);
+    expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]);
+  });
+
+  it("reports a failed spawn in the terminal", async () => {
+    ipc.spawn.result = Promise.reject("no shell");
+    render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, cwd: null });
+    await vi.waitFor(() => expect(xterm.FakeTerminal.all[0]?.written.join("")).toContain("Failed to start shell: no shell"));
+  });
+
+  it("turns the bell, OSC notifications and title changes into callbacks", async () => {
+    const onsignal = vi.fn();
+    const ontitle = vi.fn();
+    const { term } = await setup({ onsignal, ontitle });
+    term.bell!();
+    expect(onsignal).toHaveBeenLastCalledWith({ kind: "notify", message: "" });
+    expect(term.osc.get(9)!("Build done")).toBe(true);
+    expect(onsignal).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "notify", message: "Build done" }));
+    expect([...term.osc.keys()].sort((a, b) => a - b)).toEqual([9, 99, 777]);
+    term.title!("claude: working");
+    expect(ontitle).toHaveBeenCalledWith("claude: working");
+  });
+
+  it("reports its own pty's exit only", async () => {
+    const onexit = vi.fn();
+    const { term } = await setup({ onexit });
+    events.handlers.get("pty-exit")!({ payload: 99 });
+    expect(onexit).not.toHaveBeenCalled();
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    expect(onexit).toHaveBeenCalledOnce();
+    expect(term.written.join("")).toContain("[process exited]");
+  });
+
+  it("types text at the prompt through type()", async () => {
+    const { component, term } = await setup();
+    const focused = term.focused;
+    expect(component.type("@a.ts ")).toBe(true);
+    expect(ipc.calls).toContainEqual(["write", 7, "@a.ts "]);
+    expect(term.focused).toBe(focused + 1);
+  });
+
+  it("kills the pty and disposes xterm when unmounted", async () => {
+    const { term, unmount } = await setup();
+    unmount();
+    expect(ipc.calls).toContainEqual(["kill", 7]);
+    expect(term.disposed).toBe(true);
+    await vi.waitFor(() => expect(events.unlistened).toBe(1));
+  });
+
+  it("kills a pty that finishes spawning after the terminal is gone", async () => {
+    let resolve!: (id: number) => void;
+    ipc.spawn.result = new Promise((r) => (resolve = r));
+    const { unmount } = render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, cwd: null });
+    await vi.waitFor(() => expect(ipc.calls[0]?.[0]).toBe("spawn"));
+    unmount();
+    resolve(5);
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["kill", 5]));
+  });
+});

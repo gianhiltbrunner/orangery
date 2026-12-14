@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { THEME_IDS } from "./themes";
 
 /** A kind of session the user can open: a command typed into a login shell. */
 export interface Profile {
@@ -12,7 +13,8 @@ export interface Profile {
   enabled: boolean;
 }
 
-export type Theme = "system" | "light" | "dark";
+/** "system" or a theme id from themes.ts. */
+export type Theme = string;
 export type UiFont = "geist" | "system" | "mono";
 
 export interface SettingsData {
@@ -23,6 +25,8 @@ export interface SettingsData {
   theme: Theme;
   uiFont: UiFont;
   terminalFontSize: number;
+  /** Interface text size in percent; the terminal has its own size. */
+  uiScale: number;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
   /** Built-in profile ids already offered, so removed ones aren't re-added. */
@@ -32,6 +36,7 @@ export interface SettingsData {
 export const newId = () => Math.random().toString(36).slice(2, 10);
 
 export const FONT_SIZE = { min: 9, max: 24 };
+export const UI_SCALE = { min: 80, max: 150 };
 
 const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
@@ -106,9 +111,15 @@ export const DEFAULTS: SettingsData = {
   theme: "system",
   uiFont: "geist",
   terminalFontSize: 13,
+  uiScale: 100,
   notifications: true,
   builtins: BUILTIN_PROFILES.map((p) => p.id),
 };
+
+/** A number or numeric string; NaN for anything else (`Number(null)` is 0). */
+function toNumber(v: unknown) {
+  return typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
+}
 
 /** Fills in defaults and drops anything malformed, so old files keep loading. */
 export function normalize(raw: unknown): SettingsData {
@@ -137,17 +148,21 @@ export function normalize(raw: unknown): SettingsData {
     }
   }
   const startup = profiles.some((p) => p.id === data.startup) ? data.startup! : null;
-  const size = Number(data.terminalFontSize);
+  const size = toNumber(data.terminalFontSize);
+  const scale = toNumber(data.uiScale);
   return {
     profiles,
     startup,
     reopenLastFolder:
       typeof data.reopenLastFolder === "boolean" ? data.reopenLastFolder : DEFAULTS.reopenLastFolder,
-    theme: data.theme === "light" || data.theme === "dark" ? data.theme : "system",
+    theme: typeof data.theme === "string" && THEME_IDS.includes(data.theme) ? data.theme : "system",
     uiFont: data.uiFont === "system" || data.uiFont === "mono" ? data.uiFont : "geist",
     terminalFontSize: Number.isFinite(size)
       ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size)))
       : DEFAULTS.terminalFontSize,
+    uiScale: Number.isFinite(scale)
+      ? Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, Math.round(scale)))
+      : DEFAULTS.uiScale,
     notifications: typeof data.notifications === "boolean" ? data.notifications : DEFAULTS.notifications,
     builtins: [...new Set([...BUILTIN_PROFILES.map((p) => p.id), ...seen])],
   };
@@ -188,6 +203,7 @@ export class Settings {
   theme = $state<Theme>(DEFAULTS.theme);
   uiFont = $state<UiFont>(DEFAULTS.uiFont);
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
+  uiScale = $state(DEFAULTS.uiScale);
   notifications = $state(DEFAULTS.notifications);
   builtins: string[] = [...DEFAULTS.builtins];
   error = $state<string | null>(null);
@@ -215,6 +231,7 @@ export class Settings {
       theme: this.theme,
       uiFont: this.uiFont,
       terminalFontSize: this.terminalFontSize,
+      uiScale: this.uiScale,
       notifications: this.notifications,
       builtins: [...this.builtins],
     });
@@ -242,6 +259,7 @@ export class Settings {
     this.theme = data.theme;
     this.uiFont = data.uiFont;
     this.terminalFontSize = data.terminalFontSize;
+    this.uiScale = data.uiScale;
     this.notifications = data.notifications;
     this.builtins = data.builtins;
   }

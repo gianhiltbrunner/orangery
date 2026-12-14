@@ -160,7 +160,7 @@
   .heading {
     padding: 6px 8px 2px;
     color: var(--muted);
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
   }
   .menu button {
     display: flex;
@@ -192,7 +192,7 @@
   }
   .meta {
     color: var(--muted);
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
   }
   .dot {
     width: 7px;

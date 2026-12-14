@@ -171,6 +171,7 @@
         onkeydown={(e) => e.key === "Enter" && store.activate(s.key)}
         onauxclick={(e) => e.button === 1 && close(s)}
       >
+        {#if i < 9}<span class="num" aria-hidden="true">{i + 1}</span>{/if}
         <span class="dot {s.started ? s.status : 'dormant'}"></span>
         <AgentIcon profile={s.profile} />
         {#if editing === s.key}
@@ -241,7 +242,7 @@
           <Terminal
             bind:this={terminals[s.key]}
             active={s.folder === store.current && s.key === store.active}
-            dark={appearance.dark}
+            theme={appearance.current.terminal}
             fontSize={settings.terminalFontSize}
             session={s.key}
             cwd={s.folder}
@@ -277,7 +278,7 @@
   .tabs {
     display: flex;
     align-items: stretch;
-    height: 30px;
+    height: calc(30px * var(--ui-scale));
     flex: none;
     overflow-x: auto;
     background: var(--panel);
@@ -317,6 +318,14 @@
   .label {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* Position for the ⌘1–9 shortcut. */
+  .num {
+    min-width: 0.6em;
+    margin-right: -2px;
+    color: var(--muted);
+    font-size: calc(11px * var(--ui-scale));
+    opacity: 0.8;
   }
   .spacer {
     width: 14px;
@@ -387,14 +396,14 @@
     display: flex;
   }
   .new {
-    font-size: 15px;
+    font-size: calc(15px * var(--ui-scale));
   }
   .sessions {
     position: relative;
   }
   .menu {
     position: absolute;
-    top: 30px;
+    top: calc(30px * var(--ui-scale));
     left: 8px;
     z-index: 10;
     min-width: 260px;
@@ -425,7 +434,7 @@
   .menu .cmd {
     flex: 1;
     color: var(--muted);
-    font: 11px var(--mono);
+    font: calc(11px * var(--ui-scale)) var(--mono);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -433,7 +442,7 @@
   .menu kbd {
     color: var(--muted);
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
   }
   .menu .none {
     margin: 4px 8px 6px;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, normalize, upgradeSnapshot } from "./settings.svelte";
+import { DEFAULTS, normalize, UI_SCALE, upgradeSnapshot } from "./settings.svelte";
+import { THEME_IDS } from "./themes";
 
 describe("settings", () => {
   it("fills defaults for a missing file", () => {
@@ -19,7 +20,68 @@ describe("settings", () => {
     expect(s.startup).toBeNull();
     expect(s.theme).toBe("system");
     expect(s.terminalFontSize).toBe(24);
+    expect(s.uiScale).toBe(100);
     expect(s.notifications).toBe(true);
+  });
+
+  it("defaults to the System theme at 100% text size", () => {
+    expect(DEFAULTS.theme).toBe("system");
+    expect(DEFAULTS.uiScale).toBe(100);
+    expect(UI_SCALE.min).toBeLessThan(100);
+    expect(UI_SCALE.max).toBeGreaterThan(100);
+  });
+
+  it.each(["system", ...THEME_IDS])("keeps the theme %s", (theme) => {
+    expect(normalize({ theme }).theme).toBe(theme);
+  });
+
+  it.each([["neon"], [""], ["Nord"], [42], [null], [{ id: "nord" }], [["nord"]]])(
+    "falls back to System for the theme %j",
+    (theme) => {
+      expect(normalize({ theme }).theme).toBe("system");
+    },
+  );
+
+  it.each([
+    [120, 120],
+    [80, 80],
+    [150, 150],
+    [79, 80],
+    [500, 150],
+    [10, 80],
+    [-5, 80],
+    [112.4, 112],
+    [112.6, 113],
+    ["130", 130],
+  ])("clamps and rounds the interface scale %j to %i", (uiScale, expected) => {
+    expect(normalize({ uiScale }).uiScale).toBe(expected);
+  });
+
+  it.each([[undefined], [null], [""], ["big"], [NaN], [Infinity], [{}], [[120]], [true]])(
+    "uses the default for a missing or bad interface scale (%j)",
+    (uiScale) => {
+      expect(normalize({ uiScale }).uiScale).toBe(100);
+    },
+  );
+
+  it("loads files from before themes and scaling existed", () => {
+    const s = normalize({ profiles: [], theme: "dark", terminalFontSize: 14 });
+    expect(s).toMatchObject({ theme: "dark", uiScale: 100, terminalFontSize: 14 });
+  });
+
+  it.each([[null], [""], [true], ["big"]])("uses the default for a bad terminal font size (%j)", (size) => {
+    expect(normalize({ terminalFontSize: size }).terminalFontSize).toBe(DEFAULTS.terminalFontSize);
+  });
+
+  it("keeps the interface scale apart from the terminal font size", () => {
+    const s = normalize({ uiScale: 140, terminalFontSize: 11 });
+    expect(s.uiScale).toBe(140);
+    expect(s.terminalFontSize).toBe(11);
+  });
+
+  it("round-trips its own output unchanged", () => {
+    const once = normalize({ theme: "solarized-dark", uiScale: 90, terminalFontSize: 15 });
+    expect(normalize(structuredClone(once))).toEqual(once);
   });
 
   it("upgrades untouched built-ins and offers new ones once", () => {

@@ -72,7 +72,7 @@
     max-width: 860px;
     margin: 0 auto;
     padding: 16px 32px 48px;
-    font-size: 14px;
+    font-size: calc(14px * var(--ui-scale));
     line-height: 1.6;
   }
   .markdown :global(h1),
@@ -98,7 +98,7 @@
   .markdown :global(pre code) {
     padding: 0;
     background: none;
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--ui-scale));
   }
   .markdown :global(img) {
     max-width: 100%;

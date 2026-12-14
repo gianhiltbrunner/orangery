@@ -5,9 +5,9 @@
     newId,
     type Settings,
     type SettingsData,
-    type Theme,
     type UiFont,
   } from "./settings.svelte";
+  import { THEMES, themeById } from "./themes";
   import AgentIcon from "./AgentIcon.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -28,11 +28,7 @@
     { id: "system", label: "System" },
     { id: "mono", label: "JetBrains Mono" },
   ];
-  const THEMES: { id: Theme; label: string }[] = [
-    { id: "system", label: "System" },
-    { id: "light", label: "Light" },
-    { id: "dark", label: "Dark" },
-  ];
+  const SCALES = [80, 90, 100, 110, 120, 130, 140, 150];
 
   // Edit a copy taken on open; nothing is saved until Save.
   let draft = $state<SettingsData>(untrack(() => settings.snapshot()));
@@ -48,10 +44,12 @@
   // Preview theme and font live; Cancel restores the saved ones.
   $effect(() => appearance.set(draft.theme));
   $effect(() => appearance.setFont(draft.uiFont));
+  $effect(() => appearance.setScale(draft.uiScale));
 
   function cancel() {
     appearance.set(settings.theme);
     appearance.setFont(settings.uiFont);
+    appearance.setScale(settings.uiScale);
     onclose();
   }
 
@@ -194,17 +192,35 @@
           <button type="button" class="add" onclick={addProfile}>+ Add profile</button>
         {:else}
           <h3>Appearance</h3>
-          <div class="row">
+          <div class="row top">
             <span>Theme</span>
-            <div class="segmented" role="radiogroup" aria-label="Theme">
+            <div class="themes" role="radiogroup" aria-label="Theme">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={draft.theme === "system"}
+                class:on={draft.theme === "system"}
+                onclick={() => (draft.theme = "system")}
+              >
+                <span class="swatch system">
+                  <span style:background={themeById("light")!.vars.bg}></span><span style:background={themeById("dark")!.vars.bg}></span>
+                </span>
+                System
+              </button>
               {#each THEMES as t (t.id)}
                 <button
                   type="button"
                   role="radio"
                   aria-checked={draft.theme === t.id}
                   class:on={draft.theme === t.id}
-                  onclick={() => (draft.theme = t.id)}>{t.label}</button
+                  onclick={() => (draft.theme = t.id)}
                 >
+                  <span class="swatch" style:background={t.vars.bg} style:border-color={t.vars.border}>
+                    <span style:background={t.vars.panel}></span>
+                    <i style:background={t.vars.fg}></i><i style:background={t.vars.link}></i>
+                  </span>
+                  {t.label}
+                </button>
               {/each}
             </div>
           </div>
@@ -222,6 +238,12 @@
               {/each}
             </div>
           </div>
+          <label class="row">
+            <span>Interface text size</span>
+            <select bind:value={draft.uiScale}>
+              {#each SCALES as s (s)}<option value={s}>{s}%</option>{/each}
+            </select>
+          </label>
           <label class="row">
             <span>Terminal font size</span>
             <input
@@ -277,7 +299,7 @@
   }
   nav h2 {
     margin: 0 8px 12px;
-    font-size: 14px;
+    font-size: calc(14px * var(--ui-scale));
   }
   nav button {
     text-align: left;
@@ -306,7 +328,7 @@
   }
   h3 {
     margin: 0 0 14px;
-    font-size: 15px;
+    font-size: calc(15px * var(--ui-scale));
   }
   h3.sub {
     margin-top: 22px;
@@ -327,6 +349,66 @@
   }
   .row > span:first-child {
     width: 140px;
+    flex: none;
+  }
+  .row.top {
+    align-items: flex-start;
+  }
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 8px;
+    flex: 1;
+  }
+  .themes button {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 5px 5px 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    text-align: left;
+  }
+  .themes button:hover {
+    background: var(--hover);
+  }
+  .themes button.on {
+    border-color: var(--link);
+    box-shadow: 0 0 0 1px var(--link);
+  }
+  .swatch {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    height: 34px;
+    padding: 0 0 6px 34%;
+    border: 1px solid;
+    border-radius: 4px;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  .swatch > span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 28%;
+  }
+  .swatch i {
+    width: 28%;
+    height: 4px;
+    border-radius: 2px;
+  }
+  .swatch.system {
+    padding: 0;
+    border-color: var(--border);
+  }
+  .swatch.system > span {
+    position: static;
+    flex: 1;
+    width: auto;
+    height: 100%;
   }
   .row.check > span {
     width: auto;
@@ -339,7 +421,7 @@
   }
   .head {
     color: var(--muted);
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale));
   }
   input:not([type="checkbox"]),
   select {
@@ -353,7 +435,7 @@
   }
   .mono {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale));
   }
   .num {
     width: 64px;

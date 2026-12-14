@@ -1,5 +1,8 @@
-/* Theme: follows the OS unless <html data-theme="light|dark"> overrides it. */
+/* Theme: colours default to Light here and are set on <html> by
+   lib/theme.svelte.ts (lib/themes.ts has every theme), which also sets
+   data-scheme="light|dark". --ui-scale scales interface text. */
 :root {
+  --ui-scale: 1;
   --bg: #ffffff;
   --fg: #1f2328;
   --muted: #656d76;
@@ -19,56 +22,15 @@
   font-family: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   /* Tabular digits keep counts and sizes from jittering. */
   font-feature-settings: "tnum";
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   -webkit-font-smoothing: antialiased;
   color: var(--fg);
   background: var(--bg);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #1e1e1e;
-    --fg: #d4d4d4;
-    --muted: #8b949e;
-    --border: #333333;
-    --panel: #252526;
-    --hover: rgba(255, 255, 255, 0.05);
-    --selected: rgba(55, 148, 255, 0.25);
-    --term-bg: #1e1e1e;
-    --link: #4493f8;
-    --git-modified: #d29922;
-    --git-added: #3fb950;
-    --git-deleted: #f85149;
-    --diff-added-bg: rgba(46, 160, 67, 0.2);
-    --diff-removed-bg: rgba(248, 81, 73, 0.2);
-    color-scheme: dark;
-  }
-  /* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
-  :root:not([data-theme="light"]) .shiki,
-  :root:not([data-theme="light"]) .shiki span {
-    color: var(--shiki-dark) !important;
-  }
-}
-
-:root[data-theme="dark"] {
-  --bg: #1e1e1e;
-  --fg: #d4d4d4;
-  --muted: #8b949e;
-  --border: #333333;
-  --panel: #252526;
-  --hover: rgba(255, 255, 255, 0.05);
-  --selected: rgba(55, 148, 255, 0.25);
-  --term-bg: #1e1e1e;
-  --link: #4493f8;
-  --git-modified: #d29922;
-  --git-added: #3fb950;
-  --git-deleted: #f85149;
-  --diff-added-bg: rgba(46, 160, 67, 0.2);
-  --diff-removed-bg: rgba(248, 81, 73, 0.2);
-  color-scheme: dark;
-}
-:root[data-theme="dark"] .shiki,
-:root[data-theme="dark"] .shiki span {
+/* Shiki dual theme: spans carry light colors inline and dark ones as vars. */
+:root[data-scheme="dark"] .shiki,
+:root[data-scheme="dark"] .shiki span {
   color: var(--shiki-dark) !important;
 }
 
@@ -78,7 +40,7 @@
 }
 :root[data-font="mono"] {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 
 html,

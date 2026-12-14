@@ -120,7 +120,7 @@
   .diff {
     border-collapse: collapse;
     min-width: 100%;
-    font: 12.5px/1.5 Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font: calc(12.5px * var(--ui-scale))/1.5 Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
     tab-size: 4;
   }
   td {

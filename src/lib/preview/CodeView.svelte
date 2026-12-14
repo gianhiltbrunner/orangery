@@ -70,7 +70,7 @@
   .code :global(pre) {
     margin: 0;
     padding: 12px 16px;
-    font: 12.5px/1.5 var(--mono);
+    font: calc(12.5px * var(--ui-scale))/1.5 var(--mono);
     tab-size: 4;
     background: transparent !important;
     min-height: 100%;

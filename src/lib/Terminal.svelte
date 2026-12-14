@@ -7,11 +7,12 @@
   import "@xterm/xterm/css/xterm.css";
   import { ptyKill, ptyResize, ptySpawn, ptyWrite } from "./ipc";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
+  import type { TerminalColors } from "./themes";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
   let {
     active,
-    dark,
+    theme,
     fontSize,
     session,
     cwd,
@@ -23,7 +24,8 @@
     onexit,
   }: {
     active: boolean;
-    dark: boolean;
+    /** Colours from the app theme. */
+    theme: TerminalColors;
     fontSize: number;
     /** Session key, so agent tool calls map back to this tab. */
     session: number;
@@ -55,23 +57,10 @@
 
   const FONT = '"JetBrains Mono Variable", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
-  const darkTheme = {
-    background: "#1e1e1e",
-    foreground: "#d4d4d4",
-    cursor: "#d4d4d4",
-    selectionBackground: "#264f78",
-  };
-  const lightTheme = {
-    background: "#ffffff",
-    foreground: "#1f2328",
-    cursor: "#1f2328",
-    selectionBackground: "#add6ff",
-  };
-
   $effect(() => {
-    const [d, size] = [dark, fontSize];
+    const [colors, size] = [theme, fontSize];
     if (!term || !fit) return;
-    term.options.theme = d ? darkTheme : lightTheme;
+    term.options.theme = { ...colors };
     if (term.options.fontSize !== size) {
       term.options.fontSize = size;
       fit.fit();
@@ -111,7 +100,7 @@
       allowProposedApi: true,
       scrollback: 10_000,
       macOptionIsMeta: true,
-      theme: dark ? darkTheme : lightTheme,
+      theme: { ...theme },
     });
     const f = new FitAddon();
     t.loadAddon(f);

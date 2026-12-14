@@ -1,4 +1,6 @@
+import { untrack } from "svelte";
 import type { Theme, UiFont } from "./settings.svelte";
+import { themeById, type ThemeDef } from "./themes";
 
 const media = matchMedia("(prefers-color-scheme: dark)");
 
@@ -6,10 +8,16 @@ const media = matchMedia("(prefers-color-scheme: dark)");
 class Appearance {
   osDark = $state(media.matches);
   theme = $state<Theme>("system");
-  dark = $derived(this.theme === "system" ? this.osDark : this.theme === "dark");
+  /** The theme in effect: System resolves to Light or Dark. */
+  current: ThemeDef = $derived(themeById(this.theme === "system" ? (this.osDark ? "dark" : "light") : this.theme)!);
+  dark = $derived(this.current.dark);
 
   constructor() {
-    media.addEventListener("change", () => (this.osDark = media.matches));
+    media.addEventListener("change", () => {
+      this.osDark = media.matches;
+      this.apply();
+    });
+    this.apply();
   }
 
   setFont(font: UiFont) {
@@ -17,10 +25,27 @@ class Appearance {
     else document.documentElement.dataset.font = font;
   }
 
+  /** Scales interface text (not the terminal, which has its own size). */
+  setScale(percent: number) {
+    document.documentElement.style.setProperty("--ui-scale", String(percent / 100));
+  }
+
   set(theme: Theme) {
-    this.theme = theme;
-    if (theme === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = theme;
+    const id = themeById(theme) ? theme : "system";
+    this.theme = id;
+    if (id === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = id;
+    this.apply();
+  }
+
+  /** Writes the theme's colours onto <html> as CSS variables. */
+  private apply() {
+    // Untracked, so an effect that calls set() doesn't depend on the theme it sets.
+    const t = untrack(() => this.current);
+    const html = document.documentElement;
+    for (const [name, value] of Object.entries(t.vars)) html.style.setProperty(`--${name}`, value);
+    html.style.colorScheme = t.dark ? "dark" : "light";
+    html.dataset.scheme = t.dark ? "dark" : "light";
   }
 }
 

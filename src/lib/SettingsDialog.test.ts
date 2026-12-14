@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Settings, type SettingsData } from "./settings.svelte";
 import SettingsDialog from "./SettingsDialog.svelte";
+import { THEMES } from "./themes";
 
 let saved: SettingsData[];
 let failSave: string | null;
@@ -22,6 +23,7 @@ afterEach(() => {
   clearMocks();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.font;
+  document.documentElement.style.removeProperty("--ui-scale");
 });
 
 function setup(initial?: "general" | "sessions" | "appearance", configure: (s: Settings) => void = () => {}) {
@@ -173,5 +175,128 @@ describe("SettingsDialog", () => {
     const added = settings.profiles[5];
     expect(added).toMatchObject({ name: "Aider", command: "aider", resume: "aider --restore", enabled: true });
     expect(added.id).toMatch(/^[a-z0-9]+$/);
+  });
+
+  describe("appearance", () => {
+    const html = document.documentElement;
+    const radio = (name: string) =>
+      within(screen.getByRole("radiogroup", { name: "Theme" })).getByRole("radio", { name });
+    const scale = () => screen.getByLabelText<HTMLSelectElement>("Interface text size");
+    const bg = () => html.style.getPropertyValue("--bg");
+    /**
+     * Picks an option the way a user does. happy-dom neither selects on
+     * `select.value = …` nor matches `:checked` on options, which Svelte's
+     * `bind:value` reads, so answer that one query like a browser would.
+     */
+    const choose = async (value: string) => {
+      const select = scale();
+      const query = select.querySelector.bind(select);
+      vi.spyOn(select, "querySelector").mockImplementation((q: string) =>
+        q === ":checked" ? select.selectedOptions[0] : query(q),
+      );
+      [...select.options].find((o) => o.value === value)!.selected = true;
+      await fireEvent.change(select);
+    };
+
+    it("offers System and every theme, with the current one checked", () => {
+      setup("appearance", (s) => (s.theme = "nord"));
+      const group = screen.getByRole("radiogroup", { name: "Theme" });
+      const radios = [...group.querySelectorAll('[role="radio"]')];
+      expect(radios.map((r) => r.textContent!.trim())).toEqual(["System", ...THEMES.map((t) => t.label)]);
+      expect(radios.filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent!.trim())).toEqual([
+        "Nord",
+      ]);
+    });
+
+    it("draws each theme's swatch in its own colours", () => {
+      setup("appearance");
+      for (const t of THEMES) {
+        const swatch = radio(t.label).querySelector<HTMLElement>(".swatch")!;
+        expect(swatch.style.background, t.id).toBe(t.vars.bg);
+        const marks = [...swatch.querySelectorAll<HTMLElement>("i")].map((i) => i.style.background);
+        expect(marks, t.id).toEqual([t.vars.fg, t.vars.link]);
+      }
+      const system = [...radio("System").querySelectorAll<HTMLElement>(".swatch span")].map((s) => s.style.background);
+      expect(system).toEqual(["#ffffff", "#1e1e1e"]);
+    });
+
+    it("previews a theme's colours live and checks only it", async () => {
+      setup("appearance");
+      await fireEvent.click(radio("Nord"));
+      expect(html.dataset.theme).toBe("nord");
+      expect(html.dataset.scheme).toBe("dark");
+      expect(bg()).toBe("#2e3440");
+      await fireEvent.click(radio("Paper"));
+      expect(bg()).toBe("#f3efe6");
+      expect(html.dataset.scheme).toBe("light");
+      expect(radio("Paper").getAttribute("aria-checked")).toBe("true");
+      expect(radio("Nord").getAttribute("aria-checked")).toBe("false");
+      expect(radio("Paper").classList.contains("on")).toBe(true);
+    });
+
+    it("Cancel restores the saved theme's colours", async () => {
+      const { onclose } = setup("appearance", (s) => (s.theme = "solarized-light"));
+      await fireEvent.click(radio("Midnight"));
+      expect(bg()).toBe("#0d1117");
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(html.dataset.theme).toBe("solarized-light");
+      expect(bg()).toBe("#fdf6e3");
+      expect(onclose).toHaveBeenCalledOnce();
+      expect(saved).toEqual([]);
+    });
+
+    it("saves a chosen theme", async () => {
+      const { settings, saveButton, onclose } = setup("appearance");
+      await fireEvent.click(radio("Mocha"));
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+      expect(saved[0].theme).toBe("mocha");
+      expect(settings.theme).toBe("mocha");
+      expect(html.dataset.theme).toBe("mocha");
+    });
+
+    it("can go back to System", async () => {
+      const { settings, saveButton, onclose } = setup("appearance", (s) => (s.theme = "fog"));
+      await fireEvent.click(radio("System"));
+      expect("theme" in html.dataset).toBe(false);
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+      expect(settings.theme).toBe("system");
+    });
+
+    it("offers interface text sizes from 80% to 150%, showing the current one", () => {
+      setup("appearance", (s) => (s.uiScale = 120));
+      const options = [...scale().options].map((o) => o.textContent);
+      expect(options).toEqual(["80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%"]);
+      expect(scale().selectedOptions[0].textContent).toBe("120%");
+    });
+
+    it("previews the text size live and Cancel restores it", async () => {
+      const { onclose } = setup("appearance", (s) => (s.uiScale = 110));
+      expect(html.style.getPropertyValue("--ui-scale")).toBe("1.1");
+      await choose("140");
+      expect(html.style.getPropertyValue("--ui-scale")).toBe("1.4");
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(html.style.getPropertyValue("--ui-scale")).toBe("1.1");
+      expect(onclose).toHaveBeenCalledOnce();
+    });
+
+    it("Escape restores the text size too", async () => {
+      setup("appearance");
+      await choose("80");
+      screen.getByRole("dialog", { hidden: true }).dispatchEvent(new Event("cancel", { cancelable: true }));
+      expect(html.style.getPropertyValue("--ui-scale")).toBe("1");
+    });
+
+    it("saves the text size as a number, separate from the terminal size", async () => {
+      const { settings, saveButton, onclose } = setup("appearance");
+      await choose("130");
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
+      expect(saved[0].uiScale).toBe(130);
+      expect(saved[0].terminalFontSize).toBe(13);
+      expect(settings.uiScale).toBe(130);
+      expect(html.style.getPropertyValue("--ui-scale")).toBe("1.3");
+    });
   });
 });

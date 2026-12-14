@@ -246,7 +246,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 32px;
+    height: calc(32px * var(--ui-scale));
     padding: 0 12px;
     border-bottom: 1px solid var(--border);
     flex: none;
@@ -265,7 +265,7 @@
   .dot {
     margin-left: -8px;
     color: var(--muted);
-    font-size: 10px;
+    font-size: calc(10px * var(--ui-scale));
   }
   .meta {
     color: var(--muted);
@@ -279,12 +279,12 @@
   }
   .toggle button,
   .action {
-    height: 20px;
+    height: calc(20px * var(--ui-scale));
     padding: 0 8px;
     border: 0;
     background: none;
     color: var(--muted);
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale));
   }
   .toggle button.on {
     color: var(--fg);
@@ -310,7 +310,7 @@
     border-radius: 4px;
     background: none;
     color: var(--muted);
-    font-size: 16px;
+    font-size: calc(16px * var(--ui-scale));
     line-height: 1;
   }
   .close:hover {

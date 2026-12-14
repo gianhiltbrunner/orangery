@@ -7,6 +7,8 @@ import { mounted, stub, typed } from "../test/TerminalStub.svelte";
 import { BUSY_MS, SessionStore } from "./session-store.svelte";
 import Sessions from "./Sessions.svelte";
 import { Settings } from "./settings.svelte";
+import { appearance } from "./theme.svelte";
+import { themeById } from "./themes";
 
 vi.mock("./Terminal.svelte", async () => ({ default: (await import("../test/TerminalStub.svelte")).default }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
@@ -261,6 +263,131 @@ describe("tabs", () => {
     await tick();
     expect(tabs()).toHaveLength(1);
     expect(screen.getByTestId(`terminal-${a.key}`).parentElement!.classList.contains("hidden")).toBe(true);
+  });
+});
+
+describe("tab numbers", () => {
+  const nums = () => tabs().map((t) => t.querySelector(".num")?.textContent ?? null);
+
+  it("numbers the first nine tabs and leaves the rest unnumbered", async () => {
+    const { store, profile } = setup();
+    for (let i = 0; i < 11; i++) store.add(profile("shell"), "/r");
+    await tick();
+    expect(nums()).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", null, null]);
+  });
+
+  it("shows no number without tabs and 1 for a single tab", async () => {
+    const { store, profile } = setup();
+    await tick();
+    expect(nums()).toEqual([]);
+    store.add(profile("claude"), "/r");
+    await tick();
+    expect(nums()).toEqual(["1"]);
+  });
+
+  it("puts the number first in the tab, before the status dot and label", async () => {
+    const { store, profile } = setup();
+    store.add(profile("claude"), "/r");
+    await tick();
+    const first = tabs()[0].firstElementChild!;
+    expect(first.classList.contains("num")).toBe(true);
+    expect(first.nextElementSibling!.classList.contains("dot")).toBe(true);
+    // Decorative: the tab's name stays the label, the tooltip names the shortcut.
+    expect(first.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("renumbers after closing a tab", async () => {
+    const { store, profile } = setup();
+    const [a, b, c] = [0, 1, 2].map(() => store.add(profile("shell"), "/r"));
+    await tick();
+    await fireEvent.click(within(tabs()[0]).getByTitle("Close"));
+    await vi.waitFor(() => expect(store.find(a.key)).toBeUndefined());
+    expect(nums()).toEqual(["1", "2"]);
+    expect(store.visible.map((s) => s.key)).toEqual([b.key, c.key]);
+  });
+
+  it("renumbers after dragging a tab to a new place", async () => {
+    const { store, profile } = setup();
+    const keys = [0, 1, 2].map(() => store.add(profile("shell"), "/r").key);
+    for (const [i, k] of keys.entries()) store.find(k)!.title = `t${i}`;
+    await tick();
+    const rects = [0, 100, 200].map((left) => ({ left, width: 100 }) as DOMRect);
+    tabs().forEach((t, i) => vi.spyOn(t, "getBoundingClientRect").mockReturnValue(rects[i]));
+    await fireEvent.pointerDown(tabs()[0], { button: 0, pointerId: 1, clientX: 50 });
+    await fireEvent.pointerMove(tabs()[0], { pointerId: 1, clientX: 260 });
+    await fireEvent.pointerUp(tabs()[0], { pointerId: 1, clientX: 260 });
+    const shown = tabs().map((t) => [t.querySelector(".num")!.textContent, t.querySelector(".label")!.textContent]);
+    expect(shown).toEqual([
+      ["1", "t1"],
+      ["2", "t2"],
+      ["3", "t0"],
+    ]);
+  });
+
+  it("numbers dormant (restored) and exited tabs too", async () => {
+    const { store, profile } = setup();
+    store.add(profile("claude"), "/r", { started: false });
+    const done = store.add(profile("shell"), "/r");
+    store.exited(done.key);
+    await tick();
+    expect(nums()).toEqual(["1", "2"]);
+  });
+
+  it("numbers each folder's tabs from 1", async () => {
+    const { store, profile } = setup();
+    store.add(profile("shell"), "/r");
+    store.add(profile("shell"), "/r");
+    store.setCurrent("/other");
+    store.add(profile("shell"), "/other");
+    await tick();
+    expect(nums()).toEqual(["1"]);
+    store.setCurrent("/r");
+    await tick();
+    expect(nums()).toEqual(["1", "2"]);
+  });
+
+  it("the shortcut for a number activates the tab showing it", async () => {
+    const { store, profile, component } = setup();
+    for (let i = 0; i < 10; i++) store.add(profile("shell"), "/r").title = `t${i}`;
+    await tick();
+    for (const n of [1, 4, 9]) {
+      component.onKey(key(`Digit${n}`));
+      await tick();
+      const active = tabs().find((t) => t.getAttribute("aria-selected") === "true")!;
+      expect(active.querySelector(".num")!.textContent).toBe(String(n));
+      expect(active.title).toContain(`(Ctrl+Shift+${n})`);
+    }
+    // The tenth tab has no number and no shortcut.
+    expect(tabs()[9].title).not.toMatch(/\(Ctrl\+Shift\+\d+\)/);
+  });
+});
+
+describe("terminal theme", () => {
+  afterEach(() => appearance.set("system"));
+
+  it("gives every terminal the current theme's colours and follows changes", async () => {
+    const { store, profile } = setup();
+    const a = store.add(profile("shell"), "/r");
+    store.setCurrent("/other");
+    const b = store.add(profile("shell"), "/other");
+    appearance.set("nord");
+    await tick();
+    const nord = themeById("nord")!.terminal;
+    expect(mounted.get(a.key)!.theme).toEqual(nord);
+    expect(mounted.get(b.key)!.theme).toEqual(nord);
+    appearance.set("paper");
+    await tick();
+    expect(mounted.get(a.key)!.theme).toEqual(themeById("paper")!.terminal);
+    expect(mounted.get(b.key)!.theme).toEqual(themeById("paper")!.terminal);
+  });
+
+  it("passes the terminal font size, not the interface scale", async () => {
+    const { store, profile, settings } = setup();
+    const s = store.add(profile("shell"), "/r");
+    settings.uiScale = 150;
+    settings.terminalFontSize = 15;
+    await tick();
+    expect(mounted.get(s.key)!.fontSize).toBe(15);
   });
 });
 

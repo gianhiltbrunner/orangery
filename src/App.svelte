@@ -222,6 +222,7 @@
     mark("settings_loaded");
     appearance.set(settings.theme);
     appearance.setFont(settings.uiFont);
+    appearance.setScale(settings.uiScale);
     let saved = null;
     try {
       saved = parseSaved(await loadState("sessions"));
@@ -440,7 +441,7 @@
     margin-left: 6px;
     color: var(--muted);
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
   }
   .ctx {
     position: fixed;
@@ -493,7 +494,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 32px;
+    height: calc(32px * var(--ui-scale));
     padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--border);
     flex: none;

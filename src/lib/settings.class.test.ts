@@ -51,6 +51,33 @@ describe("Settings", () => {
     expect(s.error).toBeNull();
   });
 
+  it("loads, snapshots and saves the theme and interface scale", async () => {
+    const saved: { value: { theme: string; uiScale: number } }[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd === "load_state") return { theme: "nord", uiScale: 130 };
+      if (cmd === "save_state") saved.push(args as (typeof saved)[number]);
+    });
+    const s = new Settings();
+    await s.load();
+    expect(s.theme).toBe("nord");
+    expect(s.uiScale).toBe(130);
+    expect(s.snapshot()).toMatchObject({ theme: "nord", uiScale: 130 });
+
+    await s.save({ ...s.snapshot(), theme: "paper", uiScale: 999 });
+    expect(saved[0].value).toMatchObject({ theme: "paper", uiScale: 150 });
+    expect(s.theme).toBe("paper");
+    expect(s.uiScale).toBe(150);
+  });
+
+  it("snapshots are copies: editing one doesn't change the settings", () => {
+    const s = new Settings();
+    const snap = s.snapshot();
+    snap.uiScale = 140;
+    snap.theme = "mocha";
+    expect(s.uiScale).toBe(100);
+    expect(s.theme).toBe("system");
+  });
+
   it("leaves state untouched when saving fails", async () => {
     mockIPC(() => {
       throw "disk full";

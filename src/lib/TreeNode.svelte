@@ -113,7 +113,7 @@
     display: flex;
     align-items: center;
     width: 100%;
-    height: 22px;
+    height: calc(22px * var(--ui-scale));
     padding-right: 8px;
     border: 0;
     background: none;
@@ -151,7 +151,7 @@
   .git {
     margin-left: auto;
     padding-left: 8px;
-    font-size: 11px;
+    font-size: calc(11px * var(--ui-scale));
     flex: none;
   }
   .modified,
@@ -169,6 +169,6 @@
   }
   .note {
     color: var(--muted);
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale));
   }
 </style>

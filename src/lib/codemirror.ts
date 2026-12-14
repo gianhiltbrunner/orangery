@@ -17,7 +17,7 @@ const mono = 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace';
 
 // Colours come from the app's CSS tokens, so light and dark both follow the theme.
 const theme = EditorView.theme({
-  "&": { height: "100%", color: "var(--fg)", backgroundColor: "transparent", fontSize: "12.5px" },
+  "&": { height: "100%", color: "var(--fg)", backgroundColor: "transparent", fontSize: "calc(12.5px * var(--ui-scale))" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: mono, lineHeight: "1.5" },
   ".cm-content": { padding: "12px 0", caretColor: "var(--fg)" },

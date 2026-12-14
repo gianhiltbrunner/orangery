@@ -3,7 +3,7 @@
 
   export interface StubProps {
     active: boolean;
-    dark: boolean;
+    theme: { background: string };
     fontSize: number;
     session: number;
     cwd: string | null;
