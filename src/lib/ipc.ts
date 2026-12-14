@@ -101,7 +101,7 @@ export const awsProfiles = () => invoke<string[]>("aws_profiles");
 
 /** Creates a tab's sandbox with its agent's network rules, before attaching (slow the first time). */
 export const sandboxPrepare = (spec: SandboxSpec, cwd: string) => invoke<void>("sandbox_prepare", { spec, cwd });
-/** `sbx policy ls`, as sbx prints it. */
+/** `sbx policy ls --json` (see `sbx-rules.ts`); an older sbx's table instead. */
 export const sandboxPolicy = () => invoke<string>("sandbox_policy");
 /** Allows or denies a host for every sandbox. */
 export const sandboxPolicySet = (allow: boolean, host: string) => invoke<string>("sandbox_policy_set", { allow, host });

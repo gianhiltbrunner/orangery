@@ -439,10 +439,10 @@ async fn sandbox_status() -> sandbox::Status {
     tauri::async_runtime::spawn_blocking(sandbox::status).await.unwrap_or_default()
 }
 
-/// `sbx policy ls`: the global network rules, as sbx prints them.
+/// `sbx policy ls --json`: the global network rules (the settings lay them out).
 #[tauri::command]
 async fn sandbox_policy() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(sandbox::policy_list).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(sandbox::policy_json).await.map_err(err)?
 }
 
 /// Allows or denies a host for every sandbox (`sbx policy allow|deny network`).

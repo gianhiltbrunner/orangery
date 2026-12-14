@@ -26,6 +26,7 @@
     sandboxStatus,
   } from "./ipc";
   import { explainSbx, needsSignIn } from "./sbx-errors";
+  import { parseRules, shortHost } from "./sbx-rules";
   import AgentIcon from "./AgentIcon.svelte";
   import Info from "./Info.svelte";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -167,6 +168,8 @@
   // Sandbox: what's installed, whether it's set up, and sbx's global rules.
   let sbx = $state<{ sbx: string | null; sbxVersion: string | null } | undefined>(undefined);
   let policy = $state<string | null>(null);
+  /** The rules laid out, when sbx gave JSON (an older sbx gives a table: shown as is). */
+  const rules = $derived(policy === null ? null : parseRules(policy));
   /** Why reading the rules failed (sbx's error), if it did. */
   let policyError = $state<string | null>(null);
   let policyHost = $state("");
@@ -224,15 +227,14 @@
     );
   }
 
-  /** Allow, block or drop a global host rule through `sbx policy`. */
-  async function changePolicy(action: "allow" | "deny" | "remove") {
-    const host = policyHost.trim();
+  /** Allow or block the typed host, or drop a rule (its ×), through `sbx policy`. */
+  async function changePolicy(action: "allow" | "deny" | "remove", host = policyHost.trim()) {
     if (!validHost(host)) return void (policyMessage = `Not a host name or address: ${host || "(empty)"}`);
     policyBusy = true;
     try {
       const out = action === "remove" ? await sandboxPolicyRemove(host) : await sandboxPolicySet(action === "allow", host);
       policyMessage = out || "Done.";
-      policyHost = "";
+      if (action !== "remove") policyHost = "";
       loadPolicy();
     } catch (e) {
       policyMessage = explainSbx(e);
@@ -747,7 +749,32 @@
                 outside Save. Each profile can add its own under Sessions.
               </Info>
             </h3>
-            <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
+            {#if rules}
+              <h4>Your rules</h4>
+              {#if rules.own.length}
+                <ul class="rules" aria-label="Your network rules">
+                  {#each rules.own as r (`${r.allow}${r.host}`)}
+                    <li class:inactive={!r.active}>
+                      <span class="decision" class:deny={!r.allow}>{r.allow ? "Allowed" : "Blocked"}</span>
+                      <code>{shortHost(r.host)}</code>
+                      {#if !r.active}<span class="muted">inactive</span>{/if}
+                      <button
+                        type="button"
+                        class="x"
+                        title="Remove the rule for {r.host}"
+                        aria-label="Remove the rule for {r.host}"
+                        disabled={policyBusy}
+                        onclick={() => changePolicy("remove", r.host)}>×</button
+                      >
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="help">None yet: only the built-in ones below apply.</p>
+              {/if}
+            {:else}
+              <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
+            {/if}
             <div class="row">
               <input
                 class="mono"
@@ -757,12 +784,43 @@
                 spellcheck="false"
                 autocapitalize="off"
                 autocomplete="off"
+                onkeydown={(e) => {
+                  if (e.key === "Enter" && !policyBusy) changePolicy("allow");
+                }}
               />
               <button type="button" disabled={policyBusy} onclick={() => changePolicy("allow")}>Allow</button>
               <button type="button" disabled={policyBusy} onclick={() => changePolicy("deny")}>Block</button>
-              <button type="button" disabled={policyBusy} onclick={() => changePolicy("remove")}>Remove rule</button>
             </div>
             {#if policyMessage}<p class="help small">{policyMessage}</p>{/if}
+            {#if rules && (rules.groups.length || rules.fallback)}
+              <h4>
+                Built in
+                <Info label="About the built-in rules">
+                  From the policy chosen with <code>sbx policy init</code> (Balanced: common developer
+                  services). Your rules above come first; a Block there wins over these.
+                </Info>
+              </h4>
+              <div class="groups" aria-label="Built-in network rules">
+                {#each rules.groups as g (g.id)}
+                  <details class:inactive={!g.active}>
+                    <summary>
+                      <span class="decision" class:deny={!g.allow}>{g.allow ? "Allowed" : "Blocked"}</span>
+                      {g.title}
+                      <span class="muted">{g.hosts.length} {g.hosts.length === 1 ? "host" : "hosts"}{g.active ? "" : ", inactive"}</span>
+                    </summary>
+                    <ul class="hosts-list">
+                      {#each g.hosts as h, i (i)}<li><code>{shortHost(h)}</code></li>{/each}
+                    </ul>
+                  </details>
+                {/each}
+                {#if rules.fallback}
+                  <p class="fallback">
+                    <span class="decision" class:deny={rules.fallback === "deny"}>{rules.fallback === "deny" ? "Blocked" : "Allowed"}</span>
+                    Everything else
+                  </p>
+                {/if}
+              </div>
+            {/if}
           {/if}
         {:else if section === "shortcuts"}
           <h3>Shortcuts</h3>
@@ -1235,6 +1293,101 @@
   }
   .steps p {
     margin: 4px 0 0;
+  }
+  .rules {
+    list-style: none;
+    margin: 0 0 10px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .rules li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 4px 10px;
+  }
+  .rules li + li {
+    border-top: 1px solid var(--border);
+  }
+  .rules li code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rules .x {
+    padding: 0 6px;
+  }
+  .inactive {
+    opacity: 0.6;
+  }
+  .decision {
+    flex: none;
+    min-width: calc(58px * var(--ui-scale));
+    padding: 1px 6px;
+    border-radius: 4px;
+    text-align: center;
+    font-size: calc(11px * var(--ui-scale));
+    color: var(--git-added);
+    border: 1px solid currentColor;
+  }
+  .decision.deny {
+    color: var(--git-deleted);
+  }
+  .muted {
+    color: var(--muted);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .groups {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .groups details + details,
+  .groups .fallback {
+    border-top: 1px solid var(--border);
+  }
+  .groups summary,
+  .groups .fallback {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 5px 10px;
+  }
+  .groups summary {
+    cursor: pointer;
+    list-style: none;
+  }
+  .groups summary::-webkit-details-marker {
+    display: none;
+  }
+  .groups summary::before {
+    content: "▸";
+    width: 0.8em;
+    margin-right: -4px;
+    color: var(--muted);
+  }
+  .groups details[open] summary::before {
+    content: "▾";
+  }
+  .groups .fallback::before {
+    content: "";
+    width: 0.8em;
+    margin-right: -4px;
+  }
+  .groups summary .muted {
+    margin-left: auto;
+  }
+  .hosts-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 0;
+    padding: 2px 10px 8px calc(16px + 58px * var(--ui-scale) + 10px);
+    list-style: none;
+    max-height: 180px;
+    overflow: auto;
   }
   .policy {
     max-height: 160px;

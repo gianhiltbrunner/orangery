@@ -11,6 +11,15 @@ let failSave: string | null;
 let sbx: { sbx: string | null; sbxVersion: string | null };
 let policyCalls: [string, unknown][];
 let policyError: string | null;
+let policyText: string;
+// What `sbx policy ls --json` gives (trimmed): one rule of the user's, a built-in group, the fallback.
+const RULES_JSON = JSON.stringify({
+  rules: [
+    { id: "default-ai-services", scope: "global", resource_type: "network", decision: "allow", resources: ["api.anthropic.com:443", "**.chatgpt.com:443"], status: "active", provenance: { created_via: "default" } },
+    { id: "f51f", scope: "global", resource_type: "network", decision: "deny", resources: ["ads.example.com"], status: "active", provenance: { created_via: "added" } },
+    { id: "default-deny-all", scope: "global", resource_type: "network", decision: "deny", resources: ["**"], status: "active" },
+  ],
+});
 let claudeLogin: boolean;
 let loginCalls: [string, unknown][];
 let picked: string | null;
@@ -21,6 +30,7 @@ beforeEach(() => {
   sbx = { sbx: null, sbxVersion: null };
   policyCalls = [];
   policyError = null;
+  policyText = RULES_JSON;
   claudeLogin = false;
   loginCalls = [];
   picked = null;
@@ -37,7 +47,7 @@ beforeEach(() => {
     if (cmd === "aws_profiles") return ["bafu-agent-test", "DeveloperAccess-1"];
     if (cmd === "sandbox_policy") {
       if (policyError) throw policyError;
-      return "ALLOW  api.anthropic.com";
+      return policyText;
     }
     if (cmd === "sandbox_policy_set" || cmd === "sandbox_policy_remove") {
       policyCalls.push([cmd, args]);
@@ -426,7 +436,7 @@ describe("SettingsDialog", () => {
       expect(screen.getByText("sbx policy init balanced")).toBeTruthy();
       policyError = null;
       await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-      await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe("ALLOW  api.anthropic.com"));
+      await vi.waitFor(() => expect(screen.getByRole("list", { name: "Your network rules" })).toBeTruthy());
       expect(screen.queryByRole("list", { name: "Setup steps" })).toBeNull();
     });
 
@@ -466,15 +476,21 @@ describe("SettingsDialog", () => {
       sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.60.1" };
       setup("sandbox");
       await vi.waitFor(() => expect(screen.getByText(/v0\.60\.1/)).toBeTruthy());
-      await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe("ALLOW  api.anthropic.com"));
+      const own = await vi.waitFor(() => screen.getByRole("list", { name: "Your network rules" }));
+      expect([...own.querySelectorAll("li")].map((li) => li.textContent!.replace(/\s+/g, " ").trim())).toEqual(["Blocked ads.example.com ×"]);
+      // The built-in group, folded, with its hosts (":443" dropped), and what happens to the rest.
+      const builtIn = screen.getByLabelText("Built-in network rules");
+      expect(builtIn.querySelector("summary")!.textContent!.replace(/\s+/g, " ").trim()).toBe("Allowed AI services 2 hosts");
+      expect([...builtIn.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["api.anthropic.com", "**.chatgpt.com"]);
+      expect(builtIn.querySelector(".fallback")!.textContent!.replace(/\s+/g, " ").trim()).toBe("Blocked Everything else");
       const host = screen.getByLabelText<HTMLInputElement>("Host for a network rule");
       await fireEvent.input(host, { target: { value: "192.168.1.10" } });
       await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
       await vi.waitFor(() => expect(policyCalls).toHaveLength(1));
       await fireEvent.input(host, { target: { value: "ads.example.com" } });
       await fireEvent.click(screen.getByRole("button", { name: "Block" }));
-      await fireEvent.input(host, { target: { value: "ads.example.com" } });
-      await fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
+      await vi.waitFor(() => expect(policyCalls).toHaveLength(2));
+      await fireEvent.click(screen.getByRole("button", { name: "Remove the rule for ads.example.com" }));
       await vi.waitFor(() => expect(policyCalls).toHaveLength(3));
       expect(policyCalls).toEqual([
         ["sandbox_policy_set", { allow: true, host: "192.168.1.10" }],
@@ -486,6 +502,20 @@ describe("SettingsDialog", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
       expect(screen.getByText("Not a host name or address: -x")).toBeTruthy();
       expect(policyCalls).toHaveLength(3);
+      // Enter allows, like the button.
+      await fireEvent.input(host, { target: { value: "intranet.example" } });
+      await fireEvent.keyDown(host, { key: "Enter" });
+      await vi.waitFor(() => expect(policyCalls).toHaveLength(4));
+      expect(policyCalls[3]).toEqual(["sandbox_policy_set", { allow: true, host: "intranet.example" }]);
+    });
+
+    it("shows an older sbx's table as it is", async () => {
+      sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.50.0" };
+      policyText = "SOURCE  DECISION  RESOURCES\nlocal   allow     api.anthropic.com:443";
+      setup("sandbox");
+      await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe(policyText));
+      expect(screen.queryByRole("list", { name: "Your network rules" })).toBeNull();
+      expect(screen.getByLabelText("Host for a network rule")).toBeTruthy();
     });
 
     it("saves 'agents must run in a sandbox' (sandbox) and the MCP server switch (general)", async () => {

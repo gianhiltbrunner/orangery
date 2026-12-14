@@ -296,6 +296,15 @@ pub fn policy_list() -> Result<String, String> {
     run_sbx(&["policy", "ls", "--wide"], Duration::from_secs(15))
 }
 
+/// `sbx policy ls --json`: every rule as sbx's JSON (`{"rules":[…]}`), for
+/// the settings to lay out. An sbx without `--json` gives its table instead.
+pub fn policy_json() -> Result<String, String> {
+    match run_sbx(&["policy", "ls", "--json"], Duration::from_secs(15)) {
+        Err(e) if e.contains("unknown flag") => policy_list(),
+        r => r,
+    }
+}
+
 /// `sbx policy ls --wide <sandbox>`: the rules that apply to one sandbox.
 #[cfg(test)]
 pub fn sandbox_policy_list(name: &str) -> Result<String, String> {
@@ -798,6 +807,10 @@ mod live {
         let host = format!("{}.example.com", unique("pitwall-test-"));
         policy_set(true, &host, None).expect("allow");
         let with = policy_list().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&policy_json().unwrap()).expect("sbx policy ls --json");
+        let added = json["rules"].as_array().unwrap().iter().find(|r| r["resources"][0] == host.as_str()).expect("listed in the JSON");
+        assert_eq!((added["decision"].as_str(), added["scope"].as_str()), (Some("allow"), Some("global")));
+        assert_eq!(added["provenance"]["created_via"].as_str(), Some("added"));
         policy_remove(&host).expect("remove");
         let after = policy_list().unwrap();
         assert!(with.contains(&host), "the new rule is listed:\n{with}");
