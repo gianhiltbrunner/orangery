@@ -1,9 +1,18 @@
-import { resumesTab, type Profile } from "./settings.svelte";
+import {
+  resumesTab,
+  SBX_AGENTS,
+  validAwsProfile,
+  validAwsRegion,
+  validHost,
+  type Profile,
+  type SandboxRun,
+} from "./settings.svelte";
 
 export type Status = "busy" | "idle" | "attention" | "exited";
 
 /** What a tab runs: a snapshot of its profile when it was opened. */
-export type SessionProfile = Pick<Profile, "name" | "command" | "resume">;
+import type { SessionProfile } from "./settings.svelte";
+export type { SessionProfile };
 
 export interface Session {
   key: number;
@@ -94,10 +103,16 @@ export class SessionStore {
     return this.windowFocused && s.folder === this.current && this.active === s.key;
   }
 
-  add(profile: SessionProfile, folder: string | null, opts: Partial<Session> = {}) {
+  /** `profile`: a tab's copy (`sessionProfile`); a sandbox spec comes along, a profile's `sandbox` setting doesn't. */
+  add(
+    profile: Omit<SessionProfile, "sandbox"> & { sandbox?: SessionProfile["sandbox"] | string },
+    folder: string | null,
+    opts: Partial<Session> = {},
+  ) {
+    const sandbox = typeof profile.sandbox === "object" ? { ...profile.sandbox } : undefined;
     const s: Session = {
       key: this.nextKey++,
-      profile: { name: profile.name, command: profile.command, resume: profile.resume },
+      profile: { name: profile.name, command: profile.command, resume: profile.resume, ...(sandbox && { sandbox }) },
       folder,
       name: "",
       title: "",
@@ -284,6 +299,30 @@ export const usesTabId = resumesTab;
 
 const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The Docker Sandbox of a tab: one per tab, so resuming continues its own conversation. */
+export const sandboxName = (tabId: string) => `pitwall-${tabId.toLowerCase()}`;
+
+/** A saved tab's sandbox spec, if well-formed (it becomes `sbx run`'s arguments). */
+function validSandbox(v: unknown): v is SandboxRun {
+  const r = v as SandboxRun;
+  const strings = (a: unknown) => Array.isArray(a) && a.every((x) => typeof x === "string");
+  return (
+    !!r &&
+    r.provider === "sbx" &&
+    [...SBX_AGENTS, "shell", ""].includes(r.agent) &&
+    strings(r.args) &&
+    strings(r.resumeArgs) &&
+    (r.allow === undefined || (strings(r.allow) && r.allow.every(validHost))) &&
+    (r.deny === undefined || (strings(r.deny) && r.deny.every(validHost))) &&
+    (r.inject === undefined || typeof r.inject === "boolean") &&
+    (r.mcp === undefined || typeof r.mcp === "boolean") &&
+    (r.aws === undefined ||
+      r.aws === null ||
+      (typeof r.aws === "object" && validAwsProfile(r.aws.profile) && validAwsRegion(r.aws.region))) &&
+    (r.error === undefined || typeof r.error === "string")
+  );
+}
+
 /** Validates a saved-sessions file, dropping anything malformed. */
 export function parseSaved(raw: unknown): SavedState | null {
   if (!raw || typeof raw !== "object") return null;
@@ -292,7 +331,12 @@ export function parseSaved(raw: unknown): SavedState | null {
   const sessions = (Array.isArray(d.sessions) ? d.sessions : [])
     .filter((s) => s && s.profile && typeof s.profile.command === "string")
     .map((s) => ({
-      profile: { name: str(s.profile.name) || "Session", command: s.profile.command, resume: str(s.profile.resume) },
+      profile: {
+        name: str(s.profile.name) || "Session",
+        command: s.profile.command,
+        resume: str(s.profile.resume),
+        ...(validSandbox(s.profile.sandbox) && { sandbox: s.profile.sandbox }),
+      },
       folder: typeof s.folder === "string" ? s.folder : null,
       name: str(s.name),
       // Only UUIDs: the id ends up in the shell's environment.

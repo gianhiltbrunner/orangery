@@ -406,6 +406,50 @@ describe("terminal theme", () => {
     expect(a.tabId).not.toBe(b.tabId);
   });
 
+  it("marks sandboxed tabs and their panes, and passes the sandbox to the terminal", async () => {
+    const { store, profile } = setup();
+    const run = { provider: "sbx" as const, agent: "codex", args: ["-m", "x"], resumeArgs: ["resume", "--last"] };
+    const boxed = store.add({ ...profile("claude"), sandbox: run }, "/r");
+    const plain = store.add(profile("shell"), "/r");
+    await tick();
+    const [tabA, tabB] = tabs();
+    expect(tabA.querySelector(".boxed")?.textContent).toBe("sandbox");
+    expect(tabB.querySelector(".boxed")).toBeNull();
+    const paneOf = (key: number) => screen.getByTestId(`terminal-${key}`).parentElement!;
+    expect(paneOf(boxed.key).classList.contains("sandboxed")).toBe(true);
+    expect(paneOf(boxed.key).querySelector(".sandbox-label")!.textContent!.trim()).toBe("Docker Sandbox");
+    expect(paneOf(plain.key).classList.contains("sandboxed")).toBe(false);
+    expect(mounted.get(boxed.key)!.sandbox).toEqual({ agent: "codex", args: ["-m", "x"], error: undefined });
+    expect(mounted.get(plain.key)!.sandbox).toBeNull();
+  });
+
+  it("restored sandboxed tabs start with the resume arguments", async () => {
+    const { store, profile } = setup();
+    const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"] };
+    const s = store.add({ ...profile("claude"), sandbox: run }, "/r", { started: false, resume: true });
+    store.activate(s.key);
+    await tick();
+    expect(mounted.get(s.key)!.sandbox).toMatchObject({ agent: "claude", args: ["--continue"] });
+  });
+
+  it("closing a sandboxed tab asks, then removes its sandbox", async () => {
+    const { store, profile } = setup();
+    const removed: unknown[] = [];
+    const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
+    mockIPC((cmd, args) => {
+      if (cmd === "sandbox_remove") removed.push(args);
+    });
+    const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: [] };
+    const s = store.add({ ...profile("claude"), sandbox: run }, "/r");
+    await tick();
+    askMock.mockResolvedValueOnce(true);
+    await fireEvent.click(within(tabs()[0]).getByTitle("Close"));
+    await vi.waitFor(() => expect(store.find(s.key)).toBeUndefined());
+    expect(askMock.mock.calls[0][0]).toBe('Close "Claude"? Claude will be stopped and its sandbox removed.');
+    await vi.waitFor(() => expect(removed).toEqual([{ name: `pitwall-${s.tabId}` }]));
+    clearMocks();
+  });
+
   it("passes the terminal font size, not the interface scale", async () => {
     const { store, profile, settings } = setup();
     const s = store.add(profile("shell"), "/r");

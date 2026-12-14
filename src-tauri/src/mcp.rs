@@ -45,6 +45,9 @@ pub struct Client {
     pub folder: PathBuf,
     /// Label of the window the session's tab is in: its requests go there.
     pub window: String,
+    /// The Docker Sandbox the session runs in (`pitwall-<tab id>`), if any:
+    /// it gets the sandbox's context and can ask for network access.
+    pub sandbox: Option<String>,
 }
 
 /// Effects the tools have on the app; a trait so the protocol is testable.
@@ -57,6 +60,20 @@ pub trait Host: Send + Sync {
     /// Opens `path` (an existing file) for editing. `done` fires when the
     /// user is done with it; dropping it ends a waiting request too.
     fn edit_file(&self, client: &Client, path: &Path, done: tokio::sync::oneshot::Sender<()>);
+    /// A sandboxed agent asks the user to let its sandbox reach `host`.
+    fn request_access(&self, client: &Client, host: &str, reason: &str);
+}
+
+/// A fresh random token: 32 hex characters.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS random number generator");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `s` looks like one of our tokens.
+pub fn is_token(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[derive(Default)]
@@ -67,11 +84,15 @@ pub struct Registry {
 impl Registry {
     /// Registers a session and returns its new token.
     pub fn register(&self, client: Client) -> String {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("OS random number generator");
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = new_token();
         self.clients.lock().unwrap().insert(token.clone(), client);
         token
+    }
+
+    /// Registers a session under a token it already has (a sandboxed tab
+    /// keeps one, so its sandbox keeps working across app restarts).
+    pub fn register_with(&self, token: &str, client: Client) {
+        self.clients.lock().unwrap().insert(token.to_owned(), client);
     }
 
     pub fn unregister(&self, token: &str) {
@@ -189,11 +210,11 @@ pub fn handle_rpc(msg: &Value, client: &Client, host: &dyn Host) -> Option<Value
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "pitwall", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(client),
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": tools(client) })),
         "tools/call" => Ok(call_tool(&msg["params"], client, host)),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
@@ -203,7 +224,42 @@ pub fn handle_rpc(msg: &Value, client: &Client, host: &dyn Host) -> Option<Value
     })
 }
 
-fn tools() -> Value {
+/// What the agent is told about Pitwall, and about its sandbox if it runs in one.
+fn instructions(client: &Client) -> String {
+    match &client.sandbox {
+        None => INSTRUCTIONS.to_owned(),
+        Some(name) => format!(
+            "{INSTRUCTIONS} You run inside a Docker Sandbox ({name}), a microVM: only {folder} is shared with \
+             the user's computer (same path), and network access is denied unless a rule allows it. Some API \
+             keys are added by the sandbox's proxy, so you may see placeholder values instead of real \
+             secrets: use them as they are. You can't change the sandbox or Pitwall's settings. If you need \
+             a host that is blocked, call request_access with the host and why; the user decides, and if \
+             they allow it, retry after a few seconds. Commands: $PITWALL_BIN (open, edit, selection, status).",
+            folder = client.folder.display()
+        ),
+    }
+}
+
+fn tools(client: &Client) -> Value {
+    let mut tools = base_tools();
+    if client.sandbox.is_some() {
+        tools.as_array_mut().unwrap().push(json!({
+            "name": "request_access",
+            "description": "Ask the user to let this sandbox reach a blocked host.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "e.g. registry.npmjs.org or 192.168.1.10:1234" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["host", "reason"]
+            }
+        }));
+    }
+    tools
+}
+
+fn base_tools() -> Value {
     json!([
         {
             "name": "get_selection",
@@ -259,6 +315,21 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
                 None => text("Only files in the session's folder or its repository's worktrees can be shown.", true),
             }
         }
+        "request_access" if client.sandbox.is_some() => {
+            let host_name = args["host"].as_str().unwrap_or("").trim();
+            if !crate::sandbox::valid_host(host_name) {
+                return text("host must be a domain (*.wildcard ok), an IPv4 address or [v6], optionally :port", true);
+            }
+            let reason: String = args["reason"].as_str().unwrap_or("").chars().take(300).collect();
+            host.request_access(client, host_name, reason.trim());
+            text(
+                format!(
+                    "Asked the user to allow {host_name} for this sandbox. If they allow it, it becomes \
+                     reachable within a few seconds: retry then. If it stays blocked, they said no."
+                ),
+                false,
+            )
+        }
         other => text(format!("Unknown tool: {other}"), true),
     }
 }
@@ -299,6 +370,7 @@ mod tests {
         statuses: Mutex<Vec<(u32, String, Option<String>)>>,
         /// Requested edits, with the sender a test fires to finish one.
         edits: Mutex<Vec<(PathBuf, Option<tokio::sync::oneshot::Sender<()>>)>>,
+        requests: Mutex<Vec<(Option<String>, String, String)>>,
     }
 
     impl Host for FakeHost {
@@ -311,6 +383,9 @@ mod tests {
         fn edit_file(&self, _: &Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
             self.edits.lock().unwrap().push((path.to_path_buf(), Some(done)));
         }
+        fn request_access(&self, client: &Client, host: &str, reason: &str) {
+            self.requests.lock().unwrap().push((client.sandbox.clone(), host.into(), reason.into()));
+        }
         fn status(&self, client: &Client, state: &str, message: Option<&str>) {
             self.statuses.lock().unwrap().push((client.session, state.into(), message.map(Into::into)));
         }
@@ -321,7 +396,7 @@ mod tests {
     }
 
     fn client(folder: &Path) -> Client {
-        Client { session: 1, folder: folder.to_path_buf(), window: "main".into() }
+        Client { session: 1, folder: folder.to_path_buf(), window: "main".into(), sandbox: None }
     }
 
     #[test]
@@ -473,6 +548,62 @@ mod tests {
         assert_eq!(*host.opened.lock().unwrap(), [(wt.join("a.txt"), None, None, true)]);
     }
 
+    fn sandboxed(folder: &Path) -> Client {
+        Client { session: 9, folder: folder.to_path_buf(), window: "main".into(), sandbox: Some("pitwall-abc".into()) }
+    }
+
+    #[test]
+    fn sandboxed_agents_learn_where_they_run_and_can_ask_for_access() {
+        let host = FakeHost::default();
+        let c = sandboxed(Path::new("/w/repo"));
+        let init = handle_rpc(&rpc("initialize", json!({})), &c, &host).unwrap();
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("Docker Sandbox (pitwall-abc)") && text.contains("/w/repo"), "{text}");
+        assert!(text.contains("request_access") && text.contains("placeholder"), "{text}");
+        let names: Vec<String> = handle_rpc(&rpc("tools/list", json!({})), &c, &host).unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["get_selection", "open_file", "request_access"]);
+    }
+
+    #[test]
+    fn agents_on_the_host_get_neither_the_sandbox_text_nor_the_tool() {
+        let host = FakeHost::default();
+        let c = client(Path::new("/w"));
+        let init = handle_rpc(&rpc("initialize", json!({})), &c, &host).unwrap();
+        assert_eq!(init["result"]["instructions"], INSTRUCTIONS);
+        let tools = handle_rpc(&rpc("tools/list", json!({})), &c, &host).unwrap();
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 2);
+        let call = rpc("tools/call", json!({ "name": "request_access", "arguments": { "host": "a.com", "reason": "x" } }));
+        let r = handle_rpc(&call, &c, &host).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(host.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn request_access_checks_the_host_and_reaches_the_app() {
+        let host = FakeHost::default();
+        let c = sandboxed(Path::new("/w"));
+        let ask = |h: &str, reason: &str| {
+            let call = rpc("tools/call", json!({ "name": "request_access", "arguments": { "host": h, "reason": reason } }));
+            handle_rpc(&call, &c, &host).unwrap()["result"].clone()
+        };
+        let ok = ask("registry.npmjs.org", "install deps");
+        assert_eq!(ok["isError"], false);
+        assert!(ok["content"][0]["text"].as_str().unwrap().contains("retry"));
+        for bad in ["--all", "a b", "", "$(x)"] {
+            assert_eq!(ask(bad, "x")["isError"], true, "{bad}");
+        }
+        ask("192.168.1.10:1234", &"long ".repeat(200));
+        let requests = host.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], (Some("pitwall-abc".to_string()), "registry.npmjs.org".to_string(), "install deps".to_string()));
+        assert!(requests[1].2.chars().count() <= 300, "reasons are cut short");
+    }
+
     /// Sends one raw HTTP/1.1 request and returns (status, body).
     fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
         use std::io::{Read, Write};
@@ -511,7 +642,7 @@ mod tests {
     #[test]
     fn serves_mcp_over_http_with_auth_and_origin_checks() {
         let registry = Arc::new(Registry::default());
-        let token = registry.register(Client { session: 1, folder: "/".into(), window: "main".into() });
+        let token = registry.register(Client { session: 1, folder: "/".into(), window: "main".into(), sandbox: None });
         let port = serve(registry.clone(), Arc::new(FakeHost::default())).unwrap();
         let auth = format!("Bearer {token}");
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
@@ -537,7 +668,7 @@ mod tests {
     #[test]
     fn tokens_identify_sessions_until_unregistered() {
         let reg = Registry::default();
-        let t = reg.register(Client { session: 9, folder: "/x".into(), window: "main".into() });
+        let t = reg.register(Client { session: 9, folder: "/x".into(), window: "main".into(), sandbox: None });
         assert_eq!(t.len(), 32);
         assert_eq!(reg.get(&t).unwrap().session, 9);
         reg.unregister(&t);
@@ -754,7 +885,7 @@ mod tests {
     fn http_status_reports_reach_the_host() {
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let token = reg.register(Client { session: 4, folder: "/".into(), window: "main".into() });
+        let token = reg.register(Client { session: 4, folder: "/".into(), window: "main".into(), sandbox: None });
         for state in ["busy", "idle"] {
             let r = post(port, "/status", &token, &format!(r#"{{"state":"{state}"}}"#));
             assert_eq!((r.status, r.body.len()), (204, 0));
@@ -777,7 +908,7 @@ mod tests {
         std::fs::write(root.join("a.rs"), "x").unwrap();
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let token = reg.register(Client { session: 2, folder: root.clone(), window: "main".into() });
+        let token = reg.register(Client { session: 2, folder: root.clone(), window: "main".into(), sandbox: None });
 
         let init = post(
             port,
@@ -818,8 +949,8 @@ mod tests {
         }
         let host = Arc::new(FakeHost::default());
         let (reg, port) = start(host.clone());
-        let ta = reg.register(Client { session: 10, folder: root.join("a"), window: "main".into() });
-        let tb = reg.register(Client { session: 20, folder: root.join("b"), window: "main".into() });
+        let ta = reg.register(Client { session: 10, folder: root.join("a"), window: "main".into(), sandbox: None });
+        let tb = reg.register(Client { session: 20, folder: root.join("b"), window: "main".into(), sandbox: None });
         assert_ne!(ta, tb);
 
         post(port, "/status", &tb, r#"{"state":"busy"}"#);

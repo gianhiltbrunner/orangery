@@ -20,6 +20,7 @@ const PI_EXTENSION: &str = include_str!("../agents/pitwall-pi.ts");
 
 pub struct Agents {
     url: String,
+    port: u16,
     dir: PathBuf,
     pi_extension: PathBuf,
     /// Holds the `pitwall` launcher.
@@ -40,12 +41,23 @@ impl Agents {
         write_launcher(&bin, exe)?;
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/mcp"),
+            port,
             dir: dir.to_path_buf(),
             pi_extension,
             bin,
             exe: exe.to_path_buf(),
             config_dir: config_dir.to_path_buf(),
         })
+    }
+
+    /// The MCP server's port on 127.0.0.1.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Where a sandboxed tab's files live (see `sandbox::Injection`).
+    pub fn sandbox_dir(&self, tab_id: &str) -> PathBuf {
+        self.dir.join("sbx").join(tab_id)
     }
 
     fn claude_config(&self, token: &str) -> PathBuf {

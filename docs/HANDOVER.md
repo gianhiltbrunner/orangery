@@ -4,6 +4,7 @@
 > - The app is named **Pitwall** (was "Claude Workbench"), since it is vendor independent.
 > - **Multiple sessions** are in scope: terminal tabs run in parallel, each showing whether it's working, idle, or finished/waiting (output went quiet or the terminal rang its bell).
 > - **Vendor independent:** sessions come from user-defined *profiles* (name + command, e.g. `claude`, `codex`, `aider`). The command is typed into a login shell. Profiles live in `<app config dir>/settings.json`. Claude Code is a default profile, not a requirement.
+> - **Sandboxing (Dec 2026):** the first provider is Docker Sandboxes' `sbx` (microVM per tab, same-path live mount, network rules), chosen to meet company policies that require it. It stays optional and external, like `srt` below, which remains a candidate second provider. See `sandbox.rs` and the README. AWS for sandboxes goes through a SigV4 re-signing proxy in Pitwall (`aws.rs`), so AWS secrets never enter a sandbox; it is the only place Pitwall forwards traffic.
 
 ## Goal
 A small, very snappy, free and open-source desktop app that replaces VS Code for one workflow:

@@ -16,7 +16,53 @@ export interface Profile {
    * adding its flags when the session starts. Ignored for other profiles.
    */
   mcp: boolean;
+  /** Where it runs: on this machine, or in a Docker Sandbox (`sbx`, installed separately). */
+  sandbox: Sandbox;
+  /** In a sandbox: hosts this agent may also reach, on top of sbx's global policy. */
+  sandboxAllow: string[];
+  /** In a sandbox: hosts this agent may not reach. */
+  sandboxDeny: string[];
+  /**
+   * In a sandbox: AWS through Pitwall, signed on this computer with this
+   * host profile's credentials (empty: no AWS). The secret never enters it.
+   */
+  awsProfile: string;
+  /** Its default region. */
+  awsRegion: string;
 }
+
+/** An AWS profile name Pitwall passes to the aws CLI (same check as Rust). */
+export const validAwsProfile = (p: string) => /^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]{0,127}$/.test(p);
+/** An AWS region (`eu-central-2`). */
+export const validAwsRegion = (r: string) => /^[a-z0-9-]{1,32}$/.test(r);
+
+/**
+ * A host for a sandbox network rule: a domain (`*.` wildcard allowed), an
+ * IPv4 address or `[v6]`, optionally `:port`. Same check as Rust's
+ * `sandbox::valid_host`, so nothing else reaches `sbx`.
+ */
+export function validHost(host: string) {
+  const port = (p: string) => /^\d{1,5}$/.test(p);
+  if (host.startsWith("[")) {
+    const m = /^\[([0-9a-fA-F:]+)\](?::(.*))?$/.exec(host);
+    return !!m && m[1].includes(":") && (m[2] === undefined || port(m[2]));
+  }
+  const [name0, p, extra] = host.split(":");
+  if (extra !== undefined || (p !== undefined && !port(p))) return false;
+  const name = name0.startsWith("*.") ? name0.slice(2) : name0;
+  return (
+    name.length > 0 &&
+    name.length <= 253 &&
+    /^[A-Za-z0-9.-]+$/.test(name) &&
+    !/^[-.]|[-.]$|\.\./.test(name)
+  );
+}
+
+/** Valid, distinct hosts from a saved list. */
+const hostList = (v: unknown) =>
+  Array.isArray(v) ? [...new Set(v.filter((h): h is string => typeof h === "string" && validHost(h)))] : [];
+
+export type Sandbox = "host" | "sbx";
 
 /** "system" or a theme id from themes.ts. */
 export type Theme = string;
@@ -34,6 +80,10 @@ export interface SettingsData {
   uiScale: number;
   /** Vim keys in the editor and the preview. */
   editorVim: boolean;
+  /** Agents (not plain shells) may only run in a sandbox: never on the host. */
+  requireSandbox: boolean;
+  /** Run Pitwall's MCP server for agents (off: not started at all; needs a restart). */
+  mcpServer: boolean;
   /** Notify when a session you can't see needs you. */
   notifications: boolean;
   /** Built-in profile ids already offered, so removed ones aren't re-added. */
@@ -164,6 +214,11 @@ export const BUILTIN_PROFILES: Profile[] = [
     resume: "claude --resume",
     enabled: false,
     mcp: true,
+    sandbox: "host",
+    sandboxAllow: [],
+    sandboxDeny: [],
+    awsProfile: "",
+    awsRegion: "",
   },
   {
     id: "codex",
@@ -172,6 +227,11 @@ export const BUILTIN_PROFILES: Profile[] = [
     resume: orElse("codex resume --last", "codex"),
     enabled: false,
     mcp: true,
+    sandbox: "host",
+    sandboxAllow: [],
+    sandboxDeny: [],
+    awsProfile: "",
+    awsRegion: "",
   },
   {
     id: "opencode",
@@ -180,9 +240,14 @@ export const BUILTIN_PROFILES: Profile[] = [
     resume: orElse("opencode --continue", "opencode"),
     enabled: false,
     mcp: true,
+    sandbox: "host",
+    sandboxAllow: [],
+    sandboxDeny: [],
+    awsProfile: "",
+    awsRegion: "",
   },
-  { id: "pi", name: "pi", command: "pi", resume: orElse("pi --continue", "pi"), enabled: false, mcp: true },
-  { id: "shell", name: "Shell", command: "", resume: "", enabled: false, mcp: false },
+  { id: "pi", name: "pi", command: "pi", resume: orElse("pi --continue", "pi"), enabled: false, mcp: true, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" },
+  { id: "shell", name: "Shell", command: "", resume: "", enabled: false, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" },
 ];
 
 /**
@@ -204,9 +269,127 @@ const PREVIOUS_DEFAULTS: Record<string, { command: string[]; resume: string[] }>
   pi: { command: ["pi"], resume: ["pi --continue"] },
 };
 
-/** What a new tab runs for `p` (see `launch`). */
-export function sessionProfile(p: Profile) {
-  return { name: p.name, ...launch(p.id, p.command, p.resume, p.mcp && MCP_AGENTS.includes(p.id)) };
+/** Agents Docker Sandboxes' `sbx run` can start (plus `shell` for a plain shell). */
+export const SBX_AGENTS = ["claude", "codex", "opencode"];
+
+/**
+ * A command's words, for passing as an argument list (a sandbox runs no
+ * shell): quotes group, backslashes escape. Null if it uses shell syntax
+ * (`&&`, `|`, `;`, redirects, `$VAR`, …) that only a shell understands.
+ */
+export function splitCommand(command: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < command.length) word += command[++i];
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\" && i + 1 < command.length) {
+      word = (word ?? "") + command[++i];
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else if (/[;&|<>`$(){}*?]/.test(c)) {
+      return null;
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  if (quote) return null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/** What a sandboxed tab runs: `sbx run <agent> <folder> -- <args>`. */
+export interface SandboxRun {
+  provider: "sbx";
+  agent: string;
+  args: string[];
+  /** For a restored tab. Each tab has its own sandbox, so "continue" means its conversation. */
+  resumeArgs: string[];
+  /** Hosts this agent's sandbox may / may not reach (its own rules). */
+  allow?: string[];
+  deny?: string[];
+  /** Bring Pitwall along: the `pitwall` script as CLI and `$EDITOR` (while its MCP server runs). */
+  inject?: boolean;
+  /** Also connect the agent to Pitwall's MCP server. */
+  mcp?: boolean;
+  /** AWS through Pitwall's signing proxy, as this host profile. */
+  aws?: { profile: string; region: string } | null;
+  /** Why it can't run in a sandbox; the tab shows this instead of starting. */
+  error?: string;
+}
+
+/** The part of a resume command before its fresh-start fallback. */
+const beforeFallback = (resume: string) => resume.split(/\s*\|\|\s*|;\s*if \(-not/)[0].trim();
+
+/** Whether a profile starts an agent (as opposed to a plain shell or other tool). */
+export function isAgent(p: Pick<Profile, "id" | "command">) {
+  const first = p.command.trim().split(/\s+/)[0];
+  return MCP_AGENTS.includes(p.id) || [...SBX_AGENTS, "pi"].includes(first);
+}
+
+/** How `p` runs in a Docker Sandbox (agent, args, resume args), or why it can't. */
+export function sandboxRun(
+  p: Pick<Profile, "command" | "resume"> & Partial<Pick<Profile, "sandboxAllow" | "sandboxDeny">>,
+): SandboxRun {
+  const rules = { allow: [...(p.sandboxAllow ?? [])], deny: [...(p.sandboxDeny ?? [])] };
+  const run = sandboxRunOf(p);
+  return run.error ? run : { ...run, ...rules };
+}
+
+function sandboxRunOf(p: Pick<Profile, "command" | "resume">): SandboxRun {
+  const fail = (error: string): SandboxRun => ({ provider: "sbx", agent: "", args: [], resumeArgs: [], error });
+  if (!p.command.trim()) return { provider: "sbx", agent: "shell", args: [], resumeArgs: [] };
+  const words = splitCommand(p.command);
+  if (!words) return fail("Shell syntax (&&, |, ;, $VAR, …) can't run in a sandbox: use a plain command.");
+  const [agent, ...args] = words;
+  if (!SBX_AGENTS.includes(agent)) {
+    return fail(`Docker Sandboxes can run ${SBX_AGENTS.join(", ")} or a plain shell, not ${agent}.`);
+  }
+  const resume = beforeFallback(p.resume);
+  const resumeWords = resume ? splitCommand(resume) : [agent, ...args];
+  if (!resumeWords || resumeWords[0] !== agent) return fail(`The resume command must start with ${agent} too.`);
+  // Claude's bare --resume opens a picker; in a tab's own sandbox, --continue is its conversation.
+  const resumeArgs = resumeWords.slice(1).map((w) => (agent === "claude" && w === "--resume" ? "--continue" : w));
+  return { provider: "sbx", agent, args, resumeArgs };
+}
+
+/**
+ * What a new tab runs for `p` (see `launch`). In a sandbox, an argument list
+ * for `sbx run` instead, without Pitwall's MCP flags (unreachable there).
+ * `requireSandbox` puts every agent in one; `mcp` false leaves the flags off.
+ */
+export function sessionProfile(
+  p: Profile,
+  opts: { requireSandbox?: boolean; mcp?: boolean } = {},
+): SessionProfile {
+  const sandboxed = p.sandbox === "sbx" || (opts.requireSandbox === true && isAgent(p));
+  if (sandboxed) {
+    const run = sandboxRun(p);
+    // Pitwall comes along while its MCP server runs; the agent connects if its toggle is on.
+    const inject = opts.mcp !== false;
+    const mcp = inject && p.mcp && SBX_AGENTS.includes(run.agent);
+    // AWS rides on the same proxy as the rest of Pitwall: off with it.
+    const aws = inject && p.awsProfile && p.awsRegion ? { profile: p.awsProfile, region: p.awsRegion } : null;
+    return { name: p.name, command: p.command, resume: p.resume, sandbox: run.error ? run : { ...run, inject, mcp, aws } };
+  }
+  const mcp = p.mcp && MCP_AGENTS.includes(p.id) && opts.mcp !== false;
+  return { name: p.name, ...launch(p.id, p.command, p.resume, mcp) };
+}
+
+/** A tab's copy of what its profile runs. */
+export interface SessionProfile {
+  name: string;
+  command: string;
+  resume: string;
+  sandbox?: SandboxRun;
 }
 
 export const DEFAULTS: SettingsData = {
@@ -218,6 +401,8 @@ export const DEFAULTS: SettingsData = {
   terminalFontSize: 13,
   uiScale: 100,
   editorVim: false,
+  requireSandbox: false,
+  mcpServer: true,
   notifications: true,
   builtins: BUILTIN_PROFILES.map((p) => p.id),
 };
@@ -246,6 +431,11 @@ export function normalize(raw: unknown): SettingsData {
             resume: resume?.command,
             enabled: p.enabled === true,
             mcp: typeof p.mcp === "boolean" ? p.mcp : found ? true : undefined,
+            sandbox: p.sandbox === "sbx" ? "sbx" : "host",
+            sandboxAllow: hostList(p.sandboxAllow),
+            sandboxDeny: hostList(p.sandboxDeny),
+            awsProfile: typeof p.awsProfile === "string" && validAwsProfile(p.awsProfile) ? p.awsProfile : "",
+            awsRegion: typeof p.awsRegion === "string" && validAwsRegion(p.awsRegion) ? p.awsRegion : "",
           });
         })
     : structuredClone(DEFAULTS.profiles);
@@ -277,6 +467,8 @@ export function normalize(raw: unknown): SettingsData {
       ? Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, Math.round(scale)))
       : DEFAULTS.uiScale,
     editorVim: data.editorVim === true,
+    requireSandbox: data.requireSandbox === true,
+    mcpServer: data.mcpServer !== false,
     notifications: typeof data.notifications === "boolean" ? data.notifications : DEFAULTS.notifications,
     builtins: [...new Set([...BUILTIN_PROFILES.map((p) => p.id), ...seen])],
   };
@@ -312,7 +504,9 @@ export function upgradeSnapshot<T extends { command: string; resume: string }>(p
  * `mcp` undefined: on for an upgraded built-in (old defaults had the flags),
  * else off.
  */
-function upgradeBuiltin(p: Omit<Profile, "resume" | "mcp"> & { resume?: string; mcp?: boolean }): Profile {
+function upgradeBuiltin(
+  p: Omit<Profile, "resume" | "mcp"> & { resume?: string; mcp?: boolean },
+): Profile {
   const old = PREVIOUS_DEFAULTS[p.id];
   const now = BUILTIN_PROFILES.find((b) => b.id === p.id);
   if (old && now && old.command.includes(p.command) && old.resume.includes(p.resume ?? "")) {
@@ -332,6 +526,10 @@ export class Settings {
   terminalFontSize = $state(DEFAULTS.terminalFontSize);
   uiScale = $state(DEFAULTS.uiScale);
   editorVim = $state(DEFAULTS.editorVim);
+  requireSandbox = $state(DEFAULTS.requireSandbox);
+  mcpServer = $state(DEFAULTS.mcpServer);
+  /** Whether the MCP server actually runs (the setting applies at the next start). */
+  mcpRunning = $state(true);
   notifications = $state(DEFAULTS.notifications);
   builtins: string[] = [...DEFAULTS.builtins];
   error = $state<string | null>(null);
@@ -386,6 +584,8 @@ export class Settings {
       terminalFontSize: this.terminalFontSize,
       uiScale: this.uiScale,
       editorVim: this.editorVim,
+      requireSandbox: this.requireSandbox,
+      mcpServer: this.mcpServer,
       notifications: this.notifications,
       builtins: [...this.builtins],
     });
@@ -415,6 +615,8 @@ export class Settings {
     this.terminalFontSize = data.terminalFontSize;
     this.uiScale = data.uiScale;
     this.editorVim = data.editorVim;
+    this.requireSandbox = data.requireSandbox;
+    this.mcpServer = data.mcpServer;
     this.notifications = data.notifications;
     this.builtins = data.builtins;
   }

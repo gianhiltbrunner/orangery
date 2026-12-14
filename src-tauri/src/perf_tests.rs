@@ -437,9 +437,10 @@ fn perf_mcp_latency() {
         fn open_file(&self, _: &mcp::Client, _: &Path, _: Option<u32>, _: Option<u32>, _: bool) {}
         fn status(&self, _: &mcp::Client, _: &str, _: Option<&str>) {}
         fn edit_file(&self, _: &mcp::Client, _: &Path, _: tokio::sync::oneshot::Sender<()>) {}
+        fn request_access(&self, _: &mcp::Client, _: &str, _: &str) {}
     }
     let registry = Arc::new(mcp::Registry::default());
-    let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/"), window: "main".into() });
+    let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/"), window: "main".into(), sandbox: None });
     let port = mcp::serve(registry, Arc::new(Host)).unwrap();
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_selection","arguments":{}}}"#;
     let request = format!(

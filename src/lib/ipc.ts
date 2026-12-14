@@ -71,6 +71,35 @@ export const setAppIcon = (light: boolean) => invoke<void>("set_app_icon", { lig
 /** The user is done with a file `pitwall edit` opened (lets `--wait` return). */
 export const editDone = (id: number) => invoke<void>("edit_done", { id });
 
+/** A sandboxed session: `sbx run --name <name> <agent> <folder> -- <args>`. */
+export interface SandboxSpec {
+  provider: "sbx";
+  agent: string;
+  args: string[];
+  name: string;
+  /** The agent's own network rules for this sandbox. */
+  allow?: string[];
+  deny?: string[];
+  /** Bring Pitwall's script, `$EDITOR` and token along (honoured while its MCP server runs). */
+  inject?: boolean;
+  /** Connect the agent to Pitwall's MCP server. */
+  mcp?: boolean;
+  /** AWS through Pitwall's signing proxy, as this host profile. */
+  aws?: { profile: string; region: string } | null;
+}
+
+/** The host's AWS profiles (`aws configure list-profiles`). */
+export const awsProfiles = () => invoke<string[]>("aws_profiles");
+
+/** Creates a tab's sandbox with its agent's network rules, before attaching (slow the first time). */
+export const sandboxPrepare = (spec: SandboxSpec, cwd: string) => invoke<void>("sandbox_prepare", { spec, cwd });
+/** `sbx policy ls`, as sbx prints it. */
+export const sandboxPolicy = () => invoke<string>("sandbox_policy");
+/** Allows or denies a host for every sandbox. */
+export const sandboxPolicySet = (allow: boolean, host: string) => invoke<string>("sandbox_policy_set", { allow, host });
+/** Drops a global network rule. */
+export const sandboxPolicyRemove = (host: string) => invoke<string>("sandbox_policy_remove", { host });
+
 export function ptySpawn(
   session: number,
   tabId: string,
@@ -78,11 +107,21 @@ export function ptySpawn(
   cols: number,
   rows: number,
   onData: (bytes: Uint8Array) => void,
+  sandbox: SandboxSpec | null = null,
 ) {
   const channel = new Channel<ArrayBuffer>();
   channel.onmessage = (buf) => onData(new Uint8Array(buf));
-  return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, onData: channel });
+  return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, sandbox, onData: channel });
 }
+
+/** Which sandbox providers are installed (Pitwall never installs one). */
+export const sandboxStatus = () => invoke<{ sbx: string | null; sbxVersion: string | null }>("sandbox_status");
+/** Lets one tab's sandbox reach `host` (the user allowed its agent's request). */
+export const sandboxAllow = (name: string, host: string) => invoke<string>("sandbox_allow", { name, host });
+/** Removes a closed tab's sandbox. */
+export const sandboxRemove = (name: string) => invoke<void>("sandbox_remove", { name });
+/** Whether Pitwall's MCP server runs (it can be turned off in settings). */
+export const mcpRunning = () => invoke<boolean>("mcp_running");
 
 export const loadState = (name: "settings" | "sessions") => invoke<unknown>("load_state", { name });
 export const saveState = (name: "settings" | "sessions", value: unknown) =>

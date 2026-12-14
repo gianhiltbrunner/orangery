@@ -11,7 +11,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
     "test": "vitest run",
-    "coverage": "vitest run --coverage"
+    "coverage": "vitest run --coverage",
+    "test:sbx": "cd src-tauri && cargo test --lib sandbox::live -- --ignored --test-threads=1 --nocapture"
   },
   "license": "MIT",
   "dependencies": {

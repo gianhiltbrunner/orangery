@@ -8,11 +8,22 @@ import { THEMES } from "./themes";
 
 let saved: SettingsData[];
 let failSave: string | null;
+let sbx: { sbx: string | null; sbxVersion: string | null };
+let policyCalls: [string, unknown][];
 
 beforeEach(() => {
   saved = [];
   failSave = null;
+  sbx = { sbx: null, sbxVersion: null };
+  policyCalls = [];
   mockIPC((cmd, args) => {
+    if (cmd === "sandbox_status") return sbx;
+    if (cmd === "aws_profiles") return ["bafu-agent-test", "DeveloperAccess-1"];
+    if (cmd === "sandbox_policy") return "ALLOW  api.anthropic.com";
+    if (cmd === "sandbox_policy_set" || cmd === "sandbox_policy_remove") {
+      policyCalls.push([cmd, args]);
+      return "ok";
+    }
     if (cmd !== "save_state") return;
     if (failSave) throw failSave;
     saved.push((args as { value: SettingsData }).value);
@@ -26,14 +37,19 @@ afterEach(() => {
   document.documentElement.style.removeProperty("--ui-scale");
 });
 
-function setup(initial?: "general" | "sessions" | "appearance" | "shortcuts", configure: (s: Settings) => void = () => {}) {
+function setup(initial?: "general" | "sessions" | "sandbox" | "appearance" | "shortcuts", configure: (s: Settings) => void = () => {}) {
   const settings = new Settings();
   configure(settings);
   const onclose = vi.fn();
   const r = render(SettingsDialog, { settings, initial, onclose });
   const saveButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
-  const names = () => screen.getAllByLabelText<HTMLInputElement>("Profile name").map((i) => i.value);
-  return { settings, onclose, saveButton, names, ...r };
+  /** Profile names in the list, in order. */
+  const names = () => [...document.querySelectorAll(".plist .pname")].map((n) => n.textContent);
+  /** Shows a profile's page by its name in the list. */
+  const pick = async (name: string) =>
+    fireEvent.click([...document.querySelectorAll<HTMLElement>(".plist .pick")].find((b) => b.textContent!.includes(name))!);
+  const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+  return { settings, onclose, saveButton, names, pick, field, ...r };
 }
 
 describe("SettingsDialog", () => {
@@ -180,59 +196,200 @@ describe("SettingsDialog", () => {
     expect(settings.profiles.map((p) => p.id)).not.toContain("codex");
   });
 
-  it("shows plain commands with an MCP toggle for known agents only", async () => {
-    const { settings, saveButton, onclose } = setup("sessions");
-    const commands = screen.getAllByLabelText<HTMLInputElement>("Command").map((i) => i.value);
-    expect(commands).toEqual(["claude", "codex", "opencode", "pi", ""]);
-    const resumes = screen.getAllByLabelText<HTMLInputElement>("Resume command").map((i) => i.value);
-    expect(resumes).toEqual(["claude --resume", "codex resume --last || codex", "opencode --continue || opencode", "pi --continue || pi", ""]);
-    const toggles = screen.getAllByLabelText<HTMLInputElement>(/^Connect .* to Pitwall's MCP server$/);
-    expect(toggles.map((t) => t.getAttribute("aria-label"))).toEqual([
-      "Connect Claude to Pitwall's MCP server",
-      "Connect Codex to Pitwall's MCP server",
-      "Connect opencode to Pitwall's MCP server",
-      "Connect pi to Pitwall's MCP server",
+  it("lists profiles and shows one page at a time, the first by default", async () => {
+    const { names, pick, field } = setup("sessions");
+    expect(names()).toEqual(["Claude", "Codex", "opencode", "pi", "Shell"]);
+    expect(screen.getAllByLabelText("Profile name")).toHaveLength(1);
+    expect([field("Profile name").value, field("Command").value, field("Resume command").value]).toEqual([
+      "Claude",
+      "claude",
+      "claude --resume",
     ]);
-    expect(toggles.every((t) => t.checked)).toBe(true);
-    // Custom profiles get no toggle, but the note explains how to connect them.
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add profile" }));
-    expect(screen.getAllByLabelText(/^Connect .* to Pitwall's MCP server$/)).toHaveLength(4);
+    await pick("Codex");
+    expect([field("Command").value, field("Resume command").value]).toEqual(["codex", "codex resume --last || codex"]);
+    await pick("Shell");
+    expect(field("Command").value).toBe("");
+    expect(document.querySelector(".plist li.on .pname")!.textContent).toBe("Shell");
+  });
+
+  it("offers the MCP toggle for known agents only, and saves it", async () => {
+    const { settings, saveButton, onclose, pick } = setup("sessions");
+    for (const name of ["Claude", "Codex", "opencode", "pi"]) {
+      await pick(name);
+      expect(screen.getByLabelText<HTMLInputElement>(`Connect ${name} to Pitwall's MCP server`).checked).toBe(true);
+    }
+    await pick("Shell");
+    expect(screen.queryByLabelText(/^Connect .* to Pitwall's MCP server$/)).toBeNull();
     expect(screen.getByText(/Pitwall runs the server itself, on 127\.0\.0\.1/)).toBeTruthy();
     expect(screen.getByText("$PITWALL_MCP_URL")).toBeTruthy();
-
-    await fireEvent.click(screen.getAllByTitle("Remove")[5]);
-    await fireEvent.click(toggles[1]);
+    await pick("Codex");
+    await fireEvent.click(screen.getByLabelText("Connect Codex to Pitwall's MCP server"));
     await fireEvent.click(saveButton());
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
     expect(saved[0].profiles.map((p) => p.mcp)).toEqual([true, false, true, true, false]);
     expect(settings.profile("codex")!.mcp).toBe(false);
   });
 
-  it("expands a profile to show the full commands a tab runs, live", async () => {
-    setup("sessions");
-    const expand = () => screen.getAllByTitle<HTMLButtonElement>("Show what a new tab runs");
-    expect(screen.queryByLabelText("What a new Claude tab runs")).toBeNull();
-    expect(expand()[0].getAttribute("aria-expanded")).toBe("false");
-    await fireEvent.click(expand()[0]);
-    expect(expand()[0].getAttribute("aria-expanded")).toBe("true");
-    const runs = () =>
-      [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
-    expect(runs()).toEqual([
+  it("shows what a new tab runs, live", async () => {
+    const { pick, field } = setup("sessions");
+    const runs = (name: string) =>
+      [...screen.getByLabelText(`What a new ${name} tab runs`).querySelectorAll("code")].map((c) => c.textContent);
+    expect(runs("Claude")).toEqual([
       'claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
       'claude --mcp-config "$PITWALL_MCP_CONFIG" --resume "$PITWALL_TAB_ID" || claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
     ]);
-    // Follows the toggle and the fields as they change.
     await fireEvent.click(screen.getByLabelText("Connect Claude to Pitwall's MCP server"));
-    expect(runs()[0]).toBe('claude --session-id "$PITWALL_TAB_ID"');
-    await fireEvent.input(screen.getAllByLabelText("Command")[0], { target: { value: "claude --model opus" } });
-    expect(runs()[0]).toBe('claude --session-id "$PITWALL_TAB_ID" --model opus');
-    // The shell: a plain shell, also when resumed. Others stay closed.
-    await fireEvent.click(expand()[4]);
-    const shell = screen.getByLabelText("What a new Shell tab runs");
-    expect([...shell.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["(plain shell)", "(plain shell)"]);
-    expect(screen.queryByLabelText("What a new Codex tab runs")).toBeNull();
-    await fireEvent.click(expand()[0]);
-    expect(screen.queryByLabelText("What a new Claude tab runs")).toBeNull();
+    expect(runs("Claude")[0]).toBe('claude --session-id "$PITWALL_TAB_ID"');
+    await fireEvent.input(field("Command"), { target: { value: "claude --model opus" } });
+    expect(runs("Claude")[0]).toBe('claude --session-id "$PITWALL_TAB_ID" --model opus');
+    await pick("Shell");
+    expect(runs("Shell")).toEqual(["(plain shell)", "(plain shell)"]);
+  });
+
+  describe("sandbox per profile", () => {
+    const runsIn = (name: string) =>
+      within(screen.getByRole("radiogroup", { name: "Runs in" })).getByRole<HTMLButtonElement>("radio", { name });
+
+    it("runs a profile in a Docker Sandbox with Pitwall along, showing the sbx command", async () => {
+      const { pick } = setup("sessions");
+      await pick("Codex");
+      expect(runsIn("This computer").getAttribute("aria-checked")).toBe("true");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      expect(runsIn("Docker Sandbox").getAttribute("aria-checked")).toBe("true");
+      const codes = () =>
+        [...screen.getByLabelText("What a new Codex tab runs").querySelectorAll("code")].map((c) => c.textContent);
+      expect(codes()).toEqual([
+        "sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro -- <Pitwall's MCP config>",
+        "sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro -- <Pitwall's MCP config> resume --last",
+      ]);
+      expect(screen.getByText(/Pitwall comes along/)).toBeTruthy();
+      // The agent's own MCP connection can be turned off; Pitwall's files stay.
+      await fireEvent.click(screen.getByLabelText("Connect Codex to Pitwall's MCP server"));
+      expect(codes()[0]).toBe("sbx run --name pitwall-<tab id> codex <folder> <Pitwall's files>:ro");
+      expect(document.querySelector(".plist li.on .boxed")).toBeTruthy();
+    });
+
+    it("brings nothing of Pitwall into the sandbox while its MCP server is off", async () => {
+      const { pick } = setup("sessions", (s) => (s.mcpServer = false));
+      await pick("Claude");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      expect(screen.getByText(/nothing of Pitwall goes into the sandbox/)).toBeTruthy();
+      const codes = [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
+      expect(codes[0]).toBe("sbx run --name pitwall-<tab id> claude <folder>");
+      expect(screen.getByLabelText<HTMLInputElement>("Connect Claude to Pitwall's MCP server").disabled).toBe(true);
+    });
+
+    it("explains what can't run in a sandbox", async () => {
+      const { pick } = setup("sessions");
+      await pick("pi");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      expect(screen.getByLabelText("What a new pi tab runs").textContent).toMatch(/can run claude, codex, opencode or a plain shell, not pi/);
+    });
+
+    it("adds and removes the agent's own allowed and blocked hosts, refusing bad ones", async () => {
+      const { pick, saveButton, settings, onclose } = setup("sessions");
+      await pick("Claude");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      const add = async (label: string, host: string) => {
+        const input = screen.getByLabelText<HTMLInputElement>(label);
+        input.value = host;
+        await fireEvent.keyDown(input, { key: "Enter" });
+      };
+      await add("Also allowed hosts", "registry.npmjs.org");
+      await add("Also allowed hosts", "192.168.1.10:1234");
+      await add("Also allowed hosts", "registry.npmjs.org"); // no duplicates
+      await add("Blocked hosts", "*.example.com");
+      await add("Blocked hosts", "--evil");
+      expect(screen.getByText("Not a host name or address: --evil")).toBeTruthy();
+      await fireEvent.click(screen.getByTitle("Remove 192.168.1.10:1234"));
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(settings.profile("claude")).toMatchObject({
+        sandbox: "sbx",
+        sandboxAllow: ["registry.npmjs.org"],
+        sandboxDeny: ["*.example.com"],
+      });
+    });
+
+    it("signs AWS for the sandbox as a chosen host profile", async () => {
+      const { pick, saveButton, settings, onclose } = setup("sessions");
+      await pick("Claude");
+      await fireEvent.click(runsIn("Docker Sandbox"));
+      const profile = await vi.waitFor(() => {
+        const s = screen.getByLabelText<HTMLSelectElement>("AWS profile");
+        expect([...s.options].map((o) => o.value)).toEqual(["", "bafu-agent-test", "DeveloperAccess-1"]);
+        return s;
+      });
+      [...profile.options].find((o) => o.value === "bafu-agent-test")!.selected = true;
+      const query = profile.querySelector.bind(profile);
+      vi.spyOn(profile, "querySelector").mockImplementation((q: string) => (q === ":checked" ? profile.selectedOptions[0] : query(q)));
+      await fireEvent.change(profile);
+      expect(screen.getByText("Set a region.")).toBeTruthy();
+      await fireEvent.input(screen.getByLabelText("AWS region"), { target: { value: "eu-central-2" } });
+      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain("signed on this computer as bafu-agent-test (eu-central-2)");
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(settings.profile("claude")).toMatchObject({ awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" });
+    });
+
+    it("forces agents into the sandbox when required, but not plain shells", async () => {
+      const { pick } = setup("sessions", (s) => (s.requireSandbox = true));
+      await pick("Codex");
+      expect(runsIn("This computer").disabled).toBe(true);
+      expect(runsIn("Docker Sandbox").getAttribute("aria-checked")).toBe("true");
+      await pick("Shell");
+      expect(runsIn("This computer").disabled).toBe(false);
+      expect(runsIn("This computer").getAttribute("aria-checked")).toBe("true");
+    });
+  });
+
+  describe("sandbox section", () => {
+    it("says how to install sbx when it's missing, and never installs it", async () => {
+      setup("sandbox");
+      await vi.waitFor(() => expect(screen.getByText(/Not installed/)).toBeTruthy());
+      expect(screen.getByText("brew trust docker/tap && brew install docker/tap/sbx")).toBeTruthy();
+      expect(screen.queryByLabelText("Current network rules")).toBeNull();
+    });
+
+    it("shows the installed version and sbx's global rules, and changes them through sbx", async () => {
+      sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.60.1" };
+      setup("sandbox");
+      await vi.waitFor(() => expect(screen.getByText(/Installed: sbx v0\.60\.1/)).toBeTruthy());
+      await vi.waitFor(() => expect(screen.getByLabelText("Current network rules").textContent).toBe("ALLOW  api.anthropic.com"));
+      const host = screen.getByLabelText<HTMLInputElement>("Host for a network rule");
+      await fireEvent.input(host, { target: { value: "192.168.1.10" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+      await vi.waitFor(() => expect(policyCalls).toHaveLength(1));
+      await fireEvent.input(host, { target: { value: "ads.example.com" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Block" }));
+      await fireEvent.input(host, { target: { value: "ads.example.com" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
+      await vi.waitFor(() => expect(policyCalls).toHaveLength(3));
+      expect(policyCalls).toEqual([
+        ["sandbox_policy_set", { allow: true, host: "192.168.1.10" }],
+        ["sandbox_policy_set", { allow: false, host: "ads.example.com" }],
+        ["sandbox_policy_remove", { host: "ads.example.com" }],
+      ]);
+      // Bad input never reaches sbx.
+      await fireEvent.input(host, { target: { value: "-x" } });
+      await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+      expect(screen.getByText("Not a host name or address: -x")).toBeTruthy();
+      expect(policyCalls).toHaveLength(3);
+    });
+
+    it("saves 'agents must run in a sandbox' and the MCP server switch", async () => {
+      const { settings, saveButton, onclose } = setup("sandbox");
+      const box = (text: string) => screen.getByText(text).closest("label")!.querySelector<HTMLInputElement>("input")!;
+      expect(box("Agents must run in a sandbox").checked).toBe(false);
+      expect(box("Pitwall's MCP server").checked).toBe(true);
+      await fireEvent.click(box("Agents must run in a sandbox"));
+      await fireEvent.click(box("Pitwall's MCP server"));
+      expect(screen.getByText(/Applies after a restart \(pending\)/)).toBeTruthy();
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(saved[0]).toMatchObject({ requireSandbox: true, mcpServer: false });
+      expect([settings.requireSandbox, settings.mcpServer]).toEqual([true, false]);
+    });
   });
 
   it("reorders profiles, keeping the ends fixed", async () => {
@@ -248,16 +405,16 @@ describe("SettingsDialog", () => {
   });
 
   it("adds a profile, blocking Save until it has a name, and trims fields", async () => {
-    const { settings, saveButton, names, onclose } = setup("sessions");
+    const { settings, saveButton, names, field, onclose } = setup("sessions");
     await fireEvent.click(screen.getByRole("button", { name: "+ Add profile" }));
     expect(names()).toHaveLength(6);
+    await vi.waitFor(() => expect(field("Profile name").value).toBe(""));
     expect(saveButton().disabled).toBe(true);
-    const name = screen.getAllByLabelText<HTMLInputElement>("Profile name")[5];
-    await fireEvent.input(name, { target: { value: "   " } });
+    await fireEvent.input(field("Profile name"), { target: { value: "   " } });
     expect(saveButton().disabled).toBe(true);
-    await fireEvent.input(name, { target: { value: " Aider " } });
-    await fireEvent.input(screen.getAllByLabelText("Command")[5], { target: { value: " aider  " } });
-    await fireEvent.input(screen.getAllByLabelText("Resume command")[5], { target: { value: " aider --restore " } });
+    await fireEvent.input(field("Profile name"), { target: { value: " Aider " } });
+    await fireEvent.input(field("Command"), { target: { value: " aider  " } });
+    await fireEvent.input(field("Resume command"), { target: { value: " aider --restore " } });
     expect(saveButton().disabled).toBe(false);
     await fireEvent.click(saveButton());
     await vi.waitFor(() => expect(onclose).toHaveBeenCalled());

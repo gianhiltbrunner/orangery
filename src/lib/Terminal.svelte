@@ -5,9 +5,10 @@
   import { FitAddon } from "@xterm/addon-fit";
   import { WebglAddon } from "@xterm/addon-webgl";
   import "@xterm/xterm/css/xterm.css";
-  import { ptyKill, ptyResize, ptySpawn, ptyWrite } from "./ipc";
+  import { ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare } from "./ipc";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
+  import { sandboxName } from "./session-store.svelte";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
   let {
@@ -17,6 +18,7 @@
     session,
     tabId,
     cwd,
+    sandbox = null,
     command = null,
     isShortcut = () => false,
     onoutput,
@@ -30,8 +32,19 @@
     fontSize: number;
     /** Session key, so agent tool calls map back to this tab. */
     session: number;
-    /** `$PITWALL_TAB_ID` in the shell. */
+    /** `$PITWALL_TAB_ID` in the shell; names the tab's sandbox. */
     tabId: string;
+    /** Run in a Docker Sandbox instead of a login shell (args already chosen for start or resume). */
+    sandbox?: {
+      agent: string;
+      args: string[];
+      allow?: string[];
+      deny?: string[];
+      inject?: boolean;
+      mcp?: boolean;
+      aws?: { profile: string; region: string } | null;
+      error?: string;
+    } | null;
     /** Folder to start in; null = home. */
     cwd: string | null;
     /** Typed into the shell once it starts, e.g. "claude". */
@@ -130,22 +143,67 @@
       perfTerminals.set(session, { term: t, ptyId: () => id });
       mark("term_start");
     }
-    ptySpawn(session, tabId, cwd, t.cols, t.rows, (bytes) => {
-      t.write(bytes);
-      onoutput?.();
-      if (perfOn) for (const tap of outputTaps) tap(session, bytes);
-    }).then(
-      (spawned) => {
-        if (disposed) return void ptyKill(spawned);
-        id = ptyId = spawned;
-        mark("pty_spawned");
-        // Catch up if the size changed while spawning.
-        ptyResize(spawned, t.cols, t.rows);
-        // The PTY buffers this until the shell reads its first line.
-        if (command) ptyWrite(spawned, `${command}\r`);
-      },
-      (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
-    );
+    if (sandbox?.error) {
+      t.write(`\x1b[31mCan't start in a sandbox: ${sandbox.error}\x1b[0m\r\n`);
+      return () => t.dispose();
+    }
+    const spec = sandbox
+      ? {
+          provider: "sbx" as const,
+          agent: sandbox.agent,
+          args: sandbox.args,
+          name: sandboxName(tabId),
+          allow: sandbox.allow ?? [],
+          deny: sandbox.deny ?? [],
+          inject: sandbox.inject ?? false,
+          mcp: sandbox.mcp ?? false,
+          aws: sandbox.aws ?? null,
+        }
+      : null;
+    if (spec && !cwd) {
+      t.write("\x1b[31mCan't start in a sandbox: open a folder first (the sandbox gets that folder only).\x1b[0m\r\n");
+      return () => t.dispose();
+    }
+    const spawn = () =>
+      ptySpawn(
+        session,
+        tabId,
+        cwd,
+        t.cols,
+        t.rows,
+        (bytes) => {
+          t.write(bytes);
+          onoutput?.();
+          if (perfOn) for (const tap of outputTaps) tap(session, bytes);
+        },
+        spec,
+      ).then(
+        (spawned) => {
+          if (disposed) return void ptyKill(spawned);
+          id = ptyId = spawned;
+          mark("pty_spawned");
+          // Catch up if the size changed while spawning.
+          ptyResize(spawned, t.cols, t.rows);
+          // The PTY buffers this until the shell reads its first line. A
+          // sandbox runs its agent itself: nothing to type.
+          if (command && !spec) ptyWrite(spawned, `${command}\r`);
+        },
+        (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
+      );
+
+    // Before attaching: the sandbox is created (with Pitwall's files) and
+    // gets its network rules; the terminal then attaches to it by name.
+    if (spec) {
+      t.write("\x1b[2mPreparing the sandbox…\x1b[0m\r\n");
+      sandboxPrepare(spec, cwd!).then(
+        () => {
+          if (!disposed) spawn();
+        },
+        (e) => t.write(`\x1b[31mCan't prepare the sandbox: ${e}\x1b[0m\r\n`),
+      );
+    } else {
+      spawn();
+    }
 
     const unlistenExit = listen<number>("pty-exit", (e) => {
       if (e.payload !== id) return;

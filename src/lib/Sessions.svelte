@@ -1,8 +1,13 @@
 <script lang="ts">
   import { ask } from "@tauri-apps/plugin-dialog";
   import type { Signal } from "./osc";
-  import { sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
+  import { sandboxName, sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import { sessionProfile, type Profile, type Settings } from "./settings.svelte";
+  import { sandboxRemove } from "./ipc";
+
+  /** What a new tab of `p` runs, under the current sandbox and MCP settings. */
+  const launchOpts = (p: Profile) =>
+    sessionProfile(p, { requireSandbox: settings.requireSandbox, mcp: settings.mcpServer && settings.mcpRunning });
   import AgentIcon from "./AgentIcon.svelte";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
@@ -40,19 +45,23 @@
   }
 
   export function add(profile: Profile) {
-    store.add(sessionProfile(profile), store.current);
+    store.add(launchOpts(profile), store.current);
     menuOpen = false;
   }
 
   async function close(s: Session) {
-    if (s.started && s.status !== "exited" && s.profile.command) {
-      const ok = await ask(`Close "${label(s)}"? ${s.profile.name} will be stopped.`, {
+    const sandboxed = !!s.profile.sandbox && !s.profile.sandbox.error;
+    if (s.started && s.status !== "exited" && (s.profile.command || sandboxed)) {
+      const what = sandboxed ? "will be stopped and its sandbox removed" : "will be stopped";
+      const ok = await ask(`Close "${label(s)}"? ${s.profile.name} ${what}.`, {
         title: "Close session",
         kind: "warning",
       });
       if (!ok) return;
     }
     store.remove(s.key);
+    // One sandbox per tab: it goes with the tab (its conversation can't come back anyway).
+    if (sandboxed) sandboxRemove(sandboxName(s.tabId)).catch(() => {});
   }
 
   function signal(key: number, sig: Signal) {
@@ -173,6 +182,7 @@
       >
         {#if i < 9}<span class="num" aria-hidden="true">{i + 1}</span>{/if}
         <span class="dot {s.started ? s.status : 'dormant'}"></span>
+        {#if s.profile.sandbox}<span class="boxed" title="Runs in a Docker Sandbox">sandbox</span>{/if}
         <AgentIcon profile={s.profile} />
         {#if editing === s.key}
           <input
@@ -244,7 +254,16 @@
          running. Creation order, so reordering tabs never moves a terminal. -->
     {#each panes as s (s.key)}
       {#if s.started}
-        <div class="pane" class:hidden={s.folder !== store.current || s.key !== store.active}>
+        <div
+          class="pane"
+          class:hidden={s.folder !== store.current || s.key !== store.active}
+          class:sandboxed={!!s.profile.sandbox}
+        >
+          {#if s.profile.sandbox}
+            <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxName(s.tabId)}: sees only this folder">
+              Docker Sandbox
+            </span>
+          {/if}
           <Terminal
             bind:this={terminals[s.key]}
             active={s.folder === store.current && s.key === store.active}
@@ -254,6 +273,18 @@
             tabId={s.tabId}
             cwd={s.folder}
             command={(s.resume && s.profile.resume) || s.profile.command || null}
+            sandbox={s.profile.sandbox
+              ? {
+                  agent: s.profile.sandbox.agent,
+                  args: s.resume ? s.profile.sandbox.resumeArgs : s.profile.sandbox.args,
+                  allow: s.profile.sandbox.allow,
+                  deny: s.profile.sandbox.deny,
+                  inject: s.profile.sandbox.inject,
+                  mcp: s.profile.sandbox.mcp,
+                  aws: s.profile.sandbox.aws,
+                  error: s.profile.sandbox.error,
+                }
+              : null}
             {isShortcut}
             onoutput={() => store.output(s.key, performance.now())}
             onsignal={(sig) => signal(s.key, sig)}
@@ -323,6 +354,15 @@
   .label {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .boxed {
+    padding: 0 4px;
+    color: var(--git-added);
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    font: calc(9px * var(--ui-scale)) var(--mono);
+    line-height: 1.4;
+    opacity: 0.9;
   }
   /* Position for the ⌘1–9 shortcut. */
   .num {
@@ -480,6 +520,24 @@
   .pane {
     position: absolute;
     inset: 0;
+  }
+  /* Sandboxed tabs: a green edge and a label, so it's clear where the agent runs. */
+  .pane.sandboxed {
+    border-top: 2px solid var(--git-added);
+  }
+  .sandbox-label {
+    position: absolute;
+    top: 4px;
+    right: 14px;
+    z-index: 1;
+    padding: 1px 6px;
+    color: var(--git-added);
+    background: var(--term-bg);
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    font-size: calc(10px * var(--ui-scale));
+    pointer-events: none;
+    opacity: 0.85;
   }
   /* Keep hidden terminals laid out so they keep their size and state. */
   .pane.hidden {

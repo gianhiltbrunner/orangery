@@ -8,6 +8,7 @@
     session: number;
     tabId: string;
     cwd: string | null;
+    sandbox?: { agent: string; args: string[]; error?: string } | null;
     command?: string | null;
     isShortcut?: (e: KeyboardEvent) => boolean;
     onoutput?: () => void;

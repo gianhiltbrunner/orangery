@@ -1,5 +1,7 @@
 mod agents;
 mod app_icon;
+mod aws;
+mod sandbox;
 pub mod cli;
 mod fs;
 mod git;
@@ -36,6 +38,9 @@ struct AppState {
     selections: Arc<Mutex<HashMap<String, mcp::Selection>>>,
     /// Reloads settings.json when the CLI (or a hand edit) changes it.
     settings_watcher: Mutex<Option<fs::Watcher>>,
+    /// AWS for sandboxes: signs their requests with host credentials.
+    aws: Arc<aws::Proxy>,
+    aws_port: OnceLock<u16>,
     /// Windows that still have to agree to quitting (unsaved edits ask first).
     quitting: Mutex<std::collections::HashSet<String>>,
     /// Files opened by `pitwall edit`, by edit id: they may be outside the
@@ -124,6 +129,36 @@ impl AppState {
         fs::write_text(&file, contents, expected).map_err(err)
     }
 
+    /// What a sandboxed tab gets from Pitwall, if it asks and the MCP server
+    /// runs (off: nothing at all). Its token is made once and kept in its folder.
+    fn injection(&self, spec: &sandbox::SandboxSpec) -> Option<sandbox::Injection> {
+        let agents = self.agents.get().filter(|_| spec.inject)?;
+        if !sandbox::valid_name(&spec.name) {
+            return None;
+        }
+        let dir = agents.sandbox_dir(sandbox::tab_id(&spec.name));
+        let token = std::fs::read_to_string(dir.join("token"))
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| mcp::is_token(t))
+            .unwrap_or_else(mcp::new_token);
+        // AWS: a placeholder key per tab (kept in its folder), registered with
+        // the signing proxy for this host profile.
+        let aws = spec.aws.as_ref().filter(|a| aws::valid_profile(&a.profile) && aws::valid_region(&a.region)).and_then(|a| {
+            let port = *self.aws_port.get()?;
+            let akid = std::fs::read_to_string(dir.join("aws-akid"))
+                .ok()
+                .map(|k| k.trim().to_owned())
+                .filter(|k| aws::is_akid(k))
+                .unwrap_or_else(aws::new_akid);
+            let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("aws-akid"), &akid));
+            let session = aws::Session { profile: a.profile.clone(), region: a.region.clone(), sandbox: spec.name.clone() };
+            self.aws.register(&akid, session);
+            Some((akid, port, a.region.clone()))
+        });
+        Some(sandbox::Injection { dir, port: agents.port(), token, mcp: spec.mcp, aws })
+    }
+
     /// Records PTY `id`'s MCP token and window, so [`Self::end_pty`] can
     /// revoke it and [`end_window`] can find it.
     fn track_token(&self, id: u32, token: String, window: &str) {
@@ -171,6 +206,11 @@ impl mcp::Host for AppHost {
         if sent.is_err() {
             self.edits.finish(id);
         }
+    }
+
+    fn request_access(&self, client: &mcp::Client, host: &str, reason: &str) {
+        let event = serde_json::json!({ "session": client.session, "sandbox": client.sandbox, "host": host, "reason": reason });
+        let _ = self.app.emit_to(client.window.as_str(), "agent-request-access", event);
     }
 
     fn status(&self, client: &mcp::Client, state: &str, message: Option<&str>) {
@@ -360,6 +400,69 @@ fn set_app_icon(app: tauri::AppHandle, light: bool) -> Result<(), String> {
     app.run_on_main_thread(move || app_icon::set(light)).map_err(err)
 }
 
+/// Which sandbox providers are installed (never installs anything).
+#[tauri::command]
+async fn sandbox_status() -> sandbox::Status {
+    tauri::async_runtime::spawn_blocking(sandbox::status).await.unwrap_or_default()
+}
+
+/// `sbx policy ls`: the global network rules, as sbx prints them.
+#[tauri::command]
+async fn sandbox_policy() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(sandbox::policy_list).await.map_err(err)?
+}
+
+/// Allows or denies a host for every sandbox (`sbx policy allow|deny network`).
+#[tauri::command]
+async fn sandbox_policy_set(allow: bool, host: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sandbox::policy_set(allow, &host, None)).await.map_err(err)?
+}
+
+/// Drops a global rule (`sbx policy rm network --resource`).
+#[tauri::command]
+async fn sandbox_policy_remove(host: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sandbox::policy_remove(&host)).await.map_err(err)?
+}
+
+/// Creates a tab's sandbox with its agent's own network rules, before the
+/// terminal attaches to it (see `sandbox::prepare`).
+#[tauri::command]
+async fn sandbox_prepare(state: State<'_, AppState>, spec: sandbox::SandboxSpec, cwd: String) -> Result<(), String> {
+    let inj = state.injection(&spec);
+    tauri::async_runtime::spawn_blocking(move || sandbox::prepare(&spec, Path::new(&cwd), inj.as_ref()))
+        .await
+        .map_err(err)?
+}
+
+/// The host's AWS profiles, for choosing which one signs a sandbox's requests.
+#[tauri::command]
+async fn aws_profiles() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(aws::list_profiles).await.map_err(err)?
+}
+
+/// The user allowed a sandboxed agent's request: `host` for that sandbox only.
+#[tauri::command]
+async fn sandbox_allow(name: String, host: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sandbox::policy_set(true, &host, Some(&name))).await.map_err(err)?
+}
+
+/// Removes a closed tab's sandbox, and the files Pitwall gave it.
+#[tauri::command]
+fn sandbox_remove(state: State<AppState>, name: String) -> Result<(), String> {
+    sandbox::remove(&name)?;
+    state.aws.unregister_sandbox(&name);
+    if let Some(agents) = state.agents.get() {
+        let _ = std::fs::remove_dir_all(agents.sandbox_dir(sandbox::tab_id(&name)));
+    }
+    Ok(())
+}
+
+/// Whether Pitwall's MCP server is running (it can be turned off).
+#[tauri::command]
+fn mcp_running(state: State<AppState>) -> bool {
+    state.agents.get().is_some()
+}
+
 /// The user is done with a file `pitwall edit` opened: a waiting
 /// `pitwall edit --wait` returns, and the preview loses access to the file.
 #[tauri::command]
@@ -389,22 +492,48 @@ fn pty_spawn(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    sandbox: Option<sandbox::SandboxSpec>,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
     let label = window.label().to_owned();
-    let token = state.mcp.register(mcp::Client { session, folder: cwd.clone(), window: label.clone() });
-    let mut env = match state.agents.get() {
-        Some(a) => a.session_env(&token).map_err(err)?,
-        None => vec![],
+    // Sandboxed: `sbx run …` instead of a login shell, and none of Pitwall's
+    // variables (its MCP server, CLI and editor are on the host, out of reach).
+    let client = mcp::Client { session, folder: cwd.clone(), window: label.clone(), sandbox: None };
+    let (argv, env, token) = match &sandbox {
+        Some(spec) => {
+            let sbx = sandbox::find_sbx(std::env::var_os("PATH"))
+                .ok_or("Docker Sandboxes (sbx) isn't installed. See Settings > Sandbox.")?;
+            let inj = state.injection(spec);
+            let client = mcp::Client { sandbox: Some(spec.name.clone()), ..client };
+            let argv = sandbox::sbx_argv_with(&sbx, spec, &cwd, inj.as_ref())?;
+            // The sandbox's token (from its folder) opens this session.
+            let token = match &inj {
+                Some(inj) => {
+                    state.mcp.register_with(&inj.token, client);
+                    inj.token.clone()
+                }
+                None => state.mcp.register(client),
+            };
+            (argv, vec![], token)
+        }
+        None => (pty::default_shell(), vec![], state.mcp.register(client)),
     };
-    if let Some(id) = tab_id.filter(|id| is_tab_id(id)) {
-        env.push(("PITWALL_TAB_ID".into(), id));
+    // Every PTY has a token, so its exit reaches its window; only host
+    // sessions get it in their environment.
+    let mut env = env;
+    if sandbox.is_none() {
+        if let Some(a) = state.agents.get() {
+            env = a.session_env(&token).map_err(err)?;
+        }
+        if let Some(id) = tab_id.filter(|id| is_tab_id(id)) {
+            env.push(("PITWALL_TAB_ID".into(), id));
+        }
     }
     let id_cell = Arc::new(OnceLock::<u32>::new());
     let exit_id = id_cell.clone();
     let spawned = state.ptys.spawn(
-            &pty::default_shell(),
+            &argv,
             &cwd,
             &env,
             cols,
@@ -601,9 +730,23 @@ pub fn run() {
                 selections: state.selections.clone(),
                 edits: state.edits.clone(),
             });
-            // Agents still work as plain terminals if the server can't start.
-            match mcp::serve(state.mcp.clone(), host) {
+            // Agents still work as plain terminals if the server can't start,
+            // or if the user turned it off (e.g. policies that allow local MCP
+            // servers only in a sandbox): then it isn't started at all.
+            let wanted = config_dir(app.handle())
+                .ok()
+                .and_then(|dir| settings::load(&dir, "settings").ok().flatten())
+                .is_none_or(|s| s["mcpServer"] != false);
+            let served = if wanted { mcp::serve(state.mcp.clone(), host) } else { Err(anyhow::anyhow!("turned off")) };
+            match served {
                 Ok(port) => {
+                    // The AWS signing proxy comes and goes with the MCP server.
+                    match aws::serve(state.aws.clone()) {
+                        Ok(p) => {
+                            let _ = state.aws_port.set(p);
+                        }
+                        Err(e) => eprintln!("pitwall: AWS proxy failed to start: {e}"),
+                    }
                     let dir = app.path().app_data_dir()?.join("agents");
                     let exe = std::env::current_exe()?;
                     let config = config_dir(app.handle()).map_err(anyhow::Error::msg)?;
@@ -614,7 +757,8 @@ pub fn run() {
                         Err(e) => eprintln!("pitwall: agent files unavailable: {e}"),
                     }
                 }
-                Err(e) => eprintln!("pitwall: MCP server failed to start: {e}"),
+                Err(e) if wanted => eprintln!("pitwall: MCP server failed to start: {e}"),
+                Err(_) => {}
             }
             let emitter = app.handle().clone();
             let watched = config_dir(app.handle())
@@ -653,6 +797,15 @@ pub fn run() {
             git_worktrees,
             edit_done,
             new_window,
+            sandbox_status,
+            sandbox_remove,
+            sandbox_policy,
+            sandbox_policy_set,
+            sandbox_policy_remove,
+            sandbox_prepare,
+            sandbox_allow,
+            aws_profiles,
+            mcp_running,
             set_app_icon,
             load_state,
             save_state,
@@ -834,8 +987,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let state = AppState::default();
         let _ = state.agents.set(agents::Agents::new(1, tmp.path(), Path::new("/app/Pitwall"), tmp.path()).unwrap());
-        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into() });
-        let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into(), window: "main".into() });
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into(), sandbox: None });
+        let other = state.mcp.register(mcp::Client { session: 2, folder: "/".into(), window: "main".into(), sandbox: None });
         let env = state.agents.get().unwrap().session_env(&token).unwrap();
         let config = PathBuf::from(&env.iter().find(|(k, _)| k == "PITWALL_MCP_CONFIG").unwrap().1);
         assert!(config.is_file());
@@ -856,7 +1009,7 @@ mod tests {
     fn end_all_revokes_every_token() {
         let state = AppState::default();
         let tokens: Vec<String> =
-            (1..=3).map(|i| state.mcp.register(mcp::Client { session: i, folder: "/".into(), window: "main".into() })).collect();
+            (1..=3).map(|i| state.mcp.register(mcp::Client { session: i, folder: "/".into(), window: "main".into(), sandbox: None })).collect();
         for (i, t) in tokens.iter().enumerate() {
             state.track_token(i as u32, t.clone(), "main");
         }
@@ -913,7 +1066,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let argv = ["/bin/sh".to_string(), "-c".into(), "exec sleep 60".into()];
         let id = state.ptys.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, move || tx.send(()).unwrap()).unwrap();
-        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into() });
+        let token = state.mcp.register(mcp::Client { session: 1, folder: "/".into(), window: "main".into(), sandbox: None });
         state.track_token(id, token.clone(), "main");
         end_all(&state);
         rx.recv_timeout(std::time::Duration::from_secs(10)).expect("shell ended");
@@ -948,7 +1101,7 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let argv = ["/bin/sh".to_string(), "-c".into(), "exec sleep 60".into()];
             let id = state.ptys.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, move || tx.send(()).unwrap()).unwrap();
-            let token = state.mcp.register(mcp::Client { session: id, folder: "/".into(), window: window.into() });
+            let token = state.mcp.register(mcp::Client { session: id, folder: "/".into(), window: window.into(), sandbox: None });
             state.track_token(id, token.clone(), window);
             (id, token, rx)
         };

@@ -40,6 +40,16 @@ Windows and Linux: build from source (below).
 
 Pitwall has no telemetry and makes no network calls of its own. The MCP server listens on 127.0.0.1 only, with a separate token for each session.
 
+## Sandboxed agents (Docker Sandboxes)
+
+Agents can run in a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Pitwall doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
+
+- **Per profile:** Settings → Sessions → a profile → *Runs in: Docker Sandbox*, with the agent's own allowed and blocked hosts. Claude, Codex, opencode and plain shells can run in one. Tabs show a *sandbox* badge and a green edge.
+- **Settings → Sandbox:** whether `sbx` is installed, **Agents must run in a sandbox** (agents never start on the host, plain shells still do), **Pitwall's MCP server** (turn it off where local MCP servers must run in a sandbox; it then isn't started at all), and `sbx`'s global network rules.
+- Each tab gets its own sandbox (`pitwall-<tab id>`), so a restored tab continues its own conversation; closing the tab removes it.
+- Pitwall comes along: a read-only folder in each sandbox holds a small `pitwall` script (`open`, `edit`, `selection`, `status`) that is also `$EDITOR`, plus the agent's MCP config. It reaches Pitwall through `sbx`'s proxy (`host.docker.internal`), with an allow rule for Pitwall's port on that sandbox only and a token per tab. Turning off **Pitwall's MCP server** turns all of this off.
+- **AWS without the secret in the sandbox:** pick a host AWS profile (ideally a dedicated, minimal role) on a sandboxed profile's page. The sandbox gets an AWS config that points at Pitwall and a placeholder key; Pitwall signs each request again on your computer with that profile's credentials (from `aws configure export-credentials`, so SSO and roles work) and forwards it to the real AWS endpoint, derived from the request's service and region only. Plain header secrets (GitHub, OpenAI, internal APIs) are what `sbx secret` already handles.
+
 ## CLI
 
 Every Pitwall session has a `pitwall` command on its `PATH`, so agents and scripts can drive the app from a shell (run `pitwall help`):
@@ -52,6 +62,9 @@ pitwall status attention "Allow edit?"  # report this session's state, e.g. from
 pitwall settings set theme nord         # theme, uiFont, uiScale, terminalFontSize, ... (`settings keys`)
 pitwall profile add --name Aider --command aider
 pitwall profile enable codex
+pitwall profile edit codex --sandbox sbx --allow-host registry.npmjs.org
+pitwall sandbox status                  # sbx installed? agents forced into sandboxes? MCP server on?
+pitwall sandbox allow 192.168.1.10      # sbx's global network rules: allow, block, remove, rules
 ```
 
 `open`, `edit`, `selection` and `status` work inside Pitwall sessions only (they use the session's token). Sessions set `EDITOR="pitwall edit --wait"`, so `git commit`, Claude Code's Ctrl+G and other programs that open an editor use Pitwall's; an `export EDITOR=…` in your shell config still wins. `settings` and `profile` edit the settings file with the same checks as the Settings dialog, and the running app picks changes up at once. A profile added from outside is announced in the app, since profiles are commands Pitwall runs. Outside a session the CLI is the app's executable itself (`/Applications/Pitwall.app/Contents/MacOS/Pitwall settings …`), and `$PITWALL_BIN` points to it inside one.

@@ -2,14 +2,18 @@
   import { onMount, untrack } from "svelte";
   import {
     FONT_SIZE,
+    isAgent,
     MCP_AGENTS,
     newId,
     sessionProfile,
+    validAwsRegion,
+    validHost,
     type Settings,
     type SettingsData,
     type UiFont,
   } from "./settings.svelte";
   import { THEMES, themeById } from "./themes";
+  import { awsProfiles, sandboxPolicy, sandboxPolicyRemove, sandboxPolicySet, sandboxStatus } from "./ipc";
   import AgentIcon from "./AgentIcon.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -19,14 +23,15 @@
     onclose,
   }: {
     settings: Settings;
-    initial?: "general" | "sessions" | "appearance" | "shortcuts";
+    initial?: "general" | "sessions" | "sandbox" | "appearance" | "shortcuts";
     onclose: () => void;
   } = $props();
 
-  type Section = "general" | "sessions" | "appearance" | "shortcuts";
+  type Section = "general" | "sessions" | "sandbox" | "appearance" | "shortcuts";
   const SECTIONS: { id: Section; label: string }[] = [
     { id: "general", label: "General" },
     { id: "sessions", label: "Sessions" },
+    { id: "sandbox", label: "Sandbox" },
     { id: "appearance", label: "Appearance" },
     { id: "shortcuts", label: "Shortcuts" },
   ];
@@ -86,12 +91,69 @@
     { group: "App", keys: [[`${mod},`, "Settings"]] },
   ];
 
-  /** Profiles whose full commands (with what Pitwall adds) are shown. */
-  let expanded = $state<Record<string, boolean>>({});
+
 
   // Edit a copy taken on open; nothing is saved until Save.
   let draft = $state<SettingsData>(untrack(() => settings.snapshot()));
   let section = $state<Section>(untrack(() => initial));
+
+  /** The profile whose page is shown under Sessions. */
+  let selectedId = $state<string | null>(null);
+  const current = $derived(draft.profiles.find((p) => p.id === selectedId) ?? draft.profiles[0]);
+  let hostError = $state<string | null>(null);
+  /** The host's AWS profiles; null when there are none (no CLI). */
+  let awsList = $state<string[] | null | undefined>(undefined);
+  $effect(() => {
+    if (section !== "sessions" || awsList !== undefined) return;
+    awsProfiles().then(
+      (l) => (awsList = l.length ? l : null),
+      () => (awsList = null),
+    );
+  });
+
+  // Sandbox: what's installed, and sbx's global network rules.
+  let sbx = $state<{ sbx: string | null; sbxVersion: string | null } | undefined>(undefined);
+  let policy = $state<string | null>(null);
+  let policyHost = $state("");
+  let policyBusy = $state(false);
+  let policyMessage = $state<string | null>(null);
+
+  $effect(() => {
+    if (section !== "sandbox" && section !== "sessions") return;
+    if (sbx === undefined) {
+      sandboxStatus().then(
+        (s) => {
+          sbx = s;
+          if (s.sbx) loadPolicy();
+        },
+        () => (sbx = { sbx: null, sbxVersion: null }),
+      );
+    }
+  });
+
+  function loadPolicy() {
+    sandboxPolicy().then(
+      (p) => (policy = p || "(no rules)"),
+      (e) => (policy = `Couldn't read the rules: ${e}`),
+    );
+  }
+
+  /** Allow, block or drop a global host rule through `sbx policy`. */
+  async function changePolicy(action: "allow" | "deny" | "remove") {
+    const host = policyHost.trim();
+    if (!validHost(host)) return void (policyMessage = `Not a host name or address: ${host || "(empty)"}`);
+    policyBusy = true;
+    try {
+      const out = action === "remove" ? await sandboxPolicyRemove(host) : await sandboxPolicySet(action === "allow", host);
+      policyMessage = out || "Done.";
+      policyHost = "";
+      loadPolicy();
+    } catch (e) {
+      policyMessage = String(e);
+    } finally {
+      policyBusy = false;
+    }
+  }
   let error = $state<string | null>(null);
   let saving = $state(false);
   let dialog: HTMLDialogElement;
@@ -111,7 +173,9 @@
   }
 
   function addProfile() {
-    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true, mcp: false });
+    selectedId = null;
+    queueMicrotask(() => (selectedId = draft.profiles.at(-1)?.id ?? null));
+    draft.profiles.push({ id: newId(), name: "", command: "", resume: "", enabled: true, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "" });
   }
 
   function removeProfile(i: number) {
@@ -194,103 +258,298 @@
         {:else if section === "sessions"}
           <h3>Session profiles</h3>
           <p class="help">
-            Each profile opens a terminal tab and types its command into your login shell, so your
-            PATH applies and you land back in the shell when it exits. Leave the command empty for a
-            plain shell. Tick <em>On</em> to show a profile in the + menu; the first enabled one
-            opens with {mod}T. Double-click a tab to rename it.
+            Each profile opens a terminal tab: by default its command is typed into your login shell,
+            so your PATH applies. Leave the command empty for a plain shell. Tick a profile to show it
+            in the + menu; the first one opens with {mod}T.
           </p>
-          <p class="help">
-            Tabs come back after a restart. The <em>resume</em> command runs instead of the command
-            for the first restored tab of that profile in each folder (e.g.
-            <code>codex resume --last</code>); empty means the command. Claude tabs each reopen their
-            own conversation: Pitwall gives every tab an id and adds it to <code>claude</code> and
-            <code>claude --resume</code>. Custom profiles can use the id as
-            <code>$PITWALL_TAB_ID</code>; a resume command using it runs for every tab.
-          </p>
-          <div class="grid">
-            <span class="head" title="Shown in the + menu">On</span>
-            <span></span>
-            <span class="head">Name</span>
-            <span class="head">Command</span>
-            <span class="head">Resume with</span>
-            <span class="head" title="Connect to Pitwall's MCP server (known agents)">MCP</span>
-            <span></span>
-            {#each draft.profiles as p, i (p.id)}
-              <input type="checkbox" bind:checked={p.enabled} aria-label="Enable {p.name || 'profile'}" />
-              <AgentIcon profile={p} size={16} />
-              <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
-              <input
-                class="mono"
-                bind:value={p.command}
-                placeholder="(plain shell)"
-                aria-label="Command"
-                spellcheck="false"
-                autocapitalize="off"
-                autocomplete="off"
-              />
-              <input
-                class="mono"
-                bind:value={p.resume}
-                placeholder="(same as command)"
-                aria-label="Resume command"
-                spellcheck="false"
-                autocapitalize="off"
-                autocomplete="off"
-              />
-              {#if MCP_AGENTS.includes(p.id)}
-                <input
-                  type="checkbox"
-                  class="mcp"
-                  bind:checked={p.mcp}
-                  aria-label="Connect {p.name || 'profile'} to Pitwall's MCP server"
-                  title="Lets {p.name || 'the agent'} read your preview selection and show you files"
-                />
-              {:else}
-                <span></span>
-              {/if}
-              <span class="actions">
-                <button
-                  type="button"
-                  class="expand"
-                  class:open={expanded[p.id]}
-                  title="Show what a new tab runs"
-                  aria-expanded={!!expanded[p.id]}
-                  aria-controls="runs-{p.id}"
-                  onclick={() => (expanded[p.id] = !expanded[p.id])}>›</button
-                >
-                <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
-                <button
-                  type="button"
-                  title="Move down"
-                  disabled={i === draft.profiles.length - 1}
-                  onclick={() => move(i, 1)}>↓</button
-                >
-                <button type="button" title="Remove" onclick={() => removeProfile(i)}>×</button>
-              </span>
-              {#if expanded[p.id]}
-                {@const run = sessionProfile(p)}
-                <dl class="runs" id="runs-{p.id}" aria-label="What a new {p.name || 'profile'} tab runs">
-                  <dt>Runs</dt>
-                  <dd><code>{run.command || "(plain shell)"}</code></dd>
-                  <dt>Resumes with</dt>
-                  <dd><code>{run.resume || run.command || "(plain shell)"}</code></dd>
+          <div class="profiles">
+            <ul class="plist" aria-label="Profiles">
+              {#each draft.profiles as p, i (p.id)}
+                <li class:on={p.id === current?.id}>
+                  <input type="checkbox" bind:checked={p.enabled} aria-label="Enable {p.name || 'profile'}" />
+                  <button type="button" class="pick" onclick={() => (selectedId = p.id)} aria-current={p.id === current?.id}>
+                    <AgentIcon profile={p} size={16} />
+                    <span class="pname">{p.name || "(unnamed)"}</span>
+                    {#if p.sandbox === "sbx" || (draft.requireSandbox && isAgent(p))}
+                      <span class="boxed" title="Runs in a Docker Sandbox">sandbox</span>
+                    {/if}
+                  </button>
+                  <span class="actions">
+                    <button type="button" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
+                    <button
+                      type="button"
+                      title="Move down"
+                      disabled={i === draft.profiles.length - 1}
+                      onclick={() => move(i, 1)}>↓</button
+                    >
+                    <button type="button" title="Remove" onclick={() => removeProfile(i)}>×</button>
+                  </span>
+                </li>
+              {/each}
+              <li><button type="button" class="add" onclick={addProfile}>+ Add profile</button></li>
+            </ul>
+            {#if current}
+              {@const p = current}
+              {@const forced = draft.requireSandbox && isAgent(p)}
+              {@const boxed = p.sandbox === "sbx" || forced}
+              {@const run = sessionProfile(p, { requireSandbox: draft.requireSandbox, mcp: draft.mcpServer })}
+              <section class="detail" aria-label="{p.name || 'Profile'} settings">
+                <label class="field">
+                  <span>Name</span>
+                  <input bind:value={p.name} placeholder="e.g. Codex" aria-label="Profile name" />
+                </label>
+                <label class="field">
+                  <span>Command</span>
+                  <input
+                    class="mono"
+                    bind:value={p.command}
+                    placeholder="(plain shell)"
+                    aria-label="Command"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                  />
+                </label>
+                <label class="field">
+                  <span>Resume with</span>
+                  <input
+                    class="mono"
+                    bind:value={p.resume}
+                    placeholder="(same as command)"
+                    aria-label="Resume command"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                  />
+                </label>
+                <p class="help small">
+                  Runs instead of the command when a tab comes back after a restart (e.g.
+                  <code>codex resume --last</code>). Claude tabs each reopen their own conversation.
+                </p>
+
+                <div class="field">
+                  <span>Runs in</span>
+                  <div class="segmented" role="radiogroup" aria-label="Runs in">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!boxed}
+                      class:on={!boxed}
+                      disabled={forced}
+                      title={forced ? "Agents must run in a sandbox (Settings > Sandbox)" : ""}
+                      onclick={() => (p.sandbox = "host")}>This computer</button
+                    >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={boxed}
+                      class:on={boxed}
+                      onclick={() => (p.sandbox = "sbx")}>Docker Sandbox</button
+                    >
+                  </div>
+                </div>
+                {#if boxed}
+                  <p class="help small">
+                    A microVM that sees only the session's folder (<a href="#sandbox" onclick={(e) => (e.preventDefault(), (section = "sandbox"))}>sbx</a>,
+                    installed separately).
+                    {#if draft.mcpServer}
+                      Pitwall comes along: <code>$EDITOR</code> and a <code>pitwall</code> command (open,
+                      edit, selection, status), from a read-only folder, plus an allow rule for Pitwall's
+                      port on this sandbox only.
+                    {:else}
+                      Pitwall's MCP server is off, so nothing of Pitwall goes into the sandbox.
+                    {/if}
+                    {#if forced}Required: agents must run in a sandbox.{/if}
+                  </p>
+                  {#each [{ key: "sandboxAllow", label: "Also allowed hosts", hint: "e.g. registry.npmjs.org, 192.168.1.10:1234" }, { key: "sandboxDeny", label: "Blocked hosts", hint: "e.g. *.example.com" }] as list (list.key)}
+                    {@const hosts = p[list.key as "sandboxAllow" | "sandboxDeny"]}
+                    <div class="field top">
+                      <span>{list.label}</span>
+                      <div class="hosts">
+                        {#each hosts as h, j (h)}
+                          <span class="chip">
+                            <code>{h}</code>
+                            <button type="button" title="Remove {h}" onclick={() => hosts.splice(j, 1)}>×</button>
+                          </span>
+                        {/each}
+                        <input
+                          class="mono"
+                          placeholder={list.hint}
+                          aria-label={list.label}
+                          spellcheck="false"
+                          autocapitalize="off"
+                          autocomplete="off"
+                          onkeydown={(e) => {
+                            if (e.key !== "Enter") return;
+                            e.preventDefault();
+                            const input = e.currentTarget;
+                            const host = input.value.trim();
+                            if (!validHost(host)) return void (hostError = `Not a host name or address: ${host}`);
+                            if (!hosts.includes(host)) hosts.push(host);
+                            input.value = "";
+                            hostError = null;
+                          }}
+                        />
+                      </div>
+                    </div>
+                  {/each}
+                  {#if hostError}<p class="error small">{hostError}</p>{/if}
+                  <div class="field">
+                    <span>AWS</span>
+                    <div class="aws">
+                      <select bind:value={p.awsProfile} aria-label="AWS profile" disabled={!draft.mcpServer}>
+                        <option value="">Off</option>
+                        {#each awsList ?? [] as name (name)}<option value={name}>{name}</option>{/each}
+                        {#if p.awsProfile && !(awsList ?? []).includes(p.awsProfile)}
+                          <option value={p.awsProfile}>{p.awsProfile}</option>
+                        {/if}
+                      </select>
+                      {#if p.awsProfile}
+                        <input
+                          class="mono region"
+                          bind:value={p.awsRegion}
+                          placeholder="eu-central-1"
+                          aria-label="AWS region"
+                          spellcheck="false"
+                          autocapitalize="off"
+                          autocomplete="off"
+                        />
+                      {/if}
+                    </div>
+                  </div>
+                  <p class="help small">
+                    {#if !draft.mcpServer}
+                      AWS goes through Pitwall's server, which is off.
+                    {:else if awsList === null}
+                      No AWS profiles found (the aws CLI isn't installed or has none).
+                    {:else}
+                      Requests are signed on this computer with this profile's credentials (SSO and roles
+                      work); the sandbox only gets a placeholder key. Use a dedicated, minimal role.
+                      {#if p.awsProfile && !validAwsRegion(p.awsRegion)}<span class="error">Set a region.</span>{/if}
+                    {/if}
+                  </p>
+                  <p class="help small">
+                    For this agent's sandboxes, on top of the global rules under Sandbox. Press Enter to add.
+                  </p>
+                {/if}
+                {#if boxed ? MCP_AGENTS.includes(p.id) && p.id !== "pi" : MCP_AGENTS.includes(p.id)}
+                  <label class="field check">
+                    <span>MCP</span>
+                    <input
+                      type="checkbox"
+                      bind:checked={p.mcp}
+                      disabled={!draft.mcpServer}
+                      aria-label="Connect {p.name || 'profile'} to Pitwall's MCP server"
+                    />
+                    <span class="muted">
+                      {draft.mcpServer
+                        ? "Lets it read your preview selection and show you files"
+                        : "Pitwall's MCP server is off (Settings > Sandbox)"}
+                    </span>
+                  </label>
+                {/if}
+
+                <dl class="runs" aria-label="What a new {p.name || 'profile'} tab runs">
+                  {#if run.sandbox?.error}
+                    <dt>Can't run</dt>
+                    <dd class="error">{run.sandbox.error}</dd>
+                  {:else if run.sandbox}
+                    {@const extra = run.sandbox.mcp ? ["<Pitwall's MCP config>"] : []}
+                    {#if run.sandbox.aws}
+                      <dt>AWS</dt>
+                      <dd>signed on this computer as <code>{run.sandbox.aws.profile}</code> ({run.sandbox.aws.region})</dd>
+                    {/if}
+                    {@const argv = (args: string[]) =>
+                      [
+                        "sbx run --name pitwall-<tab id>",
+                        run.sandbox!.agent,
+                        "<folder>",
+                        ...(run.sandbox!.inject ? ["<Pitwall's files>:ro"] : []),
+                        ...(extra.length || args.length ? ["--", ...extra, ...args] : []),
+                      ].join(" ")}
+                    <dt>Runs</dt>
+                    <dd><code>{argv(run.sandbox.args)}</code></dd>
+                    <dt>Resumes with</dt>
+                    <dd><code>{argv(run.sandbox.resumeArgs)}</code></dd>
+                  {:else}
+                    <dt>Runs</dt>
+                    <dd><code>{run.command || "(plain shell)"}</code></dd>
+                    <dt>Resumes with</dt>
+                    <dd><code>{run.resume || run.command || "(plain shell)"}</code></dd>
+                  {/if}
                 </dl>
-              {/if}
-            {/each}
+              </section>
+            {/if}
           </div>
-          <button type="button" class="add" onclick={addProfile}>+ Add profile</button>
-          <p class="help note">
-            <strong>›</strong> shows the full command a new tab runs, with what Pitwall adds:
-            <code>$PITWALL_TAB_ID</code> is the tab's own id, the other <code>$PITWALL_…</code> variables
-            connect to the MCP server.
-          </p>
-          <p class="help note">
+          <p class="help mcpnote">
             <strong>MCP</strong> lets an agent read what you selected in the preview and show you files.
             Pitwall runs the server itself, on 127.0.0.1 with a separate token per tab. For other
-            agents, point their MCP settings at <code>$PITWALL_MCP_URL</code> (Streamable HTTP, header
-            <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>), or pass the ready-made config file
-            <code>$PITWALL_MCP_CONFIG</code>. Every session has these variables.
+            agents on this computer, point their MCP settings at <code>$PITWALL_MCP_URL</code>
+            (Streamable HTTP, header <code>Authorization: Bearer $PITWALL_MCP_TOKEN</code>), or pass
+            the ready-made config file <code>$PITWALL_MCP_CONFIG</code>. Every session has these
+            variables.
           </p>
+        {:else if section === "sandbox"}
+          <h3>Sandbox</h3>
+          <p class="help">
+            Agents can run in a Docker Sandbox: a microVM per tab that sees only the session's folder,
+            with network access set by rules. Pitwall doesn't ship it: install <code>sbx</code> from
+            Docker and sign in once with <code>sbx login</code>. Docker Desktop isn't needed.
+          </p>
+          <div class="row">
+            <span>Docker Sandboxes</span>
+            {#if sbx === undefined}
+              <span class="muted">Checking…</span>
+            {:else if sbx.sbx}
+              <span>Installed{sbx.sbxVersion ? `: ${sbx.sbxVersion}` : ""} <span class="muted">({sbx.sbx})</span></span>
+            {:else}
+              <span class="muted">
+                Not installed. macOS: <code>brew trust docker/tap &amp;&amp; brew install docker/tap/sbx</code> ·
+                Windows: <code>winget install -h Docker.sbx</code> · Ubuntu: <code>sudo apt install docker-sbx</code>
+              </span>
+            {/if}
+          </div>
+          <label class="row check">
+            <span>Agents must run in a sandbox</span>
+            <input type="checkbox" bind:checked={draft.requireSandbox} />
+            <span class="muted">Claude, Codex, opencode and other agents never start on this computer; plain shells still do</span>
+          </label>
+          <label class="row check">
+            <span>Pitwall's MCP server</span>
+            <input type="checkbox" bind:checked={draft.mcpServer} />
+            <span class="muted">
+              Lets agents read your selection and show you files (127.0.0.1, a token per tab), and brings
+              <code>$EDITOR</code> and the <code>pitwall</code> command into sandboxes. Off: none of it, here
+              or in any sandbox (for policies that allow local MCP servers only in a sandbox). Applies
+              after a restart{settings.mcpRunning !== draft.mcpServer ? " (pending)" : ""}.
+            </span>
+          </label>
+
+          <h3 class="sub">Network rules for all sandboxes</h3>
+          <p class="help">
+            sbx's own policy (<code>sbx policy</code>), shared by every sandbox and applied right away,
+            outside Save. Agents can add their own on their profile page.
+          </p>
+          {#if sbx?.sbx}
+            <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
+            <div class="row">
+              <input
+                class="mono"
+                bind:value={policyHost}
+                placeholder="host, e.g. 192.168.1.10 or *.npmjs.org"
+                aria-label="Host for a network rule"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+              />
+              <button type="button" disabled={policyBusy} onclick={() => changePolicy("allow")}>Allow</button>
+              <button type="button" disabled={policyBusy} onclick={() => changePolicy("deny")}>Block</button>
+              <button type="button" disabled={policyBusy} onclick={() => changePolicy("remove")}>Remove rule</button>
+            </div>
+            {#if policyMessage}<p class="help small">{policyMessage}</p>{/if}
+          {:else}
+            <p class="help">Install sbx to see and change its rules.</p>
+          {/if}
         {:else if section === "shortcuts"}
           <h3>Shortcuts</h3>
           {#each SHORTCUTS as g (g.group)}
@@ -556,22 +815,145 @@
   .row.check > span {
     width: auto;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: auto auto 110px 1fr 1fr auto auto;
-    gap: 6px 8px;
-    align-items: center;
-  }
-  .mcp {
-    justify-self: center;
-  }
-  .note {
+  .mcpnote {
     margin-top: 16px;
     font-size: calc(12px * var(--ui-scale));
   }
-  .head {
+  .profiles {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .plist {
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .plist li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+  .plist li.on {
+    background: var(--selected);
+  }
+  .plist .pick {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    padding: 4px 2px;
+    border: 0;
+    background: none;
+    text-align: left;
+  }
+  .plist .pname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plist .actions {
+    opacity: 0.6;
+  }
+  .plist li:hover .actions,
+  .plist li.on .actions {
+    opacity: 1;
+  }
+  .plist .actions button {
+    width: 20px;
+    padding: 1px 0;
+    background: none;
+    border: 0;
+  }
+  .plist .add {
+    margin: 4px 0 0;
+    border: 0;
+    background: none;
+    color: var(--link);
+  }
+  .boxed {
+    padding: 0 4px;
+    color: var(--git-added);
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    font: calc(10px * var(--ui-scale)) var(--mono);
+  }
+  .detail {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .field {
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    gap: 8px;
+    align-items: center;
+  }
+  .field.top {
+    align-items: start;
+  }
+  .field.check {
+    grid-template-columns: 110px auto 1fr;
+  }
+  .field > span:first-child {
     color: var(--muted);
+  }
+  .aws {
+    display: flex;
+    gap: 6px;
+  }
+  .aws .region {
+    width: 130px;
+  }
+  .hosts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  .hosts input {
+    flex: 1;
+    min-width: 160px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 2px 1px 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .chip button {
+    padding: 0 4px;
+    border: 0;
+    background: none;
+  }
+  .small {
+    margin: -2px 0 2px 118px;
     font-size: calc(12px * var(--ui-scale));
+  }
+  .error {
+    color: var(--git-deleted);
+  }
+  .policy {
+    max-height: 160px;
+    overflow: auto;
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: calc(12px * var(--ui-scale)) var(--mono);
+    white-space: pre-wrap;
   }
   input:not([type="checkbox"]),
   select {
@@ -610,12 +992,6 @@
   .actions button {
     width: 26px;
     padding: 3px 0;
-  }
-  .expand {
-    transition: transform 0.1s;
-  }
-  .expand.open {
-    transform: rotate(90deg);
   }
   .runs {
     grid-column: 3 / -1;

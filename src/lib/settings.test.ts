@@ -4,6 +4,9 @@ import {
   DEFAULTS,
   launch,
   resumesTab,
+  sandboxRun,
+  splitCommand,
+  validHost,
   MCP_AGENTS,
   normalize,
   sessionProfile,
@@ -35,7 +38,19 @@ describe("settings", () => {
       terminalFontSize: 99,
     });
     // A custom profile (id "x") has no MCP toggle.
-    expect(s.profiles[0]).toEqual({ id: "x", name: "Codex", command: "codex", resume: "", enabled: false, mcp: false });
+    expect(s.profiles[0]).toEqual({
+      id: "x",
+      name: "Codex",
+      command: "codex",
+      resume: "",
+      enabled: false,
+      mcp: false,
+      sandbox: "host",
+      sandboxAllow: [],
+      sandboxDeny: [],
+      awsProfile: "",
+      awsRegion: "",
+    });
     // Built-ins added since: offered once. Claude and Shell were seen before, so not re-added.
     expect(s.profiles.map((p) => p.id)).toEqual(["x", "codex", "opencode", "pi"]);
     expect(s.startup).toBeNull();
@@ -295,6 +310,11 @@ describe("settings", () => {
       resume,
       enabled: true,
       mcp,
+      sandbox: "host",
+      sandboxAllow: [],
+      sandboxDeny: [],
+      awsProfile: "",
+      awsRegion: "",
     });
 
     it.each([
@@ -370,5 +390,148 @@ describe("settings", () => {
   it("leaves customised built-ins alone", () => {
     const s = normalize({ profiles: [{ id: "claude", name: "Claude", command: "claude --model opus", resume: "" }] });
     expect(s.profiles[0].command).toBe("claude --model opus");
+  });
+
+  describe("Docker Sandbox", () => {
+    const p = (command: string, resume = "", extra: Partial<Profile> = {}): Profile => ({
+      id: "x",
+      name: "X",
+      command,
+      resume,
+      enabled: true,
+      mcp: false,
+      sandbox: "sbx",
+      sandboxAllow: [],
+      sandboxDeny: [],
+      awsProfile: "",
+      awsRegion: "",
+      ...extra,
+    });
+
+    it.each([
+      ["claude", ["claude"]],
+      ["  codex   -m  gpt  ", ["codex", "-m", "gpt"]],
+      ['claude --append-system-prompt "be brief"', ["claude", "--append-system-prompt", "be brief"]],
+      ["opencode 'a b' c\\ d", ["opencode", "a b", "c d"]],
+      ['claude ""', ["claude", ""]],
+      ["", []],
+    ])("splits %j into its words", (command, words) => {
+      expect(splitCommand(command)).toEqual(words);
+    });
+
+    it.each(["claude && rm -rf ~", "claude | tee", "claude; ls", "claude > out", "claude $HOME", "claude `id`", "claude $(id)", 'claude "open', "claude *"])(
+      "refuses shell syntax in %j",
+      (command) => {
+        expect(splitCommand(command)).toBeNull();
+      },
+    );
+
+    it("runs agents with their arguments, and resumes with --continue in the tab's own sandbox", () => {
+      expect(sandboxRun(p("claude --model opus", "claude --resume"))).toEqual({
+        provider: "sbx",
+        agent: "claude",
+        args: ["--model", "opus"],
+        resumeArgs: ["--continue"],
+        allow: [],
+        deny: [],
+      });
+      expect(sandboxRun(p("codex", "codex resume --last || codex"))).toMatchObject({ agent: "codex", resumeArgs: ["resume", "--last"] });
+      expect(sandboxRun(p("opencode"))).toMatchObject({ agent: "opencode", args: [], resumeArgs: [] });
+      expect(sandboxRun(p(""))).toMatchObject({ agent: "shell", args: [] });
+    });
+
+    it("carries the agent's own network rules", () => {
+      const run = sandboxRun(p("claude", "", { sandboxAllow: ["registry.npmjs.org"], sandboxDeny: ["*.example.com"] }));
+      expect([run.allow, run.deny]).toEqual([["registry.npmjs.org"], ["*.example.com"]]);
+    });
+
+    it.each([
+      ["pi", "", /not pi/],
+      ["aider --yes", "", /not aider/],
+      ["claude && x", "", /Shell syntax/],
+      ["claude", "codex resume", /must start with claude/],
+    ])("explains why %j can't run in a sandbox", (command, resume, why) => {
+      expect(sandboxRun(p(command, resume)).error).toMatch(why);
+    });
+
+    it("sessionProfile: sandboxed profiles get an sbx run, with Pitwall along while its server runs", () => {
+      const claude = BUILTIN_PROFILES.find((b) => b.id === "claude")!;
+      const run = sessionProfile({ ...claude, sandbox: "sbx" });
+      expect(run.sandbox).toMatchObject({ agent: "claude", args: [], inject: true, mcp: true });
+      expect(run.command).toBe("claude");
+      // The agent's toggle off: Pitwall still comes along, the agent isn't connected.
+      expect(sessionProfile({ ...claude, sandbox: "sbx", mcp: false }).sandbox).toMatchObject({ inject: true, mcp: false });
+      // The server off: nothing of Pitwall goes in.
+      expect(sessionProfile({ ...claude, sandbox: "sbx" }, { mcp: false }).sandbox).toMatchObject({ inject: false, mcp: false });
+      // A plain shell gets the editor and CLI, no agent to connect.
+      const shell = BUILTIN_PROFILES.find((b) => b.id === "shell")!;
+      expect(sessionProfile({ ...shell, sandbox: "sbx" }).sandbox).toMatchObject({ agent: "shell", inject: true, mcp: false });
+      expect(sessionProfile(claude).sandbox).toBeUndefined();
+      expect(sessionProfile(claude).command).toBe(CLAUDE_RUN);
+    });
+
+    it("brings AWS along as the chosen host profile, only with Pitwall's server on", () => {
+      const claude = { ...BUILTIN_PROFILES.find((b) => b.id === "claude")!, sandbox: "sbx" as const };
+      const withAws = { ...claude, awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" };
+      expect(sessionProfile(withAws).sandbox?.aws).toEqual({ profile: "bafu-agent-test", region: "eu-central-2" });
+      expect(sessionProfile(withAws, { mcp: false }).sandbox?.aws).toBeNull();
+      expect(sessionProfile({ ...withAws, awsRegion: "" }).sandbox?.aws).toBeNull();
+      expect(sessionProfile(claude).sandbox?.aws).toBeNull();
+    });
+
+    it("keeps valid AWS settings and drops bad ones", () => {
+      const s = normalize({
+        profiles: [
+          { id: "a", name: "A", command: "claude", awsProfile: "dev-role", awsRegion: "eu-west-1" },
+          { id: "b", name: "B", command: "claude", awsProfile: "--debug", awsRegion: "EU WEST" },
+        ],
+      });
+      expect([s.profiles[0].awsProfile, s.profiles[0].awsRegion]).toEqual(["dev-role", "eu-west-1"]);
+      expect([s.profiles[1].awsProfile, s.profiles[1].awsRegion]).toEqual(["", ""]);
+    });
+
+    it("requireSandbox puts agents (not plain shells) in a sandbox", () => {
+      const shell = BUILTIN_PROFILES.find((b) => b.id === "shell")!;
+      for (const id of ["claude", "codex", "opencode", "pi"]) {
+        const agent = BUILTIN_PROFILES.find((b) => b.id === id)!;
+        expect(sessionProfile(agent, { requireSandbox: true }).sandbox, id).toBeDefined();
+      }
+      expect(sessionProfile(shell, { requireSandbox: true }).sandbox).toBeUndefined();
+      // A custom profile that starts an agent counts too.
+      expect(sessionProfile(p("claude --model x", "", { sandbox: "host", id: "mine" }), { requireSandbox: true }).sandbox).toBeDefined();
+      expect(sessionProfile(p("npm run dev", "", { sandbox: "host", id: "dev" }), { requireSandbox: true }).sandbox).toBeUndefined();
+    });
+
+    it("mcp: false leaves the MCP flags off even where the toggle is on", () => {
+      const claude = BUILTIN_PROFILES.find((b) => b.id === "claude")!;
+      expect(sessionProfile(claude, { mcp: false }).command).toBe('claude --session-id "$PITWALL_TAB_ID"');
+    });
+
+    it.each(["api.anthropic.com", "*.npmjs.org", "192.168.1.10", "192.168.1.10:1234", "localhost", "[::1]", "[::1]:8080"])(
+      "accepts the host %j",
+      (h) => expect(validHost(h)).toBe(true),
+    );
+
+    it.each(["", "-rm", "--all", "a b", "a;b", "$(x)", "a/b", ".x", "x.", "a..b", "*", "*.", "x:", "x:abc", "x:123456", "[]", "[zz]", "[::1", "::1", "a:1:2", "*.*.x"])(
+      "refuses the host %j (same rules as Rust)",
+      (h) => expect(validHost(h)).toBe(false),
+    );
+
+    it("keeps valid, distinct saved hosts and the sandbox choice", () => {
+      const s = normalize({
+        profiles: [
+          { id: "claude", name: "Claude", command: "claude", resume: "claude --resume", sandbox: "sbx", sandboxAllow: ["a.com", "a.com", "--x", 3], sandboxDeny: "nope" },
+          { id: "x", name: "X", command: "x", sandbox: "vm" },
+        ],
+      });
+      expect(s.profiles[0]).toMatchObject({ sandbox: "sbx", sandboxAllow: ["a.com"], sandboxDeny: [] });
+      expect(s.profiles[1].sandbox).toBe("host");
+    });
+
+    it("loads requireSandbox (off by default) and mcpServer (on by default)", () => {
+      expect(normalize({})).toMatchObject({ requireSandbox: false, mcpServer: true });
+      expect(normalize({ requireSandbox: true, mcpServer: false })).toMatchObject({ requireSandbox: true, mcpServer: false });
+      expect(normalize({ requireSandbox: "yes", mcpServer: 0 })).toMatchObject({ requireSandbox: false, mcpServer: true });
+    });
   });
 });

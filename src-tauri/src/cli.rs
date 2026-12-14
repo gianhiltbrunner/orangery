@@ -31,7 +31,7 @@ pub const FONT_SIZE: (i64, i64) = (9, 24);
 /// Built-in profile ids, as `BUILTIN_PROFILES` in src/lib/settings.svelte.ts.
 pub const BUILTIN_PROFILES: &[&str] = &["claude", "codex", "opencode", "pi", "shell"];
 
-const COMMANDS: &[&str] = &["open", "edit", "selection", "status", "settings", "profile", "help"];
+const COMMANDS: &[&str] = &["open", "edit", "selection", "status", "settings", "profile", "sandbox", "help"];
 
 const HELP: &str = "\
 Usage: pitwall <command> [args]
@@ -47,13 +47,29 @@ Settings (applied to the running app at once):
   settings [get [key]]               Print all settings, or one
   settings set <key> <value>         Change one: theme, uiFont, uiScale,
                                      terminalFontSize, editorVim,
-                                     notifications, reopenLastFolder, startup
+                                     notifications, reopenLastFolder, startup,
+                                     requireSandbox, mcpServer
   settings keys                      List keys and allowed values
   settings path                      Print the settings file's path
   profile list [--json]              List session profiles
-  profile add --name <n> --command <c> [--resume <c>] [--disabled]
+  profile add --name <n> --command <c> [--resume <c>] [--disabled] [--sandbox host|sbx]
   profile edit <id> [--name <n>] [--command <c>] [--resume <c>] [--mcp on|off]
+                    [--sandbox host|sbx] [--allow-host <h>] [--deny-host <h>]
+                    [--unlist-host <h>]     (host flags repeat; they're this
+                                            agent's own sandbox network rules)
+                    [--aws-profile <name>|off] [--aws-region <region>]
+                                           (AWS in its sandbox, signed on this
+                                            computer as that host profile; the
+                                            secret never enters the sandbox)
   profile enable|disable|remove <id>
+
+Sandbox (Docker Sandboxes' sbx, installed separately; Pitwall never installs it):
+  sandbox status [--json]            Is sbx installed, are agents forced into it,
+                                     is Pitwall's MCP server on
+  sandbox rules                      sbx's global network rules (sbx policy ls)
+  sandbox allow|block <host>         Allow / block a host for every sandbox
+  sandbox remove <host>              Drop a global rule
+  Hosts: a domain (*.wildcard ok), an IPv4 address or [v6], optionally :port.
 
   help, --help                       This text
   --version                          Print the version
@@ -176,6 +192,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         Some("status") => status(rest, env),
         Some("settings") => settings(rest, env, out),
         Some("profile") => profile(rest, env, out),
+        Some("sandbox") => sandbox_cmd(rest, env, out),
         Some(other) => usage(format!("unknown command {other:?}")),
     }
 }
@@ -376,6 +393,8 @@ const KEYS: &[(&str, &str)] = &[
     ("uiScale", "interface text size in percent, 80-150"),
     ("terminalFontSize", "terminal font size in px, 9-24"),
     ("editorVim", "vim keys in the editor and preview: true or false"),
+    ("requireSandbox", "agents only in a Docker Sandbox, never on this computer: true or false"),
+    ("mcpServer", "run Pitwall's MCP server for agents: true or false (applies at the next start)"),
     ("notifications", "true or false"),
     ("reopenLastFolder", "true or false"),
     ("startup", "profile id to open on start, or none"),
@@ -455,7 +474,7 @@ fn parse_setting(key: &str, raw: &str, profile_ids: &[String]) -> Result<Value> 
         "uiFont" => one_of(UI_FONTS),
         "uiScale" => int(UI_SCALE),
         "terminalFontSize" => int(FONT_SIZE),
-        "notifications" | "reopenLastFolder" | "editorVim" => match raw {
+        "notifications" | "reopenLastFolder" | "editorVim" | "requireSandbox" | "mcpServer" => match raw {
             "true" | "on" | "yes" => Ok(json!(true)),
             "false" | "off" | "no" => Ok(json!(false)),
             _ => usage(format!("{key} must be true or false, not {raw:?}")),
@@ -508,13 +527,17 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                 let on = if p["enabled"] == true { "on " } else { "off" };
                 let start = if startup.as_deref() == Some(id) { " (opens on start)" } else { "" };
                 let command = p["command"].as_str().filter(|c| !c.is_empty()).unwrap_or("(shell)");
-                let mcp = if p["mcp"] == true { " [mcp]" } else { "" };
-                text.push_str(&format!("{on}  {id:<12} {:<12} {command}{mcp}{start}\n", p["name"].as_str().unwrap_or("")));
+                let mcp = if p["mcp"] == true && p["sandbox"] != "sbx" { " [mcp]" } else { "" };
+                let boxed = if p["sandbox"] == "sbx" { " [sandbox]" } else { "" };
+                text.push_str(&format!(
+                    "{on}  {id:<12} {:<12} {command}{mcp}{boxed}{start}\n",
+                    p["name"].as_str().unwrap_or("")
+                ));
             }
             write!(out, "{text}").map_err(|e| Error::Failed(e.to_string()))
         }
         Some("add") => {
-            let opts = options(rest, &["--name", "--command", "--resume"], &["--disabled"])?;
+            let opts = options(rest, &["--name", "--command", "--resume", "--sandbox"], &["--disabled"])?;
             let get = |n: &str| opts.iter().find(|(k, _)| *k == n).and_then(|(_, v)| *v);
             let name = get("--name").map(str::trim).unwrap_or("");
             if name.is_empty() {
@@ -524,6 +547,7 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                 return usage("profile add needs --command (use --command \"\" for a plain shell)");
             };
             let enabled = !opts.iter().any(|(k, _)| *k == "--disabled");
+            let sandbox = sandbox_value(get("--sandbox").unwrap_or("host"))?;
             let id = unique_id(name, &file.profile_ids());
             let profile = json!({
                 "id": id,
@@ -531,6 +555,7 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
                 "command": command.trim(),
                 "resume": get("--resume").unwrap_or("").trim(),
                 "enabled": enabled,
+                "sandbox": sandbox,
             });
             file.profiles()?.push(profile);
             file.save()?;
@@ -538,15 +563,52 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         }
         Some("edit") => {
             let Some((id, rest)) = rest.split_first() else { return usage("profile edit needs a profile id") };
-            let opts = options(rest, &["--name", "--command", "--resume", "--mcp"], &[])?;
+            let valued = [
+                "--name", "--command", "--resume", "--mcp", "--sandbox", "--allow-host", "--deny-host", "--unlist-host",
+                "--aws-profile", "--aws-region",
+            ];
+            let opts = options(rest, &valued, &[])?;
             if opts.is_empty() {
-                return usage("profile edit needs --name, --command, --resume or --mcp");
+                return usage("profile edit needs --name, --command, --resume, --mcp, --sandbox or a host flag");
             }
             let p = find_profile(file.profiles()?, id)?;
             for (k, v) in opts {
                 let v = v.unwrap_or("").trim();
                 match k {
                     "--name" if v.is_empty() => return usage("--name can't be empty"),
+                    "--sandbox" => p["sandbox"] = json!(sandbox_value(v)?),
+                    "--aws-profile" => {
+                        let off = matches!(v, "off" | "none" | "");
+                        if !off && !crate::aws::valid_profile(v) {
+                            return usage(format!("--aws-profile needs a profile name or off, not {v:?}"));
+                        }
+                        p["awsProfile"] = json!(if off { "" } else { v });
+                    }
+                    "--aws-region" => {
+                        if !crate::aws::valid_region(v) {
+                            return usage(format!("--aws-region needs a region like eu-central-1, not {v:?}"));
+                        }
+                        p["awsRegion"] = json!(v);
+                    }
+                    "--allow-host" | "--deny-host" | "--unlist-host" => {
+                        if !crate::sandbox::valid_host(v) {
+                            return usage(format!("{k} needs a host name or address, not {v:?}"));
+                        }
+                        for list in ["sandboxAllow", "sandboxDeny"] {
+                            if let Some(hosts) = p[list].as_array_mut() {
+                                hosts.retain(|h| h != v);
+                            }
+                        }
+                        let list = match k {
+                            "--allow-host" => "sandboxAllow",
+                            "--deny-host" => "sandboxDeny",
+                            _ => continue,
+                        };
+                        if !p[list].is_array() {
+                            p[list] = json!([]);
+                        }
+                        p[list].as_array_mut().unwrap().push(json!(v));
+                    }
                     "--mcp" => {
                         // Only Claude, Codex, opencode and pi know how; the app ignores it elsewhere.
                         let on = parse_setting("notifications", v, &[]).map_err(|_| {
@@ -577,6 +639,75 @@ fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
         }
         Some(other) => usage(format!("unknown profile command {other:?}")),
         None => usage("profile needs a command: list, add, edit, enable, disable or remove"),
+    }
+}
+
+/// `host` or `sbx` for a profile's `sandbox`.
+fn sandbox_value(v: &str) -> Result<&'static str> {
+    match v {
+        "host" | "off" | "none" => Ok("host"),
+        "sbx" | "docker" | "on" => Ok("sbx"),
+        _ => usage(format!("--sandbox must be host or sbx, not {v:?}")),
+    }
+}
+
+/// `pitwall sandbox …`: sbx's status and global network rules.
+fn sandbox_cmd(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
+    let write = |out: &mut dyn Write, s: &str| writeln!(out, "{s}").map_err(|e| Error::Failed(e.to_string()));
+    let host_arg = |rest: &[String], what: &str| -> Result<String> {
+        let [host] = rest else { return usage(format!("sandbox {what} needs one host")) };
+        if !crate::sandbox::valid_host(host) {
+            return usage(format!("not a host name or address: {host:?}"));
+        }
+        Ok(host.clone())
+    };
+    let rest = &args[1.min(args.len())..];
+    match args.first().map(String::as_str) {
+        Some("status") => {
+            let json_out = options(rest, &[], &["--json"])?.iter().any(|(n, _)| *n == "--json");
+            let s = crate::sandbox::status();
+            let file = SettingsFile::load(env).ok();
+            let flag = |key: &str, default: bool| {
+                file.as_ref().and_then(|f| f.data.get(key)).and_then(Value::as_bool).unwrap_or(default)
+            };
+            let (require, mcp) = (flag("requireSandbox", false), flag("mcpServer", true));
+            if json_out {
+                let v = json!({ "sbx": s.sbx, "sbxVersion": s.sbx_version, "requireSandbox": require, "mcpServer": mcp });
+                return write(out, &serde_json::to_string_pretty(&v).unwrap_or_default());
+            }
+            let installed = match (&s.sbx, &s.sbx_version) {
+                (Some(p), Some(v)) => format!("installed: {v} ({p})"),
+                (Some(p), None) => format!("installed ({p}), but `sbx version` didn't answer"),
+                _ => "not installed (macOS: brew trust docker/tap && brew install docker/tap/sbx; \
+                      Windows: winget install -h Docker.sbx)"
+                    .into(),
+            };
+            write(
+                out,
+                &format!(
+                    "Docker Sandboxes: {installed}\nAgents must run in a sandbox: {}\nPitwall's MCP server: {}",
+                    if require { "yes" } else { "no" },
+                    if mcp { "on" } else { "off" }
+                ),
+            )
+        }
+        Some("rules") => {
+            no_more(rest)?;
+            let rules = crate::sandbox::policy_list().map_err(Error::Failed)?;
+            write(out, if rules.is_empty() { "(no rules)" } else { &rules })
+        }
+        Some(action @ ("allow" | "block")) => {
+            let host = host_arg(rest, action)?;
+            let said = crate::sandbox::policy_set(action == "allow", &host, None).map_err(Error::Failed)?;
+            write(out, if said.is_empty() { "done" } else { &said })
+        }
+        Some("remove") => {
+            let host = host_arg(rest, "remove")?;
+            let said = crate::sandbox::policy_remove(&host).map_err(Error::Failed)?;
+            write(out, if said.is_empty() { "done" } else { &said })
+        }
+        Some(other) => usage(format!("unknown sandbox command {other:?}")),
+        None => usage("sandbox needs a command: status, rules, allow, block or remove"),
     }
 }
 
@@ -837,7 +968,10 @@ mod tests {
         let (code, out, _) = cli(&e, &["profile", "add", "--name", " My Agent ", "--command", " aider --yes ", "--resume", "aider --restore"]);
         assert_eq!((code, out.trim()), (0, "my-agent"));
         let p = read(tmp.path())["profiles"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(p, json!({ "id": "my-agent", "name": "My Agent", "command": "aider --yes", "resume": "aider --restore", "enabled": true }));
+        assert_eq!(
+            p,
+            json!({ "id": "my-agent", "name": "My Agent", "command": "aider --yes", "resume": "aider --restore", "enabled": true, "sandbox": "host" })
+        );
         // Same name again: a fresh id. Disabled on request. Plain shell allowed.
         let (_, out, _) = cli(&e, &["profile", "add", "--name", "My Agent", "--command", "", "--disabled"]);
         assert_eq!(out.trim(), "my-agent-2");
@@ -963,6 +1097,78 @@ mod tests {
         assert!(err.contains("--mcp must be on or off"), "{err}");
     }
 
+    #[test]
+    fn profile_sandbox_and_its_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        saved(tmp.path());
+        let e = env(tmp.path());
+        assert_eq!(cli(&e, &["profile", "edit", "codex", "--sandbox", "sbx", "--allow-host", "registry.npmjs.org", "--allow-host", "192.168.1.10:1234", "--deny-host", "*.example.com"]).0, 0);
+        let p = read(tmp.path())["profiles"][1].clone();
+        assert_eq!(p["sandbox"], "sbx");
+        assert_eq!(p["sandboxAllow"], json!(["registry.npmjs.org", "192.168.1.10:1234"]));
+        assert_eq!(p["sandboxDeny"], json!(["*.example.com"]));
+        assert!(cli(&e, &["profile", "list"]).1.lines().nth(1).unwrap().contains("[sandbox]"));
+        // Moving a host between lists, and dropping it.
+        cli(&e, &["profile", "edit", "codex", "--deny-host", "registry.npmjs.org"]);
+        let p = read(tmp.path())["profiles"][1].clone();
+        assert_eq!((p["sandboxAllow"].clone(), p["sandboxDeny"].clone()), (json!(["192.168.1.10:1234"]), json!(["*.example.com", "registry.npmjs.org"])));
+        cli(&e, &["profile", "edit", "codex", "--unlist-host", "*.example.com", "--sandbox", "host"]);
+        let p = read(tmp.path())["profiles"][1].clone();
+        assert_eq!((p["sandbox"].clone(), p["sandboxDeny"].clone()), (json!("host"), json!(["registry.npmjs.org"])));
+        // Bad input is refused before anything is written.
+        let before = read(tmp.path());
+        for args in [&["profile", "edit", "codex", "--allow-host", "--all"][..], &["profile", "edit", "codex", "--sandbox", "vm"], &["profile", "edit", "codex", "--deny-host", "a b"]] {
+            assert_eq!(cli(&e, args).0, 2, "{args:?}");
+        }
+        assert_eq!(read(tmp.path()), before);
+        // add takes --sandbox too.
+        let (_, id, _) = cli(&e, &["profile", "add", "--name", "Boxed", "--command", "claude", "--sandbox", "sbx"]);
+        let added = read(tmp.path())["profiles"].as_array().unwrap().iter().find(|p| p["id"] == id.trim()).unwrap().clone();
+        assert_eq!(added["sandbox"], "sbx");
+    }
+
+    #[test]
+    fn profile_aws_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        saved(tmp.path());
+        let e = env(tmp.path());
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--aws-profile", "bafu-agent-test", "--aws-region", "eu-central-2"]).0, 0);
+        let p = read(tmp.path())["profiles"][0].clone();
+        assert_eq!((p["awsProfile"].clone(), p["awsRegion"].clone()), (json!("bafu-agent-test"), json!("eu-central-2")));
+        assert_eq!(cli(&e, &["profile", "edit", "claude", "--aws-profile", "off"]).0, 0);
+        assert_eq!(read(tmp.path())["profiles"][0]["awsProfile"], "");
+        for args in [&["profile", "edit", "claude", "--aws-profile", "--debug"][..], &["profile", "edit", "claude", "--aws-region", "EU Central"]] {
+            assert_eq!(cli(&e, args).0, 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn sandbox_settings_and_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        assert_eq!(cli(&e, &["settings", "set", "requireSandbox", "true"]).0, 0);
+        assert_eq!(cli(&e, &["settings", "set", "mcp-server", "off"]).0, 0);
+        assert_eq!(read(tmp.path())["requireSandbox"], true);
+        assert_eq!(read(tmp.path())["mcpServer"], false);
+        let (code, out, _) = cli(&e, &["sandbox", "status", "--json"]);
+        assert_eq!(code, 0);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!((v["requireSandbox"].clone(), v["mcpServer"].clone()), (json!(true), json!(false)));
+        assert!(v.get("sbx").is_some() && v.get("sbxVersion").is_some());
+        let (_, text, _) = cli(&e, &["sandbox", "status"]);
+        assert!(text.contains("Docker Sandboxes:") && text.contains("Agents must run in a sandbox: yes") && text.contains("MCP server: off"));
+    }
+
+    #[test]
+    fn sandbox_rule_commands_check_their_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        for args in [&["sandbox"][..], &["sandbox", "fly"], &["sandbox", "allow"], &["sandbox", "allow", "a", "b"], &["sandbox", "block", "--all"], &["sandbox", "remove", "$(x)"], &["sandbox", "rules", "x"]] {
+            assert_eq!(cli(&e, args).0, 2, "{args:?}");
+        }
+        assert!(cli(&e, &["help"]).1.contains("sandbox allow|block <host>"));
+    }
+
     // --- session commands ---
 
     #[test]
@@ -1049,6 +1255,7 @@ mod tests {
         fn edit_file(&self, _: &mcp::Client, path: &Path, done: tokio::sync::oneshot::Sender<()>) {
             self.edits.lock().unwrap().push((path.to_path_buf(), Some(done)));
         }
+        fn request_access(&self, _: &mcp::Client, _: &str, _: &str) {}
     }
 
     /// A running server with one session in `folder`, and an Env for it.
@@ -1056,7 +1263,7 @@ mod tests {
         let host = Arc::new(Host::default());
         let registry = Arc::new(mcp::Registry::default());
         let port = mcp::serve(registry.clone(), host.clone()).unwrap();
-        let token = registry.register(mcp::Client { session: 7, folder: folder.to_path_buf(), window: "main".into() });
+        let token = registry.register(mcp::Client { session: 7, folder: folder.to_path_buf(), window: "main".into(), sandbox: None });
         let env = Env {
             url: Some(format!("http://127.0.0.1:{port}/mcp")),
             token: Some(token),

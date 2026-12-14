@@ -2,7 +2,7 @@
   import { onMount, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
   import { Changes } from "./lib/changes.svelte";
   import FileTree from "./lib/FileTree.svelte";
   import Preview from "./lib/Preview.svelte";
@@ -14,13 +14,15 @@
   import {
     createFile,
     editDone,
-    newWindow,
     loadState,
-    setAppIcon,
+    mcpRunning,
+    newWindow,
     openRoot,
+    sandboxAllow,
     quitApp,
     resolveFolder,
     saveState,
+    setAppIcon,
     setSelection,
     type Selection,
   } from "./lib/ipc";
@@ -126,7 +128,10 @@
 
   function openStartup() {
     const p = settings.startupProfile();
-    if (p) store.add(sessionProfile(p), store.current);
+    if (p) {
+      const opts = { requireSandbox: settings.requireSandbox, mcp: settings.mcpServer && settings.mcpRunning };
+      store.add(sessionProfile(p, opts), store.current);
+    }
   }
 
   async function pickFolder() {
@@ -285,6 +290,7 @@
 
   async function restore() {
     await settings.load();
+    settings.mcpRunning = await mcpRunning().catch(() => false);
     mark("settings_loaded");
     applyAppearance();
     if (!isMain) {
@@ -385,6 +391,28 @@
       agentEdit = { id: p.id, path: p.path, label: s ? sessionLabel(s) : "A session" };
       openFile(p.path);
     });
+    // A sandboxed agent asks for a blocked host (MCP request_access): the user decides.
+    const unlistenAccess = listen<{ session: number; sandbox: string | null; host: string; reason: string }>(
+      "agent-request-access",
+      async ({ payload: p }) => {
+        if (!p.sandbox) return;
+        const s = store.find(p.session);
+        const who = s ? sessionLabel(s) : "An agent";
+        store.notify(p.session, `Asks to reach ${p.host}`, performance.now());
+        const why = p.reason ? `\n\nReason: ${p.reason}` : "";
+        const allow = await ask(`${who} asks to reach ${p.host} from its sandbox.${why}\n\nAllow it for this tab's sandbox only?`, {
+          title: "Network access",
+          kind: "warning",
+          okLabel: "Allow",
+          cancelLabel: "Deny",
+        });
+        if (!allow) return flash(`Kept ${p.host} blocked`);
+        sandboxAllow(p.sandbox, p.host).then(
+          () => flash(`Allowed ${p.host} for ${who}`),
+          (e) => flash(`Couldn't allow ${p.host}: ${e}`, 6000),
+        );
+      },
+    );
     const timer = setInterval(() => store.tick(performance.now()), 500);
     store.setWindowFocused(document.hasFocus());
     // Closing the window or quitting (Cmd+Q, our own menu item) with unsaved
@@ -400,7 +428,16 @@
       unlistenClose.then((f) => f());
       unlistenQuit.then((f) => f());
       clearInterval(timer);
-      for (const u of [unlisten, unlistenMenu, unlistenStatus, unlistenOpen, unlistenSettings, unlistenEdit, unlistenNewFile]) {
+      for (const u of [
+        unlisten,
+        unlistenMenu,
+        unlistenStatus,
+        unlistenOpen,
+        unlistenSettings,
+        unlistenEdit,
+        unlistenNewFile,
+        unlistenAccess,
+      ]) {
         u.then((f) => f());
       }
     };
