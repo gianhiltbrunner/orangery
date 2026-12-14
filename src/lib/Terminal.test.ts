@@ -56,7 +56,7 @@ const xterm = vi.hoisted(() => {
       fits.count++;
     }
   }
-  return { FakeTerminal, FakeFit, fits };
+  return { FakeTerminal, FakeFit, fits, webLinks: [] as unknown[][] };
 });
 
 const ipc = vi.hoisted(() => ({
@@ -69,6 +69,13 @@ const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unkn
 
 vi.mock("@xterm/xterm", () => ({ Terminal: xterm.FakeTerminal }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: xterm.FakeFit }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(...args: unknown[]) {
+      xterm.webLinks.push(args);
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     onContextLoss() {}
@@ -100,6 +107,11 @@ vi.mock("./ipc", () => ({
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
   sandboxPrepare: () => Promise.resolve(),
+  openLink: (url: string) => {
+    ipc.calls.push(["open-link", url]);
+    return Promise.resolve();
+  },
+  webLink: (url: string) => url.startsWith("https://"),
 }));
 
 import TerminalHost from "../test/TerminalHost.svelte";
@@ -165,6 +177,31 @@ describe("Terminal colours", () => {
   it("opens with the theme's colours", async () => {
     const { term } = await setup({ theme: nord });
     expect(term.options.theme).toEqual(nord);
+  });
+
+  it("opens clicked links (OSC 8 and plain addresses) in the browser, showing the address on hover", async () => {
+    xterm.webLinks.length = 0;
+    const { term } = await setup({ theme: nord });
+    type Handler = { activate: (e: MouseEvent, u: string) => void; hover: (e: MouseEvent, u: string) => void; leave: () => void; allowNonHttpProtocols: boolean };
+    const handler = term.options.linkHandler as Handler;
+    expect(handler.allowNonHttpProtocols).toBe(false);
+    const host = document.querySelector<HTMLElement>(".terminal")!;
+    handler.hover(new MouseEvent("mouseover"), "https://github.com/o/r/pull/82");
+    expect(host.title).toBe("https://github.com/o/r/pull/82");
+    handler.leave();
+    expect(host.title).toBe("");
+    handler.hover(new MouseEvent("mouseover"), "javascript:alert(1)");
+    expect(host.title).toBe("");
+    handler.activate(new MouseEvent("click"), "https://github.com/o/r/pull/82");
+    // The plain-address addon gets the same handlers.
+    expect(xterm.webLinks).toHaveLength(1);
+    const [activate, options] = xterm.webLinks[0] as [Handler["activate"], { hover: unknown; leave: unknown }];
+    expect([activate, options.hover, options.leave]).toEqual([handler.activate, handler.hover, handler.leave]);
+    activate(new MouseEvent("click"), "https://example.com/x");
+    expect(ipc.calls.filter((c) => c[0] === "open-link")).toEqual([
+      ["open-link", "https://github.com/o/r/pull/82"],
+      ["open-link", "https://example.com/x"],
+    ]);
   });
 
   it("copies the colours rather than handing xterm the theme object", async () => {

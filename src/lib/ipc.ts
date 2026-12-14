@@ -160,3 +160,18 @@ export const ptyKill = (id: number) => invoke<void>("pty_kill", { id });
 
 /** The user closes this window: forget its tabs, unless it's the last window. */
 export const forgetWindow = () => invoke<void>("forget_window");
+
+/** A web link the user clicked (http/https only), in the default browser. */
+export function openLink(url: string) {
+  if (!webLink(url)) return Promise.resolve();
+  return invoke<void>("plugin:opener|open_url", { url });
+}
+/** Only http(s) URLs leave the terminal: never `file:`, app schemes or anything else. */
+export function webLink(url: string) {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "https:" || u.protocol === "http:") && !!u.host;
+  } catch {
+    return false;
+  }
+}

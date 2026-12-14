@@ -4,8 +4,9 @@
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import { WebglAddon } from "@xterm/addon-webgl";
+  import { WebLinksAddon } from "@xterm/addon-web-links";
   import "@xterm/xterm/css/xterm.css";
-  import { ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare } from "./ipc";
+  import { openLink, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
@@ -115,6 +116,13 @@
     };
   });
 
+  /** Clicking a link opens it in the browser (web links only); hovering shows where it goes. */
+  const links = {
+    activate: (_e: MouseEvent, uri: string) => void openLink(uri).catch(() => {}),
+    hover: (_e: MouseEvent, uri: string) => (host.title = webLink(uri) ? uri : ""),
+    leave: () => (host.title = ""),
+  };
+
   function start() {
     const t = new Terminal({
       fontFamily: FONT,
@@ -124,9 +132,15 @@
       scrollback: 10_000,
       macOptionIsMeta: true,
       theme: { ...theme },
+      // Links programs print (OSC 8, e.g. Claude Code's): xterm's own handler
+      // asks with confirm() and then window.open, which a Tauri window ignores.
+      // Hovering shows where it goes, since a link's text needn't match its address.
+      linkHandler: { ...links, allowNonHttpProtocols: false },
     });
     const f = new FitAddon();
     t.loadAddon(f);
+    // Plain addresses in the output (e.g. what `gh pr create` prints).
+    t.loadAddon(new WebLinksAddon(links.activate, { hover: links.hover, leave: links.leave }));
     t.open(host);
     t.attachCustomKeyEventHandler((e) => !isShortcut(e));
 

@@ -16,6 +16,21 @@ beforeEach(() => {
 
 afterEach(() => clearMocks());
 
+describe("links", () => {
+  it("open only http(s) addresses, through the opener plugin", async () => {
+    await ipc.openLink("https://github.com/o/r/pull/82");
+    await ipc.openLink("http://localhost:5173/");
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "ssh://h", "x-apple.systempreferences:", "https://", "not a url"]) {
+      expect(ipc.webLink(bad)).toBe(false);
+      await ipc.openLink(bad);
+    }
+    expect(calls).toEqual([
+      ["plugin:opener|open_url", { url: "https://github.com/o/r/pull/82" }],
+      ["plugin:opener|open_url", { url: "http://localhost:5173/" }],
+    ]);
+  });
+});
+
 describe("ipc wrappers", () => {
   it("send the command names and arguments the Rust side expects", async () => {
     await ipc.openRoot("/r");
