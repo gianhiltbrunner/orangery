@@ -14,6 +14,7 @@
   } from "./settings.svelte";
   import { THEMES, themeById } from "./themes";
   import { awsProfiles, sandboxPolicy, sandboxPolicyRemove, sandboxPolicySet, sandboxStatus } from "./ipc";
+  import { explainSbx, needsSignIn } from "./sbx-errors";
   import AgentIcon from "./AgentIcon.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -117,6 +118,8 @@
   let policyHost = $state("");
   let policyBusy = $state(false);
   let policyMessage = $state<string | null>(null);
+  /** sbx answered "not signed in to Docker". */
+  let signedOut = $state(false);
 
   $effect(() => {
     if (section !== "sandbox" && section !== "sessions") return;
@@ -134,7 +137,10 @@
   function loadPolicy() {
     sandboxPolicy().then(
       (p) => (policy = p || "(no rules)"),
-      (e) => (policy = `Couldn't read the rules: ${e}`),
+      (e) => {
+        signedOut = needsSignIn(e);
+        policy = signedOut ? null : `Couldn't read the rules: ${explainSbx(e)}`;
+      },
     );
   }
 
@@ -149,7 +155,8 @@
       policyHost = "";
       loadPolicy();
     } catch (e) {
-      policyMessage = String(e);
+      signedOut = needsSignIn(e);
+      policyMessage = explainSbx(e);
     } finally {
       policyBusy = false;
     }
@@ -501,7 +508,10 @@
             {#if sbx === undefined}
               <span class="muted">Checking…</span>
             {:else if sbx.sbx}
-              <span>Installed{sbx.sbxVersion ? `: ${sbx.sbxVersion}` : ""} <span class="muted">({sbx.sbx})</span></span>
+              <span>
+                Installed{sbx.sbxVersion ? `: ${sbx.sbxVersion}` : ""}{signedOut ? " · not signed in" : ""}
+                <span class="muted">({sbx.sbx})</span>
+              </span>
             {:else}
               <span class="muted">
                 Not installed. macOS: <code>brew trust docker/tap &amp;&amp; brew install docker/tap/sbx</code> ·
@@ -509,6 +519,13 @@
               </span>
             {/if}
           </div>
+          {#if signedOut}
+            <p class="warning" role="alert">
+              <strong>Not signed in to Docker.</strong> Sandboxes can't start until you run
+              <code>sbx login</code> once in a terminal tab on this computer account (it opens Docker's
+              sign-in in your browser). Then reopen Settings.
+            </p>
+          {/if}
           <label class="row check">
             <span>Agents must run in a sandbox</span>
             <input type="checkbox" bind:checked={draft.requireSandbox} />
@@ -531,7 +548,9 @@
             outside Save. Agents can add their own on their profile page.
           </p>
           {#if sbx?.sbx}
-            <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
+            {#if !signedOut}
+              <pre class="policy" aria-label="Current network rules">{policy ?? "Loading…"}</pre>
+            {/if}
             <div class="row">
               <input
                 class="mono"
@@ -943,6 +962,15 @@
   }
   .error {
     color: var(--git-deleted);
+  }
+  .warning {
+    margin: 0 0 14px;
+    padding: 8px 10px;
+    color: var(--fg);
+    background: var(--panel);
+    border: 1px solid var(--git-modified);
+    border-left-width: 3px;
+    border-radius: 6px;
   }
   .policy {
     max-height: 160px;

@@ -1043,6 +1043,14 @@ mod live {
         let everything = exec("env; cat \"$AWS_SHARED_CREDENTIALS_FILE\" \"$AWS_CONFIG_FILE\"; ls -la ~/.aws 2>/dev/null; cat ~/.aws/* 2>/dev/null; true").unwrap();
         assert!(!everything.contains(&real_key), "the real access key isn't in the sandbox");
         assert!(!everything.contains(&real_secret), "nor the secret");
+        // Calls that would hand the sandbox credentials of its own are refused
+        // before they reach AWS.
+        let minted = exec(&format!(
+            "curl -s -m 30 --aws-sigv4 'aws:amz:{region}:sts' --user '{akid}:{secret}' 'http://host.docker.internal:{aws_port}/?Action=GetSessionToken&Version=2011-06-15'",
+            secret = crate::aws::PLACEHOLDER_SECRET
+        ))
+        .unwrap();
+        assert!(minted.contains("doesn't forward sts:GetSessionToken") && !minted.contains("SecretAccessKey"), "{minted}");
         // An unknown placeholder key is refused.
         let forged = exec(&format!(
             "curl -s -m 30 --aws-sigv4 'aws:amz:{region}:sts' --user 'PWAKFORGEDFORGEDFORG:x' 'http://host.docker.internal:{aws_port}/?Action=GetCallerIdentity&Version=2011-06-15'"

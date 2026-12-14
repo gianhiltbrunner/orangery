@@ -169,12 +169,19 @@ async fn handle_http(registry: &Registry, host: &dyn Host, req: Request) -> Resp
             StatusCode::NO_CONTENT.into_response()
         }
         "/edit" => {
-            // Any file the session names: its process can read it anyway, and
-            // the app grants the preview that one file only while it's open.
+            // On this computer, any file the session names: its process can
+            // read it anyway, and the app grants the preview that one file
+            // only while it's open. A sandbox sees only its folder, and so
+            // does its editor.
             let Some(path) = msg["path"].as_str().map(Path::new).filter(|p| p.is_absolute()) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
-            let Ok(path) = dunce::canonicalize(path) else { return StatusCode::NOT_FOUND.into_response() };
+            let path = if client.sandbox.is_some() {
+                crate::fs::resolve_within(&client.folder, path)
+            } else {
+                dunce::canonicalize(path)
+            };
+            let Ok(path) = path else { return StatusCode::NOT_FOUND.into_response() };
             if !path.is_file() {
                 return StatusCode::NOT_FOUND.into_response();
             }
@@ -301,12 +308,8 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
             let end = args["end_line"].as_u64().map(|n| n as u32).or(line);
             let diff = args["diff"].as_bool().unwrap_or(false);
             // A deleted file has no content but still has a diff.
-            let missing = || {
-                crate::git::within_repo(&client.folder, &client.folder.join(raw), crate::git::resolve_within)
-                    .ok()
-                    .map(|(_, p)| p)
-            };
-            match resolve(&client.folder, raw).or_else(|| if diff { missing() } else { None }) {
+            let missing = || confine(&client, raw, crate::git::resolve_within);
+            match confine(&client, raw, crate::fs::resolve_within).or_else(|| if diff { missing() } else { None }) {
                 Some(path) if path.is_file() || (diff && !path.exists()) => {
                     host.open_file(client, &path, line, end, diff);
                     text("Shown to the user.", false)
@@ -336,8 +339,16 @@ fn call_tool(params: &Value, client: &Client, host: &dyn Host) -> Value {
 
 /// `raw` relative to `folder` (or absolute), if it stays inside `folder` or
 /// one of its repository's other work trees.
-fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
-    crate::git::within_repo(folder, &folder.join(raw), crate::fs::resolve_within).ok().map(|(_, p)| p)
+/// `raw` (absolute, or relative to the session's folder) if `check` puts it
+/// inside the folder or, on this computer, one of its repository's other
+/// worktrees. A sandboxed session gets its folder only: it can write that
+/// folder's `.git`, so the list of worktrees is its to forge.
+fn confine(client: &Client, raw: &str, check: fn(&Path, &Path) -> std::io::Result<PathBuf>) -> Option<PathBuf> {
+    let path = client.folder.join(raw);
+    if client.sandbox.is_some() {
+        return check(&client.folder, &path).ok();
+    }
+    crate::git::within_repo(&client.folder, &path, check).ok().map(|(_, p)| p)
 }
 
 fn describe_selection(sel: &Selection, folder: &Path) -> String {
@@ -969,4 +980,40 @@ mod tests {
         assert_eq!(post(port, "/status", &ta, r#"{"state":"busy"}"#).status, 401);
         assert_eq!(post(port, "/status", &tb, r#"{"state":"idle"}"#).status, 204);
     }
+
+    #[test]
+    fn http_edit_from_a_sandbox_stays_in_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (folder, outside) = (base.join("work"), base.join("secret.txt"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a").unwrap();
+        std::fs::write(&outside, "s").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, folder.join("link.txt")).unwrap();
+        let host = Arc::new(FakeHost::default());
+        let (reg, port) = start(host.clone());
+        let boxed = reg.register(sandboxed(&folder));
+        let local = reg.register(client(&folder));
+        let edit = |token: &str, p: &Path| post(port, "/edit", token, &json!({ "path": p }).to_string()).status;
+        assert_eq!(edit(&boxed, &outside), 404, "a sandbox can't open (or probe) files outside its folder");
+        assert_eq!(edit(&boxed, &folder.join("../secret.txt")), 404);
+        #[cfg(unix)]
+        assert_eq!(edit(&boxed, &folder.join("link.txt")), 404, "nor through a symlink it planted");
+        assert_eq!(edit(&boxed, &folder.join("a.txt")), 204);
+        assert_eq!(edit(&local, &outside), 204, "a session on this computer can read it anyway");
+        let edited: Vec<PathBuf> = host.edits.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(edited, [folder.join("a.txt"), outside]);
+    }
+
+    #[test]
+    fn a_sandbox_gets_its_folder_only_not_the_repositorys_worktrees() {
+        let (_tmp, root, wt, _) = crate::git::testing::repo_and_worktree();
+        let host = FakeHost::default();
+        assert_eq!(open(&sandboxed(&root), &host, json!({ "path": wt.join("a.txt") }))["isError"], true);
+        assert_eq!(open(&sandboxed(&root), &host, json!({ "path": wt.join("a.txt"), "diff": true }))["isError"], true);
+        assert_eq!(open(&sandboxed(&root), &host, json!({ "path": "a.txt" }))["isError"], false);
+        assert_eq!(open(&client(&root), &host, json!({ "path": wt.join("a.txt") }))["isError"], false);
+    }
 }
+

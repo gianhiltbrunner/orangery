@@ -10,16 +10,21 @@ let saved: SettingsData[];
 let failSave: string | null;
 let sbx: { sbx: string | null; sbxVersion: string | null };
 let policyCalls: [string, unknown][];
+let policyError: string | null;
 
 beforeEach(() => {
   saved = [];
   failSave = null;
   sbx = { sbx: null, sbxVersion: null };
   policyCalls = [];
+  policyError = null;
   mockIPC((cmd, args) => {
     if (cmd === "sandbox_status") return sbx;
     if (cmd === "aws_profiles") return ["bafu-agent-test", "DeveloperAccess-1"];
-    if (cmd === "sandbox_policy") return "ALLOW  api.anthropic.com";
+    if (cmd === "sandbox_policy") {
+      if (policyError) throw policyError;
+      return "ALLOW  api.anthropic.com";
+    }
     if (cmd === "sandbox_policy_set" || cmd === "sandbox_policy_remove") {
       policyCalls.push([cmd, args]);
       return "ok";
@@ -375,6 +380,16 @@ describe("SettingsDialog", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
       expect(screen.getByText("Not a host name or address: -x")).toBeTruthy();
       expect(policyCalls).toHaveLength(3);
+    });
+
+    it("says plainly when Docker isn't signed in, instead of sbx's raw error", async () => {
+      sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx v0.56.0" };
+      policyError = "error: not signed in to Docker\n  try: sbx login";
+      setup("sandbox");
+      await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Not signed in to Docker\..*sbx login/s));
+      expect(screen.getByText(/· not signed in/)).toBeTruthy();
+      expect(screen.queryByLabelText("Current network rules")).toBeNull();
+      expect(screen.queryByText(/try: sbx login/)).toBeNull();
     });
 
     it("saves 'agents must run in a sandbox' and the MCP server switch", async () => {

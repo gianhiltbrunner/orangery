@@ -26,3 +26,4 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - Pin exact dependency versions in `package.json` and `Cargo.toml`.
 - Capabilities in `src-tauri/capabilities/` must allow only the commands and paths actually used.
 - Spawn processes with argv arrays, never shell strings.
+- Run git only through `git.rs`'s helpers: a sandboxed agent can write the open folder's `.git`, so its config must never make Pitwall run a program (`git_status` uses a sanitized copy of the shared `.git`; everything gets `core.fsmonitor=false`).

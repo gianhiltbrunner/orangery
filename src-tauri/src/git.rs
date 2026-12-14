@@ -74,12 +74,142 @@ pub struct FileDiff {
 }
 
 fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
+    git_env(dir, args, &[])
+}
+
+fn git_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::io::Result<Output> {
     Command::new("git")
+        // A repository's config can name programs for git to run. The folder
+        // may be shared with a sandboxed agent, which can write its `.git`:
+        // Pitwall's own git calls must never run them. Only `status` reads
+        // the index in a way that runs any (see [`git_status`]); this is a
+        // second line of defence for the rest.
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
+        .envs(env.iter().map(|(k, v)| (*k, *v)))
         .output()
+}
+
+/// Config keys `git status` needs to read a repository correctly. None of
+/// them names a program, and their values are checked before use.
+const SAFE_CONFIG: &str = r"^(core\.(repositoryformatversion|ignorecase|precomposeunicode|filemode|symlinks|autocrlf|eol|safecrlf|checkstat|trustctime|quotepath|sparsecheckout|sparsecheckoutcone)|index\.(version|sparse|skiphash)|extensions\.(objectformat|compatobjectformat|refstorage))$";
+
+/// `git status` that runs nothing the repository asks for. Refreshing the
+/// index makes git run `core.fsmonitor` and the clean filters (`filter.*`,
+/// picked by `.gitattributes` or `.git/info/attributes`) from the
+/// repository's own config, and a sandboxed agent can write that config:
+/// it would be code running on this computer. git can't be told to skip a
+/// repository's config, so this points it (`GIT_COMMON_DIR`) at a temporary
+/// copy of the shared part of `.git` with a config of only [`SAFE_CONFIG`]
+/// and no `info/attributes` or hooks; objects, refs and the index are the
+/// repository's own. No check-then-run gap: what git reads is ours.
+fn git_status(dir: &Path, args: &[&str]) -> anyhow::Result<Output> {
+    let out = git(dir, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"])?;
+    if !out.status.success() {
+        anyhow::bail!("not in a git work tree: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let text = String::from_utf8(out.stdout)?;
+    let mut lines = text.lines().map(PathBuf::from);
+    let (Some(git_dir), Some(common), Some(top)) = (lines.next(), lines.next(), lines.next()) else {
+        anyhow::bail!("unexpected git rev-parse output");
+    };
+    let shadow = tempfile::Builder::new().prefix("pitwall-git-").tempdir()?;
+    for entry in std::fs::read_dir(&common)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // Not config (written below), not what can name programs or
+        // attributes (hooks, info), not what git status doesn't read.
+        if matches!(name.to_str(), Some("config" | "config.worktree" | "info" | "hooks" | "objects" | "logs" | "worktrees")) {
+            continue;
+        }
+        link_or_copy(&entry.path(), &shadow.path().join(&name))?;
+    }
+    std::fs::create_dir(shadow.path().join("info"))?;
+    let exclude = common.join("info").join("exclude");
+    if exclude.is_file() {
+        link_or_copy(&exclude, &shadow.path().join("info").join("exclude"))?;
+    }
+    std::fs::write(shadow.path().join("config"), safe_config(dir, &common.join("config"))?)?;
+    let objects = common.join("objects");
+    git_env(
+        dir,
+        args,
+        &[
+            ("GIT_DIR", &git_dir),
+            ("GIT_COMMON_DIR", shadow.path()),
+            ("GIT_OBJECT_DIRECTORY", &objects),
+            ("GIT_WORK_TREE", &top),
+        ],
+    )
+    .map_err(Into::into)
+}
+
+/// The repository's [`SAFE_CONFIG`] keys as a config file, plus `bare =
+/// false`. Reading a config file with `--file` runs nothing.
+fn safe_config(dir: &Path, file: &Path) -> anyhow::Result<String> {
+    let mut sections: Vec<(String, Vec<(String, String)>)> = vec![("core".into(), vec![("bare".into(), "false".into())])];
+    let file = file.to_string_lossy();
+    let out = git(dir, &["config", "--file", &file, "--null", "--get-regexp", SAFE_CONFIG])?;
+    // Exit 1: none of the keys is set.
+    for item in out.stdout.split(|&b| b == 0).filter(|i| !i.is_empty()) {
+        let item = String::from_utf8_lossy(item);
+        let Some((key, value)) = item.split_once('\n') else { continue };
+        let Some((section, name)) = key.split_once('.') else { continue };
+        let plain = |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        if !plain(value) || !plain(name) || name == "bare" {
+            continue;
+        }
+        match sections.iter_mut().find(|(s, _)| s == section) {
+            Some((_, keys)) => keys.push((name.into(), value.into())),
+            None => sections.push((section.into(), vec![(name.into(), value.into())])),
+        }
+    }
+    Ok(sections
+        .iter()
+        .map(|(s, keys)| format!("[{s}]\n{}", keys.iter().map(|(k, v)| format!("\t{k} = {v}\n")).collect::<String>()))
+        .collect())
+}
+
+/// A symlink to `from`, or where that's not allowed (Windows without
+/// developer mode), a copy.
+fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(from, to);
+    #[cfg(windows)]
+    let linked = if from.is_dir() {
+        std::os::windows::fs::symlink_dir(from, to)
+    } else {
+        std::os::windows::fs::symlink_file(from, to)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let linked: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    match linked {
+        Ok(()) => Ok(()),
+        Err(_) => copy_all(from, to),
+    }
+}
+
+/// Copies a file or folder; symlinks inside are left out.
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_symlink() {
+                copy_all(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    } else if meta.is_file() {
+        std::fs::copy(from, to).map(drop)
+    } else {
+        Ok(())
+    }
 }
 
 /// The repository's top folder, or `None` if `dir` isn't in a work tree
@@ -147,7 +277,7 @@ fn from_git(top: &Path, rel: &str) -> String {
 /// for folders outside git.
 pub fn status(root: &Path) -> anyhow::Result<Vec<Change>> {
     let Some(top) = toplevel(root) else { return Ok(vec![]) };
-    let out = git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."])?;
+    let out = git_status(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."])?;
     if !out.status.success() {
         anyhow::bail!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -309,7 +439,7 @@ fn change_of(root: &Path, top: &Path, rel: &Path) -> anyhow::Result<Option<Chang
         return Ok(None);
     }
     let spec = git_path(rel);
-    let out = git(
+    let out = git_status(
         top,
         &["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", &spec],
     )?;
@@ -983,5 +1113,99 @@ mod tests {
     fn lists_no_worktrees_outside_git() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(list_worktrees(tmp.path()).is_empty());
+    }
+
+    /// What a sandboxed agent can write into a shared repository's `.git` to
+    /// have programs run: fsmonitor, a clean filter and a long-running
+    /// filter process, picked by both kinds of attributes file. Pitwall's
+    /// status must run none of them and still see the change.
+    #[cfg(unix)]
+    fn plant_programs(top: &Path, common: &Path, marker: &Path) {
+        let touch = |what: &str| format!("touch '{}.{what}'; cat", marker.display());
+        run(top, &["config", "core.fsmonitor", &format!("touch '{}.fsmonitor'; false", marker.display())]);
+        run(top, &["config", "filter.x.clean", &touch("clean")]);
+        run(top, &["config", "filter.y.process", &touch("process")]);
+        run(top, &["config", "include.path", "/nonexistent-but-harmless"]);
+        fs::create_dir_all(common.join("info")).unwrap();
+        fs::write(common.join("info/attributes"), "*.txt filter=x\n").unwrap();
+        fs::write(top.join(".gitattributes"), "*.md filter=y\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    fn ran(marker: &Path) -> Vec<String> {
+        ["fsmonitor", "clean", "process"]
+            .into_iter()
+            .filter(|w| marker.with_extension(w).exists())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn status_runs_nothing_a_repository_names() {
+        let (tmp, root) = repo(&[("a.txt", "one"), ("b.md", "two")]);
+        let marker = tmp.path().join("ran");
+        plant_programs(&root, &root.join(".git"), &marker);
+        // Same size, newer mtime: git must look at the content.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(root.join("a.txt"), "uno").unwrap();
+        fs::write(root.join("b.md"), "dos").unwrap();
+        // A plain git status would run them all (the attack is real).
+        let plain = Command::new("git").args(["status", "--porcelain"]).current_dir(&root).output().unwrap();
+        assert!(plain.status.success());
+        assert_eq!(ran(&marker), ["fsmonitor", "clean", "process"], "the planted programs work with plain git");
+        for w in ["fsmonitor", "clean", "process"] {
+            fs::remove_file(marker.with_extension(w)).unwrap();
+        }
+        let changes = statuses(&root);
+        assert!(changes.contains(&("a.txt".into(), Status::Modified)), "{changes:?}");
+        assert!(changes.contains(&("b.md".into(), Status::Modified)), "{changes:?}");
+        assert!(change_of(&root, &root, Path::new("a.txt")).unwrap().is_some());
+        assert_eq!(ran(&marker), Vec::<String>::new(), "Pitwall's status ran a program the repository named");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn status_in_a_linked_worktree_runs_nothing_either() {
+        let (tmp, root, wt, _) = testing::repo_and_worktree();
+        let marker = tmp.path().join("ran");
+        plant_programs(&wt, &root.join(".git"), &marker);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(wt.join("a.txt"), "mian").unwrap();
+        let changes = status(&wt).unwrap();
+        assert!(changes.iter().any(|c| c.path == wt.join("a.txt").to_string_lossy() && c.status == Status::Modified), "{changes:?}");
+        assert_eq!(ran(&marker), Vec::<String>::new());
+    }
+
+    #[test]
+    fn safe_config_keeps_only_plain_known_keys() {
+        let (_tmp, root) = repo(&[("a.txt", "x")]);
+        run(&root, &["config", "core.ignorecase", "true"]);
+        run(&root, &["config", "core.autocrlf", "input"]);
+        run(&root, &["config", "core.bare", "true"]);
+        run(&root, &["config", "core.fsmonitor", "evil"]);
+        run(&root, &["config", "core.eol", "lf\n[filter \"z\"]\n\tclean = evil"]);
+        run(&root, &["config", "extensions.worktreeConfig", "true"]);
+        let cfg = safe_config(&root, &root.join(".git/config")).unwrap();
+        assert!(cfg.starts_with("[core]\n\tbare = false\n"), "{cfg}");
+        assert!(cfg.contains("\tignorecase = true\n") && cfg.contains("\tautocrlf = input\n"), "{cfg}");
+        assert!(cfg.contains("\trepositoryformatversion = 0\n"), "{cfg}");
+        for bad in ["fsmonitor", "evil", "filter", "eol", "worktree", "bare = true"] {
+            assert!(!cfg.contains(bad), "{bad} in {cfg}");
+        }
+    }
+
+    #[test]
+    fn copies_folders_without_their_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("refs");
+        fs::create_dir_all(from.join("heads")).unwrap();
+        fs::write(from.join("heads/main"), "abc\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", from.join("heads/escape")).unwrap();
+        let to = tmp.path().join("copy");
+        copy_all(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(to.join("heads/main")).unwrap(), "abc\n");
+        assert!(!to.join("heads/escape").exists());
     }
 }

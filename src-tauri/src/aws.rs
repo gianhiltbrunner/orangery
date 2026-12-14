@@ -9,6 +9,11 @@
 //! `aws configure export-credentials`, so SSO, roles and MFA work) and sent to
 //! the real AWS endpoint over HTTPS. The upstream host is derived from the
 //! scope, never from the request's Host header, so this can only reach AWS.
+//!
+//! Calls that answer with credentials of their own (`sts:GetSessionToken`,
+//! `sts:AssumeRole`, `iam:CreateAccessKey`, …) are refused: they would put a
+//! working AWS secret in the sandbox, usable without Pitwall and after the
+//! tab is gone. See [`refused_action`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -148,6 +153,16 @@ async fn handle(proxy: Arc<Proxy>, req: Request) -> Response {
     } else {
         (body.to_vec(), vec![])
     };
+    let target = parts.headers.get("x-amz-target").and_then(|v| v.to_str().ok());
+    if let Some(action) = refused_action(&scope.service, parts.uri.query().unwrap_or(""), target, &body) {
+        return error(
+            StatusCode::FORBIDDEN,
+            &format!(
+                "Pitwall doesn't forward {action} from a sandbox: it would hand the sandbox AWS credentials of its own. \
+                 Use the profile's permissions through Pitwall instead."
+            ),
+        );
+    }
     // The CLI may take a moment (SSO, role chaining): off the async runtime.
     let creds = {
         let (p, profile) = (proxy.clone(), session.profile.clone());
@@ -193,6 +208,44 @@ pub struct Scope {
 }
 
 /// `AWS4-HMAC-SHA256 Credential=AKID/20261214/eu-central-1/s3/aws4_request, …`
+/// The AWS action a request asks for that hands out credentials, as
+/// `service:Action`, or `None` if it may go through. Query APIs (STS, IAM)
+/// name the action in the query string or the form body, JSON APIs in
+/// `X-Amz-Target`; every place counts, so a request can't name a harmless
+/// action in one and the real one in another. STS is allowlisted (only
+/// `GetCallerIdentity`); elsewhere the credential-making actions are listed.
+pub fn refused_action(service: &str, query: &str, target: Option<&str>, body: &[u8]) -> Option<String> {
+    let mut actions: Vec<String> = form_urlencoded::parse(query.as_bytes())
+        .chain(form_urlencoded::parse(body))
+        .filter(|(k, _)| k == "Action")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    actions.extend(target.and_then(|t| t.rsplit('.').next()).map(String::from));
+    let refused: &[&str] = match service {
+        "sts" => {
+            let allowed = ["getcalleridentity"];
+            if actions.is_empty() {
+                return Some("sts:(no action)".into());
+            }
+            return actions.into_iter().find(|a| !allowed.contains(&a.to_ascii_lowercase().as_str())).map(|a| format!("sts:{a}"));
+        }
+        "iam" => &[
+            "createaccesskey",
+            "updateaccesskey",
+            "createloginprofile",
+            "updateloginprofile",
+            "createservicespecificcredential",
+            "resetservicespecificcredential",
+            "uploadsshpublickey",
+            "uploadsigningcertificate",
+        ],
+        "cognito-identity" => &["getcredentialsforidentity", "getopenidtoken", "getopenidtokenfordeveloperidentity"],
+        "sso" | "sso-oauth" | "signin" => return Some(format!("{service}:{}", actions.first().map_or("*", |a| a))),
+        _ => &[],
+    };
+    actions.into_iter().find(|a| refused.contains(&a.to_ascii_lowercase().as_str())).map(|a| format!("{service}:{a}"))
+}
+
 pub fn parse_authorization(header: &str) -> Option<Scope> {
     let rest = header.strip_prefix("AWS4-HMAC-SHA256 ")?;
     let credential = rest.split(',').map(str::trim).find_map(|p| p.strip_prefix("Credential="))?;
@@ -473,6 +526,31 @@ mod tests {
     }
 
     #[test]
+    fn refuses_calls_that_hand_out_credentials() {
+        let r = |svc, q, target, body: &str| refused_action(svc, q, target, body.as_bytes());
+        assert_eq!(r("sts", "Action=GetCallerIdentity&Version=2011-06-15", None, ""), None);
+        assert_eq!(r("sts", "", None, "Action=GetCallerIdentity&Version=2011-06-15"), None);
+        assert_eq!(r("sts", "", None, "Action=GetSessionToken&DurationSeconds=129600").as_deref(), Some("sts:GetSessionToken"));
+        assert_eq!(r("sts", "Action=AssumeRole&RoleArn=x", None, "").as_deref(), Some("sts:AssumeRole"));
+        assert_eq!(r("sts", "Action=GetFederationToken", None, "").as_deref(), Some("sts:GetFederationToken"));
+        // A harmless action in one place doesn't cover a real one in another.
+        assert_eq!(r("sts", "Action=GetCallerIdentity", None, "Action=AssumeRole").as_deref(), Some("sts:AssumeRole"));
+        assert_eq!(r("sts", "Action=GetCallerIdentity", Some("AWSSecurityTokenServiceV20110615.AssumeRole"), "").as_deref(), Some("sts:AssumeRole"));
+        assert_eq!(r("sts", "Act%69on=AssumeRole", None, "").as_deref(), Some("sts:AssumeRole"), "percent-encoded names count too");
+        assert_eq!(r("sts", "", None, "").as_deref(), Some("sts:(no action)"));
+        assert_eq!(r("sts", "Action=assumerole", None, "").as_deref(), Some("sts:assumerole"));
+        assert_eq!(r("iam", "", None, "Action=CreateAccessKey&UserName=me").as_deref(), Some("iam:CreateAccessKey"));
+        assert_eq!(r("iam", "", None, "Action=ListUsers"), None);
+        assert_eq!(
+            r("cognito-identity", "", Some("AWSCognitoIdentityService.GetCredentialsForIdentity"), "{}").as_deref(),
+            Some("cognito-identity:GetCredentialsForIdentity")
+        );
+        assert!(r("sso", "", None, "").is_some());
+        assert_eq!(r("s3", "list-type=2", None, ""), None);
+        assert_eq!(r("dynamodb", "", Some("DynamoDB_20120810.ListTables"), "{}"), None);
+    }
+
+    #[test]
     fn routes_only_to_aws_hosts() {
         assert_eq!(upstream_host("sts", "eu-central-1", "/").as_deref(), Some("sts.eu-central-1.amazonaws.com"));
         assert_eq!(upstream_host("s3", "eu-central-2", "/bucket/key").as_deref(), Some("s3.eu-central-2.amazonaws.com"));
@@ -639,5 +717,10 @@ mod tests {
         let (status, text) = post("PWAKUNKNOWNUNKNOWN00", "");
         assert_eq!(status, 403);
         assert!(text.contains("unknown access key"));
+        // A call that would hand out credentials never reaches AWS.
+        let (status, text) = post("PWAKABCDEFGHIJKLMNOP", "Action=GetSessionToken&DurationSeconds=129600");
+        assert_eq!(status, 403);
+        assert!(text.contains("doesn't forward sts:GetSessionToken"), "{text}");
+        assert_eq!(hosts.lock().unwrap().len(), 1, "nothing more went upstream");
     }
 }

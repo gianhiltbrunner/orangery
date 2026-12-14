@@ -9,6 +9,7 @@
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
+  import { explainSbx } from "./sbx-errors";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
   let {
@@ -188,7 +189,7 @@
           // sandbox runs its agent itself: nothing to type.
           if (command && !spec) ptyWrite(spawned, `${command}\r`);
         },
-        (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
+        (e) => t.write(`\x1b[31m${spec ? `Can't start the sandbox: ${explainSbx(e)}` : `Failed to start shell: ${e}`}\x1b[0m\r\n`),
       );
 
     // Before attaching: the sandbox is created (with Pitwall's files) and
@@ -199,7 +200,7 @@
         () => {
           if (!disposed) spawn();
         },
-        (e) => t.write(`\x1b[31mCan't prepare the sandbox: ${e}\x1b[0m\r\n`),
+        (e) => t.write(`\x1b[31mCan't prepare the sandbox: ${explainSbx(e)}\x1b[0m\r\n`),
       );
     } else {
       spawn();
