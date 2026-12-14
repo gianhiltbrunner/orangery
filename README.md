@@ -1,3 +1,5 @@
+<p align="center"><img src="design/icon.png" width="128" alt=""></p>
+
 # Pitwall
 
 A small, snappy, open-source desktop app for one workflow: browse a folder, preview files, review what changed, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
@@ -18,24 +20,58 @@ Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows fi
 
 See [docs/HANDOVER.md](docs/HANDOVER.md) for the full spec, MVP order and acceptance checklist.
 
-## Prerequisites
+## Install (macOS)
+
+```sh
+brew install --cask gianhiltbrunner/tap/pitwall
+```
+
+Update with `brew upgrade --cask pitwall`. You can also download the zip from [Releases](https://github.com/gianhiltbrunner/pitwall/releases) and drag `Pitwall.app` to Applications. It's a universal build for Apple Silicon and Intel.
+
+The app isn't notarized by Apple. The cask removes the quarantine flag for you. If you installed from the zip and macOS says it can't verify the app, run `xattr -dr com.apple.quarantine /Applications/Pitwall.app` once.
+
+Windows and Linux: build from source (below).
+
+## Getting started
+
+1. Open a folder (⌘O).
+2. Open **Settings** (⌘,) → **Sessions** and turn on the agents you use. None are on by default, and Pitwall doesn't install them: `claude`, `codex`, `opencode` or `pi` must already be on your `PATH`. You can also add your own profile (any command, e.g. `aider` or a plain shell).
+3. Click **+** in the tab bar to start a session.
+
+Pitwall has no telemetry and makes no network calls of its own. The MCP server listens on 127.0.0.1 only, with a separate token for each session.
+
+## Build from source
+
+### Prerequisites
 
 - Node.js 20+
 - Rust (stable) via [rustup](https://rustup.rs)
 - Platform prerequisites: <https://v2.tauri.app/start/prerequisites/>
 
-## Develop
+### Develop
 
 ```sh
 npm install
 npm run tauri dev
 ```
 
-## Release build
+### Release build
 
 ```sh
 npm run tauri build
 ```
+
+The tests run with `npm test` and `cd src-tauri && cargo test`.
+
+### Publishing a release (maintainer)
+
+Bump `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, commit, then:
+
+```sh
+scripts/release.sh --publish
+```
+
+This builds a universal `Pitwall.app` and zips it. It tags `v<version>`, creates the GitHub release and updates the cask in [gianhiltbrunner/homebrew-tap](https://github.com/gianhiltbrunner/homebrew-tap). Without `--publish` it only builds the zip, in `release/`.
 
 ## License
 
