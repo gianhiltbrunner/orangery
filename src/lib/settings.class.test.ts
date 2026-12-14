@@ -220,7 +220,10 @@ describe("built-in commands", () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
     const { BUILTIN_PROFILES } = await import("./settings.svelte");
     const byId = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, p]));
-    expect(byId.claude.command).toBe('claude --mcp-config "$env:PITWALL_MCP_CONFIG"');
+    expect(byId.claude.command).toBe('claude --session-id "$env:PITWALL_TAB_ID" --mcp-config "$env:PITWALL_MCP_CONFIG"');
+    expect(byId.claude.resume).toBe(
+      'claude --resume "$env:PITWALL_TAB_ID" --mcp-config "$env:PITWALL_MCP_CONFIG"; if (-not $?) { claude --session-id "$env:PITWALL_TAB_ID" --mcp-config "$env:PITWALL_MCP_CONFIG" }',
+    );
     expect(byId.codex.resume).toContain("mcp_servers.pitwall.url=$env:PITWALL_MCP_URL");
     expect(byId.codex.resume).toMatch(/ resume --last; if \(-not \$\?\) \{ codex .*\}$/);
     expect(byId.opencode.command).toBe("$env:OPENCODE_CONFIG_CONTENT=$env:PITWALL_OPENCODE_CONFIG; opencode");

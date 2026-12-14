@@ -237,7 +237,7 @@
     if (saved) {
       // Tabs keep a copy of the profile they were opened with; bring copies
       // of old built-in defaults up to date (e.g. resume's fresh-start fallback).
-      saved.sessions = saved.sessions.map((s) => ({ ...s, profile: upgradeSnapshot(s.profile) }));
+      saved.sessions = saved.sessions.map((s) => ({ ...s, profile: upgradeSnapshot(s.profile, !s.tabId) }));
       store.restore(saved);
     }
     // Older builds kept the last folder in localStorage.

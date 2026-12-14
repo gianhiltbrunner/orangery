@@ -65,6 +65,7 @@ export const gitWorktrees = () => invoke<Worktree[]>("git_worktrees");
 
 export function ptySpawn(
   session: number,
+  tabId: string,
   cwd: string | null,
   cols: number,
   rows: number,
@@ -72,7 +73,7 @@ export function ptySpawn(
 ) {
   const channel = new Channel<ArrayBuffer>();
   channel.onmessage = (buf) => onData(new Uint8Array(buf));
-  return invoke<number>("pty_spawn", { session, cwd, cols, rows, onData: channel });
+  return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, onData: channel });
 }
 
 export const loadState = (name: "settings" | "sessions") => invoke<unknown>("load_state", { name });

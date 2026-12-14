@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULTS, normalize, UI_SCALE, upgradeSnapshot } from "./settings.svelte";
+import { BUILTIN_PROFILES, DEFAULTS, normalize, UI_SCALE, upgradeSnapshot } from "./settings.svelte";
 import { THEME_IDS } from "./themes";
+
+const CLAUDE = 'claude --session-id "$PITWALL_TAB_ID" --mcp-config "$PITWALL_MCP_CONFIG"';
+const CLAUDE_RESUME = `claude --resume "$PITWALL_TAB_ID" --mcp-config "$PITWALL_MCP_CONFIG" || ${CLAUDE}`;
 
 describe("settings", () => {
   it("fills defaults for a missing file", () => {
@@ -92,10 +95,8 @@ describe("settings", () => {
       ],
     });
     expect(s.profiles.map((p) => p.id)).toEqual(["claude", "codex", "opencode", "pi", "shell"]);
-    expect(s.profiles[0].command).toBe('claude --mcp-config "$PITWALL_MCP_CONFIG"');
-    expect(s.profiles[0].resume).toBe(
-      'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
-    );
+    expect(s.profiles[0].command).toBe(CLAUDE);
+    expect(s.profiles[0].resume).toBe(CLAUDE_RESUME);
 
     // Removing one later sticks.
     const again = normalize({ ...s, profiles: s.profiles.filter((p) => p.id !== "codex") });
@@ -125,11 +126,50 @@ describe("settings", () => {
       command: 'claude --mcp-config "$PITWALL_MCP_CONFIG"',
       resume: 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"',
     };
-    expect(upgradeSnapshot(old).resume).toBe(
-      'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || claude --mcp-config "$PITWALL_MCP_CONFIG"',
-    );
+    expect(upgradeSnapshot(old)).toEqual({ ...old, command: CLAUDE, resume: CLAUDE_RESUME });
     const custom = { name: "Mine", command: "claude --model opus", resume: "claude --continue" };
     expect(upgradeSnapshot(custom)).toBe(custom);
+    expect(upgradeSnapshot(custom, true)).toBe(custom);
+  });
+
+  describe("Claude tabs resume their own conversation", () => {
+    const LEGACY = 'claude --mcp-config "$PITWALL_MCP_CONFIG"';
+    const LEGACY_RESUME = 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG" || ' + LEGACY;
+
+    it("starts each tab under its tab id and resumes that id, else starts fresh", () => {
+      const claude = BUILTIN_PROFILES.find((p) => p.id === "claude")!;
+      expect(claude.command).toBe('claude --session-id "$PITWALL_TAB_ID" --mcp-config "$PITWALL_MCP_CONFIG"');
+      expect(claude.resume).toBe(`claude --resume "$PITWALL_TAB_ID" --mcp-config "$PITWALL_MCP_CONFIG" || ${claude.command}`);
+    });
+
+    it.each([
+      ["claude", ""],
+      ["claude", "claude --continue"],
+      [LEGACY, 'claude --continue --mcp-config "$PITWALL_MCP_CONFIG"'],
+      [LEGACY, LEGACY_RESUME],
+    ])("tabs saved before tab ids (%s / %s) keep resuming the folder's latest conversation", (command, resume) => {
+      const p = { name: "Claude", command, resume };
+      expect(upgradeSnapshot(p, true)).toEqual({ ...p, command: LEGACY, resume: LEGACY_RESUME });
+      // With a tab id they move to the exact resume.
+      expect(upgradeSnapshot(p, false)).toEqual({ ...p, command: CLAUDE, resume: CLAUDE_RESUME });
+    });
+
+    it("leaves current snapshots alone, with or without a tab id", () => {
+      const p = { name: "Claude", command: CLAUDE, resume: CLAUDE_RESUME };
+      expect(upgradeSnapshot(p)).toEqual(p);
+      expect(upgradeSnapshot(p, true)).toEqual(p);
+    });
+
+    it("upgrades untouched built-in Claude profiles from the --continue default", () => {
+      const s = normalize({ profiles: [{ id: "claude", name: "Claude", command: LEGACY, resume: LEGACY_RESUME, enabled: true }] });
+      expect(s.profiles[0]).toMatchObject({ command: CLAUDE, resume: CLAUDE_RESUME, enabled: true });
+    });
+
+    it("other built-ins still upgrade normally for legacy tabs", () => {
+      const codex = BUILTIN_PROFILES.find((p) => p.id === "codex")!;
+      const p = { name: "Codex", command: codex.command, resume: `${codex.command} resume --last` };
+      expect(upgradeSnapshot(p, true)).toEqual({ ...p, resume: codex.resume });
+    });
   });
 
   it("leaves customised built-ins alone", () => {

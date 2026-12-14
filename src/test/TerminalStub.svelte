@@ -6,6 +6,7 @@
     theme: { background: string };
     fontSize: number;
     session: number;
+    tabId: string;
     cwd: string | null;
     command?: string | null;
     isShortcut?: (e: KeyboardEvent) => boolean;

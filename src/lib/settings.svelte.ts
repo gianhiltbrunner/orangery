@@ -59,7 +59,12 @@ const opencodeEnv = isWindows
 const orElse = (resume: string, fresh: string) =>
   isWindows ? `${resume}; if (-not $?) { ${fresh} }` : `${resume} || ${fresh}`;
 
-const claude = `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`;
+// Each tab starts its own conversation under its tab id and resumes exactly
+// that one, so several Claude tabs in one folder all come back.
+const claude = `claude --session-id ${q("PITWALL_TAB_ID")} --mcp-config ${q("PITWALL_MCP_CONFIG")}`;
+/** The built-in before tab ids; tabs saved with it resume the folder's latest conversation. */
+const claudeLegacy = `claude --mcp-config ${q("PITWALL_MCP_CONFIG")}`;
+const claudeLegacyResume = orElse(`claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`, claudeLegacy);
 const codex = `codex ${codexMcp}`;
 const opencode = `${opencodeEnv}opencode`;
 const pi = `pi -e ${q("PITWALL_PI_EXTENSION")}`;
@@ -69,7 +74,7 @@ export const BUILTIN_PROFILES: Profile[] = [
     id: "claude",
     name: "Claude",
     command: claude,
-    resume: orElse(`claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`, claude),
+    resume: orElse(`claude --resume ${q("PITWALL_TAB_ID")} --mcp-config ${q("PITWALL_MCP_CONFIG")}`, claude),
     enabled: false,
   },
   { id: "codex", name: "Codex", command: codex, resume: orElse(`${codex} resume --last`, codex), enabled: false },
@@ -96,8 +101,8 @@ export const BUILTIN_PROFILES: Profile[] = [
  */
 const PREVIOUS_DEFAULTS: Record<string, { command: string[]; resume: string[] }> = {
   claude: {
-    command: ["claude", claude],
-    resume: ["", "claude --continue", `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`],
+    command: ["claude", claudeLegacy],
+    resume: ["", "claude --continue", `claude --continue --mcp-config ${q("PITWALL_MCP_CONFIG")}`, claudeLegacyResume],
   },
   codex: { command: [codex], resume: [`${codex} resume --last`] },
   opencode: { command: [opencode], resume: [`${opencode} --continue`] },
@@ -171,11 +176,16 @@ export function normalize(raw: unknown): SettingsData {
 /**
  * A saved tab's command/resume pair, upgraded if it is an earlier default of
  * a built-in (tabs keep a copy of the profile they were opened with).
+ *
+ * `legacy`: the tab was saved before tab ids. Its conversation wasn't started
+ * under its tab id, so Claude tabs keep resuming the folder's latest
+ * conversation instead of switching to `--resume $PITWALL_TAB_ID`.
  */
-export function upgradeSnapshot<T extends { command: string; resume: string }>(p: T): T {
+export function upgradeSnapshot<T extends { command: string; resume: string }>(p: T, legacy = false): T {
   for (const [id, old] of Object.entries(PREVIOUS_DEFAULTS)) {
     const now = BUILTIN_PROFILES.find((b) => b.id === id)!;
     if (old.command.includes(p.command) && old.resume.includes(p.resume)) {
+      if (legacy && id === "claude") return { ...p, command: claudeLegacy, resume: claudeLegacyResume };
       return { ...p, command: now.command, resume: now.resume };
     }
   }

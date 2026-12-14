@@ -16,4 +16,4 @@
   }
 </script>
 
-<Terminal active={p.active} theme={p.theme} fontSize={p.fontSize} session={1} cwd="/r" />
+<Terminal active={p.active} theme={p.theme} fontSize={p.fontSize} session={1} tabId="00000000-0000-4000-8000-000000000001" cwd="/r" />

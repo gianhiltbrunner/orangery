@@ -118,6 +118,12 @@ fn canonical_dir(path: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// A tab id is a UUID; anything else stays out of the shell's environment.
+fn is_tab_id(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
 /// Where a new shell starts: its session's folder if it still exists, else home.
 fn session_cwd(cwd: Option<&str>, home: Option<PathBuf>) -> PathBuf {
     cwd.and_then(|c| dunce::canonicalize(PathBuf::from(c)).ok())
@@ -255,6 +261,7 @@ fn pty_spawn(
     app: tauri::AppHandle,
     state: State<AppState>,
     session: u32,
+    tab_id: Option<String>,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
@@ -262,10 +269,13 @@ fn pty_spawn(
 ) -> Result<u32, String> {
     let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
     let token = state.mcp.register(mcp::Client { session, folder: cwd.clone() });
-    let env = match state.agents.get() {
+    let mut env = match state.agents.get() {
         Some(a) => a.session_env(&token).map_err(err)?,
         None => vec![],
     };
+    if let Some(id) = tab_id.filter(|id| is_tab_id(id)) {
+        env.push(("PITWALL_TAB_ID".into(), id));
+    }
     let id_cell = Arc::new(OnceLock::<u32>::new());
     let exit_id = id_cell.clone();
     let spawned = state.ptys.spawn(
@@ -576,6 +586,17 @@ mod tests {
         *state.root.lock().unwrap() = Some(canonical_dir(&s(base.join("two"))).unwrap());
         assert!(state.read_text(&s(base.join("one/f.txt"))).is_err());
         assert_eq!(state.read_text(&s(base.join("two/f.txt"))).unwrap().text, "two");
+    }
+
+    #[test]
+    fn only_uuids_become_tab_ids() {
+        assert!(is_tab_id("0c07269b-e130-4f68-a77d-5d7e022b324f"));
+        assert!(is_tab_id("0C07269B-E130-4F68-A77D-5D7E022B324F"));
+        for bad in ["", "abc", "0c07269b-e130-4f68-a77d-5d7e022b324", "0c07269b-e130-4f68-a77d-5d7e022b324fa",
+            "0c07269be-130-4f68-a77d-5d7e022b324f", "0c07269b-e130-4f68-a77d-5d7e022b324g", "0c07269b-e130-4f68-a77d-5d7e022b32;f",
+            "$(rm -rf ~)-e130-4f68-a77d-5d7e022b3"] {
+            assert!(!is_tab_id(bad), "{bad}");
+        }
     }
 
     #[test]

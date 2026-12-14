@@ -44,7 +44,7 @@ describe("new session menu", () => {
     await fireEvent.click(screen.getByTitle("New session"));
     const menu = screen.getByRole("menu");
     const items = within(menu).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude --mcp-config \"$PITWALL_MCP_CONFIG\" Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
+    expect(items).toEqual(["Claude claude --session-id \"$PITWALL_TAB_ID\" --mcp-config \"$PITWALL_MCP_CONFIG\" Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,"]);
     expect(within(menu).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual(["Claude Code", "Shell"]);
     await fireEvent.click(within(menu).getByText("Shell"));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -379,6 +379,16 @@ describe("terminal theme", () => {
     await tick();
     expect(mounted.get(a.key)!.theme).toEqual(themeById("paper")!.terminal);
     expect(mounted.get(b.key)!.theme).toEqual(themeById("paper")!.terminal);
+  });
+
+  it("gives each terminal its own tab's id", async () => {
+    const { store, profile } = setup();
+    const a = store.add(profile("shell"), "/r");
+    const b = store.add(profile("shell"), "/r");
+    await tick();
+    expect(mounted.get(a.key)!.tabId).toBe(a.tabId);
+    expect(mounted.get(b.key)!.tabId).toBe(b.tabId);
+    expect(a.tabId).not.toBe(b.tabId);
   });
 
   it("passes the terminal font size, not the interface scale", async () => {

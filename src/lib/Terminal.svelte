@@ -15,6 +15,7 @@
     theme,
     fontSize,
     session,
+    tabId,
     cwd,
     command = null,
     isShortcut = () => false,
@@ -29,6 +30,8 @@
     fontSize: number;
     /** Session key, so agent tool calls map back to this tab. */
     session: number;
+    /** `$PITWALL_TAB_ID` in the shell. */
+    tabId: string;
     /** Folder to start in; null = home. */
     cwd: string | null;
     /** Typed into the shell once it starts, e.g. "claude". */
@@ -127,7 +130,7 @@
       perfTerminals.set(session, { term: t, ptyId: () => id });
       mark("term_start");
     }
-    ptySpawn(session, cwd, t.cols, t.rows, (bytes) => {
+    ptySpawn(session, tabId, cwd, t.cols, t.rows, (bytes) => {
       t.write(bytes);
       onoutput?.();
       if (perfOn) for (const tap of outputTaps) tap(session, bytes);

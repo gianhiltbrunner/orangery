@@ -145,8 +145,9 @@
           <p class="help">
             Tabs come back after a restart. The <em>resume</em> command runs instead of the command
             for the first restored tab of that profile in each folder (e.g.
-            <code>claude --continue</code>, <code>codex resume --last</code>); empty means the
-            command.
+            <code>codex resume --last</code>); empty means the command. Each tab has a stable
+            <code>$PITWALL_TAB_ID</code>: a resume command using it runs for every tab, so each can
+            reopen its own conversation (Claude: <code>--session-id</code> / <code>--resume</code>).
           </p>
           <div class="grid">
             <span class="head" title="Shown in the + menu">On</span>

@@ -27,12 +27,20 @@ export interface Session {
   started: boolean;
   /** Start with the profile's resume command instead of its command. */
   resume: boolean;
+  /**
+   * Stable across restarts and given to the shell as `$PITWALL_TAB_ID`, so a
+   * profile can tie the tab to one conversation (`claude --session-id` /
+   * `--resume`).
+   */
+  tabId: string;
 }
 
 export interface SavedSession {
   profile: SessionProfile;
   folder: string | null;
   name: string;
+  /** Missing in files from before tab ids: such tabs resume the old way. */
+  tabId?: string;
 }
 
 export interface SavedState {
@@ -101,6 +109,7 @@ export class SessionStore {
       burstStart: null,
       started: true,
       resume: false,
+      tabId: crypto.randomUUID(),
       ...opts,
     };
     this.list.push(s);
@@ -240,24 +249,28 @@ export class SessionStore {
       version: 1,
       root: this.current,
       recents: [...this.recents],
-      sessions: this.list.map((s) => ({ profile: { ...s.profile }, folder: s.folder, name: s.name })),
+      sessions: this.list.map((s) => ({ profile: { ...s.profile }, folder: s.folder, name: s.name, tabId: s.tabId })),
       active,
     };
   }
 
   /**
-   * Recreates saved tabs without starting them. Only the first restored tab
-   * per folder and profile resumes, since resume commands usually pick up the
-   * folder's latest conversation and two tabs would share it.
+   * Recreates saved tabs without starting them. A resume command that names
+   * the tab (`$PITWALL_TAB_ID`) resumes every tab, each its own conversation.
+   * Others usually pick up the folder's latest conversation, which two tabs
+   * would share, so only the first tab per folder and profile resumes.
    */
   restore(state: SavedState) {
     this.recents = state.recents.filter((r) => typeof r === "string").slice(0, MAX_RECENTS);
     const resumed = new Set<string>();
     for (const saved of state.sessions) {
       const id = `${folderKey(saved.folder)}\0${saved.profile.command}`;
-      const resume = !!saved.profile.resume && !resumed.has(id);
-      if (resume) resumed.add(id);
-      this.add(saved.profile, saved.folder, { name: saved.name, started: false, resume });
+      const exact = usesTabId(saved.profile.resume);
+      const resume = !!saved.profile.resume && (exact || !resumed.has(id));
+      if (resume && !exact) resumed.add(id);
+      const opts: Partial<Session> = { name: saved.name, started: false, resume };
+      if (saved.tabId) opts.tabId = saved.tabId;
+      this.add(saved.profile, saved.folder, opts);
     }
     for (const [k, i] of Object.entries(state.active)) {
       const s = this.list.filter((x) => folderKey(x.folder) === k)[i];
@@ -265,6 +278,11 @@ export class SessionStore {
     }
   }
 }
+
+/** Whether a command refers to the tab's own id, so it can resume exactly that tab. */
+export const usesTabId = (command: string) => command.includes("PITWALL_TAB_ID");
+
+const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Validates a saved-sessions file, dropping anything malformed. */
 export function parseSaved(raw: unknown): SavedState | null {
@@ -277,6 +295,8 @@ export function parseSaved(raw: unknown): SavedState | null {
       profile: { name: str(s.profile.name) || "Session", command: s.profile.command, resume: str(s.profile.resume) },
       folder: typeof s.folder === "string" ? s.folder : null,
       name: str(s.name),
+      // Only UUIDs: the id ends up in the shell's environment.
+      ...(typeof s.tabId === "string" && TAB_ID.test(s.tabId) ? { tabId: s.tabId.toLowerCase() } : {}),
     }));
   const active: Record<string, number> = {};
   for (const [k, v] of Object.entries(d.active ?? {})) if (Number.isInteger(v)) active[k] = v as number;

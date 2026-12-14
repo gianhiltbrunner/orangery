@@ -82,8 +82,15 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 vi.mock("./ipc", () => ({
-  ptySpawn: (session: number, cwd: string | null, cols: number, rows: number, onData: (b: Uint8Array) => void) => {
-    ipc.calls.push(["spawn", session, cwd, cols, rows]);
+  ptySpawn: (
+    session: number,
+    tabId: string,
+    cwd: string | null,
+    cols: number,
+    rows: number,
+    onData: (b: Uint8Array) => void,
+  ) => {
+    ipc.calls.push(["spawn", session, tabId, cwd, cols, rows]);
     ipc.onData = onData;
     return ipc.spawn.result;
   },
@@ -96,6 +103,7 @@ import TerminalHost from "../test/TerminalHost.svelte";
 import Terminal from "./Terminal.svelte";
 
 const light = themeById("light")!.terminal;
+const TAB = "00000000-0000-4000-8000-000000000001";
 const nord = themeById("nord")!.terminal;
 
 beforeEach(() => {
@@ -130,7 +138,7 @@ type Props = {
 
 /** Renders a terminal and waits for it to start (fonts load, then xterm opens). */
 async function setup(props: Props = {}) {
-  const all = { active: true, theme: light, fontSize: 13, session: 1, cwd: "/r", command: null, ...props };
+  const all = { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: "/r", command: null, ...props };
   const r = render(Terminal, all);
   await vi.waitFor(() => expect(xterm.FakeTerminal.all).toHaveLength(1));
   await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "resize")).toBe(true));
@@ -202,7 +210,7 @@ describe("Terminal session", () => {
   it("spawns a pty in its folder at its size and types the command", async () => {
     await setup({ command: "claude" });
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["write", 7, "claude\r"]));
-    expect(ipc.calls[0]).toEqual(["spawn", 1, "/r", 80, 24]);
+    expect(ipc.calls[0]).toEqual(["spawn", 1, TAB, "/r", 80, 24]);
     expect(ipc.calls).toContainEqual(["resize", 7, 80, 24]);
   });
 
@@ -229,7 +237,7 @@ describe("Terminal session", () => {
 
   it("reports a failed spawn in the terminal", async () => {
     ipc.spawn.result = Promise.reject("no shell");
-    render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, cwd: null });
+    render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null });
     await vi.waitFor(() => expect(xterm.FakeTerminal.all[0]?.written.join("")).toContain("Failed to start shell: no shell"));
   });
 
@@ -275,7 +283,7 @@ describe("Terminal session", () => {
   it("kills a pty that finishes spawning after the terminal is gone", async () => {
     let resolve!: (id: number) => void;
     ipc.spawn.result = new Promise((r) => (resolve = r));
-    const { unmount } = render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, cwd: null });
+    const { unmount } = render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null });
     await vi.waitFor(() => expect(ipc.calls[0]?.[0]).toBe("spawn"));
     unmount();
     resolve(5);

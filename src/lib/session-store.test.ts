@@ -5,6 +5,9 @@ import {
   IDLE_MS,
   NOTIFY_GAP_MS,
   parseSaved,
+  usesTabId,
+  type SavedSession,
+  type SavedState,
   sessionLabel,
   SessionStore,
   WORK_MS,
@@ -403,6 +406,82 @@ describe("SessionStore", () => {
     });
   });
 
+  describe("tab ids", () => {
+    const exact = { name: "Claude", command: 'claude --session-id "$PITWALL_TAB_ID"', resume: 'claude --resume "$PITWALL_TAB_ID"' };
+    const T1 = "0c07269b-e130-4f68-a77d-5d7e022b324f";
+    const T2 = "38b25fb1-e082-46c0-9d46-06a6bc984b1c";
+    const state = (sessions: SavedSession[]): SavedState => ({ version: 1, root: "/a", recents: [], sessions, active: {} });
+
+    it("gives every new tab its own UUID", () => {
+      const a = store.add(claude, "/a");
+      const b = store.add(claude, "/a");
+      expect(a.tabId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(b.tabId).not.toBe(a.tabId);
+    });
+
+    it("keeps tab ids across a save and restore", () => {
+      const a = store.add(exact, "/a");
+      const b = store.add(exact, "/a");
+      const saved = parseSaved(JSON.parse(JSON.stringify(store.serialize())))!;
+      const next = new SessionStore();
+      next.restore(saved);
+      expect(next.list.map((s) => s.tabId)).toEqual([a.tabId, b.tabId]);
+    });
+
+    it("resumes every tab whose resume command names its tab id", () => {
+      const next = new SessionStore();
+      next.restore(
+        state([
+          { profile: exact, folder: "/a", name: "", tabId: T1 },
+          { profile: exact, folder: "/a", name: "", tabId: T2 },
+        ]),
+      );
+      expect(next.list.map((s) => [s.tabId, s.resume])).toEqual([
+        [T1, true],
+        [T2, true],
+      ]);
+    });
+
+    it("still resumes only the first tab per folder for folder-wide resume commands", () => {
+      const next = new SessionStore();
+      next.restore(
+        state([
+          { profile: claude, folder: "/a", name: "", tabId: T1 },
+          { profile: claude, folder: "/a", name: "", tabId: T2 },
+          { profile: claude, folder: "/b", name: "" },
+          { profile: exact, folder: "/a", name: "" },
+        ]),
+      );
+      expect(next.list.map((s) => s.resume)).toEqual([true, false, true, true]);
+    });
+
+    it("gives tabs saved before tab ids a fresh one", () => {
+      const next = new SessionStore();
+      next.restore(state([{ profile: claude, folder: "/a", name: "" }]));
+      expect(next.list[0].tabId).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it.each([
+      ["a UUID", T1, T1],
+      ["an upper-case UUID", T1.toUpperCase(), T1],
+      ["no id", undefined, undefined],
+      ["garbage", "not-a-uuid", undefined],
+      ["shell syntax", "$(touch /tmp/x)", undefined],
+      ["a number", 42, undefined],
+      ["a UUID with extra text", `${T1};ls`, undefined],
+    ])("parseSaved keeps %s only if it is a UUID", (_, tabId, kept) => {
+      const parsed = parseSaved({ sessions: [{ profile: claude, folder: "/a", name: "", tabId }] })!;
+      expect(parsed.sessions[0].tabId).toBe(kept);
+    });
+
+    it("usesTabId spots the variable in any shell syntax", () => {
+      expect(usesTabId('claude --resume "$PITWALL_TAB_ID"')).toBe(true);
+      expect(usesTabId('claude --resume "$env:PITWALL_TAB_ID"')).toBe(true);
+      expect(usesTabId("claude --continue")).toBe(false);
+      expect(usesTabId("")).toBe(false);
+    });
+  });
+
   describe("serialize/restore", () => {
     it("ignores out-of-range active indices", () => {
       const next = new SessionStore();
@@ -443,7 +522,9 @@ describe("SessionStore", () => {
       const saved = store.serialize();
       expect(saved.active).toEqual({ "/a": 0 });
       expect(saved.root).toBe("/a");
-      expect(saved.sessions).toEqual([{ profile: { name: "Claude", command: "claude", resume: "claude --continue" }, folder: "/a", name: "" }]);
+      expect(saved.sessions).toEqual([
+        { profile: { name: "Claude", command: "claude", resume: "claude --continue" }, folder: "/a", name: "", tabId: a.tabId },
+      ]);
       // The snapshot is a copy.
       saved.sessions[0].profile.name = "x";
       expect(a.profile.name).toBe("Claude");

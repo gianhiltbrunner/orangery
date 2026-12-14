@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // Interface text follows Settings > Appearance > Interface text size through
@@ -15,7 +15,8 @@ function files(dir: string): string[] {
   });
 }
 
-const sources = files(SRC).map((p) => ({ path: relative(SRC, p), text: readFileSync(p, "utf8") }));
+// Forward slashes on every platform (Windows' relative() uses backslashes).
+const sources = files(SRC).map((p) => ({ path: relative(SRC, p).split(sep).join("/"), text: readFileSync(p, "utf8") }));
 
 // The terminal has its own font size setting; pdf.js sizes its text layer to the page.
 const EXEMPT = new Set(["lib/Terminal.svelte", "lib/preview/PdfView.svelte"]);

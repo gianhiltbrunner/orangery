@@ -52,11 +52,11 @@ describe("ipc wrappers", () => {
 
   it("spawns a pty and forwards channel output as bytes", async () => {
     const got: number[][] = [];
-    const id = await ipc.ptySpawn(1, "/r", 100, 30, (b) => got.push([...b]));
+    const id = await ipc.ptySpawn(1, "00000000-0000-4000-8000-000000000001", "/r", 100, 30, (b) => got.push([...b]));
     expect(id).toBe(7);
     const [cmd, args] = calls[0];
     expect(cmd).toBe("pty_spawn");
-    expect(args).toMatchObject({ session: 1, cwd: "/r", cols: 100, rows: 30 });
+    expect(args).toMatchObject({ session: 1, tabId: "00000000-0000-4000-8000-000000000001", cwd: "/r", cols: 100, rows: 30 });
     const channel = args.onData as Channel<ArrayBuffer>;
     channel.onmessage(new Uint8Array([104, 105]).buffer);
     expect(got).toEqual([[104, 105]]);
