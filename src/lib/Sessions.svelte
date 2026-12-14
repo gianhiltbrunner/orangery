@@ -271,6 +271,7 @@
             fontSize={settings.terminalFontSize}
             session={s.key}
             tabId={s.tabId}
+            claudeSession={s.claudeSession}
             cwd={s.folder}
             command={(s.resume && s.profile.resume) || s.profile.command || null}
             sandbox={s.profile.sandbox

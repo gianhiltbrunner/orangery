@@ -132,6 +132,8 @@ describe("SessionStore", () => {
 
   it("rejects malformed saved files", () => {
     expect(parseSaved("nope")).toBeNull();
+    expect(parseSaved({ sessions: [], file: "/w/a.md" })!.file).toBe("/w/a.md");
+    expect(parseSaved({ sessions: [], file: 3 })!.file).toBeUndefined();
     expect(parseSaved(null)).toBeNull();
     expect(parseSaved({ sessions: [{ profile: { name: 1 } }, { profile: { command: "x" } }] })?.sessions).toEqual([
       { profile: { name: "Session", command: "x", resume: "" }, folder: null, name: "" },
@@ -471,6 +473,22 @@ describe("SessionStore", () => {
         ]),
       );
       expect(next.list.map((s) => s.resume)).toEqual([true, true, true]);
+    });
+
+    it("remembers the conversation Claude reports, across a restart", () => {
+      const store = new SessionStore();
+      store.setCurrent("/a");
+      const s = store.add(claude, "/a");
+      const reported = "ABCDEF01-2345-4678-89AB-CDEF01234567";
+      store.claudeSessionStarted(s.key, reported);
+      store.claudeSessionStarted(s.key, "not-a-uuid; rm -rf ~");
+      store.claudeSessionStarted(9999, reported);
+      expect(s.claudeSession).toBe(reported.toLowerCase());
+      const next = new SessionStore();
+      next.restore(parseSaved(JSON.parse(JSON.stringify(store.serialize())))!);
+      expect(next.list[0].claudeSession).toBe(reported.toLowerCase());
+      const bad = parseSaved({ sessions: [{ profile: claude, folder: "/a", name: "", claudeSession: "$(evil)" }] })!;
+      expect(bad.sessions[0].claudeSession).toBeUndefined();
     });
 
     it("gives tabs saved before tab ids a fresh one", () => {

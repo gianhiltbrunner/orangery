@@ -116,10 +116,11 @@ export function ptySpawn(
   rows: number,
   onData: (bytes: Uint8Array) => void,
   sandbox: SandboxSpec | null = null,
+  claudeSession: string | null = null,
 ) {
   const channel = new Channel<ArrayBuffer>();
   channel.onmessage = (buf) => onData(new Uint8Array(buf));
-  return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, sandbox, onData: channel });
+  return invoke<number>("pty_spawn", { session, tabId, cwd, cols, rows, sandbox, claudeSession, onData: channel });
 }
 
 /** Which sandbox providers are installed (Pitwall never installs one). */

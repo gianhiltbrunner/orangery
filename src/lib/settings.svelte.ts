@@ -165,18 +165,26 @@ function eachRun(program: string, command: string, f: (args: string) => string) 
 // tab's id and resumes that id, so profiles show plain `claude` and
 // `claude --resume`.
 const TAB = q("PITWALL_TAB_ID");
+/** The conversation to resume: the one Claude last reported for the tab (its SessionStart hook), else the tab's id. */
+const CLAUDE_SESSION = q("PITWALL_CLAUDE_SESSION");
+/** Claude settings with that hook (written by the app, set in every session). */
+const CLAUDE_SETTINGS = q("PITWALL_CLAUDE_SETTINGS");
 const PICKS_CONVERSATION = /(^|\s)(--resume|-r|--continue|-c|--session-id|--fork-session)(?=\s|=|$)/;
 
 /** `claude …` → `claude --session-id <tab> …`, unless it already picks a conversation. */
 const withTabSession = (command: string) =>
   eachRun("claude", command, (args) => (PICKS_CONVERSATION.test(args) ? args : ` --session-id ${TAB}${args}`));
 
-/** `claude --resume` without an id → `claude --resume <tab>`. */
+/** `claude --resume` without an id → `claude --resume <the tab's conversation>`. */
 const withTabResume = (command: string) =>
-  eachRun("claude", command, (args) => args.replace(/(^|\s)(--resume|-r)(?=\s+-|\s*$)/, `$1$2 ${TAB}`));
+  eachRun("claude", command, (args) => args.replace(/(^|\s)(--resume|-r)(?=\s+-|\s*$)/, `$1$2 ${CLAUDE_SESSION}`));
+
+/** `claude …` → `claude --settings <Pitwall's hook> …`, unless it has its own `--settings`. */
+const withHook = (command: string) =>
+  eachRun("claude", command, (args) => (/(^|\s)--settings(\s|=)/.test(args) ? args : ` --settings ${CLAUDE_SETTINGS}${args}`));
 
 /** Whether a resume command reopens the tab's own conversation (not counting its fallback). */
-export const resumesTab = (resume: string) => /^[^|;]*PITWALL_TAB_ID/.test(resume);
+export const resumesTab = (resume: string) => /^[^|;]*PITWALL_(TAB_ID|CLAUDE_SESSION)/.test(resume);
 
 /**
  * What a tab runs for a profile's commands: Claude's per-tab conversation,
@@ -186,9 +194,9 @@ export function launch(id: string, command: string, resume: string, mcp: boolean
   let run = command;
   let again = resume;
   if (id === "claude") {
-    run = withTabSession(command);
+    run = withHook(withTabSession(command));
     // A fresh start in the resume command (the user's own fallback) also gets the id.
-    again = withTabSession(withTabResume(resume));
+    again = withHook(withTabSession(withTabResume(resume)));
     if (again && resumesTab(again) && !/\|\||; if \(/.test(again)) again = orElse(again, run);
   }
   const flags = (c: string) => (mcp ? withMcp(id, c) : c);
@@ -282,12 +290,16 @@ export const BUILTIN_PROFILES: Profile[] = [
  */
 const PREVIOUS_DEFAULTS: Record<string, { command: string[]; resume: string[] }> = {
   claude: {
-    command: ["claude", `claude --session-id ${TAB}`],
+    command: ["claude", `claude --session-id ${TAB}`, `claude --settings ${CLAUDE_SETTINGS} --session-id ${TAB}`],
     resume: [
       "",
       "claude --continue",
       claudeLegacy.resume,
       orElse(`claude --resume ${TAB}`, `claude --session-id ${TAB}`),
+      orElse(
+        `claude --settings ${CLAUDE_SETTINGS} --resume ${CLAUDE_SESSION}`,
+        `claude --settings ${CLAUDE_SETTINGS} --session-id ${TAB}`,
+      ),
     ],
   },
   codex: { command: ["codex"], resume: ["codex resume --last"] },

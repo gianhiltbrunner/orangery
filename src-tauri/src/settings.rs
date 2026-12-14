@@ -81,6 +81,41 @@ pub fn save(dir: &Path, name: &str, value: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The conversation Claude last ran in a tab, as its SessionStart hook
+/// wrote it: one small file per tab (`claude-sessions/<tab id>`), written
+/// before the app hears of it, so it survives the server being off or the
+/// app quitting right after a `/clear`.
+fn claude_session_file(dir: &Path, tab: &str) -> Option<PathBuf> {
+    crate::mcp::is_uuid(tab).then(|| dir.join("claude-sessions").join(tab.to_ascii_lowercase()))
+}
+
+pub fn write_claude_session(dir: &Path, tab: &str, id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(crate::mcp::is_uuid(id), "not a session id");
+    let path = claude_session_file(dir, tab).ok_or_else(|| anyhow::anyhow!("not a tab id"))?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, id.to_ascii_lowercase())?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn read_claude_session(dir: &Path, tab: &str) -> Option<String> {
+    let id = std::fs::read_to_string(claude_session_file(dir, tab)?).ok()?;
+    let id = id.trim();
+    crate::mcp::is_uuid(id).then(|| id.to_ascii_lowercase())
+}
+
+/// Drops the files of tabs not used for `max_age` (closed long ago).
+pub fn prune_claude_sessions(dir: &Path, max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dir.join("claude-sessions")) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Calls `on_change` when `settings.json` in `dir` changes, e.g. through
 /// `pitwall settings` or a hand edit, so the app can reload it. Saves by the
 /// app itself also fire; reloading what was just saved is harmless.
@@ -202,6 +237,21 @@ mod tests {
         remove(dir, "sessions-win-2").unwrap();
         remove(dir, "sessions-win-2").unwrap();
         assert_eq!(saved_windows(dir), ["win-3"]);
+    }
+
+    #[test]
+    fn remembers_each_tabs_claude_conversation_in_its_own_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tab, id) = ("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555");
+        assert_eq!(read_claude_session(tmp.path(), tab), None);
+        write_claude_session(tmp.path(), tab, &id.to_uppercase()).unwrap();
+        assert_eq!(read_claude_session(tmp.path(), &tab.to_uppercase()).as_deref(), Some(id));
+        assert!(write_claude_session(tmp.path(), "../../x", id).is_err());
+        assert!(write_claude_session(tmp.path(), tab, "$(evil)").is_err());
+        std::fs::write(tmp.path().join("claude-sessions").join(tab), "garbage").unwrap();
+        assert_eq!(read_claude_session(tmp.path(), tab), None);
+        prune_claude_sessions(tmp.path(), std::time::Duration::ZERO);
+        assert!(!tmp.path().join("claude-sessions").join(tab).exists());
     }
 }
 

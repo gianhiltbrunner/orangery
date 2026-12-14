@@ -22,8 +22,9 @@ const CLAUDE = "claude";
 const CLAUDE_RESUME = "claude --resume";
 // ... and what a tab runs.
 const MCP = '--mcp-config "$PITWALL_MCP_CONFIG"';
-const CLAUDE_RUN = `claude ${MCP} --session-id "$PITWALL_TAB_ID"`;
-const CLAUDE_RESUME_RUN = `claude ${MCP} --resume "$PITWALL_TAB_ID" || ${CLAUDE_RUN}`;
+const HOOK = '--settings "$PITWALL_CLAUDE_SETTINGS"';
+const CLAUDE_RUN = `claude ${MCP} ${HOOK} --session-id "$PITWALL_TAB_ID"`;
+const CLAUDE_RESUME_RUN = `claude ${MCP} ${HOOK} --resume "$PITWALL_CLAUDE_SESSION" || ${CLAUDE_RUN}`;
 
 describe("settings", () => {
   it("fills defaults for a missing file", () => {
@@ -242,17 +243,22 @@ describe("settings", () => {
 
   describe("Claude's per-tab conversation", () => {
     const TAB = '"$PITWALL_TAB_ID"';
+    // The conversation Claude last reported for the tab (its SessionStart hook).
+    const CS = '"$PITWALL_CLAUDE_SESSION"';
+    const H = HOOK;
     const run = (command: string, resume = "", mcp = false) => launch("claude", command, resume, mcp);
 
     it.each([
-      ["claude", `claude --session-id ${TAB}`],
-      ["claude --model opus", `claude --session-id ${TAB} --model opus`],
-      ["cd x && claude", `cd x && claude --session-id ${TAB}`],
-      // Already picking a conversation: left alone.
-      ["claude --continue", "claude --continue"],
-      ["claude -c", "claude -c"],
-      ["claude --resume abc", "claude --resume abc"],
-      ["claude --session-id 123", "claude --session-id 123"],
+      ["claude", `claude ${H} --session-id ${TAB}`],
+      ["claude --model opus", `claude ${H} --session-id ${TAB} --model opus`],
+      ["cd x && claude", `cd x && claude ${H} --session-id ${TAB}`],
+      // Already picking a conversation: left alone (but the hook still reports it).
+      ["claude --continue", `claude ${H} --continue`],
+      ["claude -c", `claude ${H} -c`],
+      ["claude --resume abc", `claude ${H} --resume abc`],
+      ["claude --session-id 123", `claude ${H} --session-id 123`],
+      // The user's own settings: theirs (no hook, so no id tracking).
+      ["claude --settings mine.json", `claude --session-id ${TAB} --settings mine.json`],
       ["claude-dev", "claude-dev"],
       ["", ""],
     ])("starts %j as %j", (command, expected) => {
@@ -260,14 +266,14 @@ describe("settings", () => {
     });
 
     it.each([
-      ["claude --resume", `claude --resume ${TAB} || claude --session-id ${TAB}`],
-      ["claude -r", `claude -r ${TAB} || claude --session-id ${TAB}`],
-      ["claude --resume --model opus", `claude --resume ${TAB} --model opus || claude --session-id ${TAB}`],
+      ["claude --resume", `claude ${H} --resume ${CS} || claude ${H} --session-id ${TAB}`],
+      ["claude -r", `claude ${H} -r ${CS} || claude ${H} --session-id ${TAB}`],
+      ["claude --resume --model opus", `claude ${H} --resume ${CS} --model opus || claude ${H} --session-id ${TAB}`],
       // An explicit id or another way to resume: no tab id, no added fallback.
-      ["claude --resume abc", "claude --resume abc"],
-      ["claude --continue", "claude --continue"],
+      ["claude --resume abc", `claude ${H} --resume abc`],
+      ["claude --continue", `claude ${H} --continue`],
       // The user's own fallback: kept, and its fresh start gets the tab id too.
-      ["claude --resume || claude", `claude --resume ${TAB} || claude --session-id ${TAB}`],
+      ["claude --resume || claude", `claude ${H} --resume ${CS} || claude ${H} --session-id ${TAB}`],
       ["", ""],
     ])("resumes %j as %j", (resume, expected) => {
       expect(run("claude", resume).resume).toBe(expected);
@@ -278,6 +284,7 @@ describe("settings", () => {
       expect(resumesTab(run("claude", "claude --continue").resume)).toBe(false);
       expect(resumesTab(`claude --continue || claude --session-id ${TAB}`)).toBe(false);
       expect(resumesTab('claude --resume "$env:PITWALL_TAB_ID"; if (-not $?) { claude }')).toBe(true);
+      expect(resumesTab('claude --resume "$env:PITWALL_CLAUDE_SESSION"; if (-not $?) { claude }')).toBe(true);
     });
 
     it("leaves other agents' commands alone", () => {
@@ -537,7 +544,7 @@ describe("settings", () => {
 
     it("mcp: false leaves the MCP flags off even where the toggle is on", () => {
       const claude = BUILTIN_PROFILES.find((b) => b.id === "claude")!;
-      expect(sessionProfile(claude, { mcp: false }).command).toBe('claude --session-id "$PITWALL_TAB_ID"');
+      expect(sessionProfile(claude, { mcp: false }).command).toBe(`claude ${HOOK} --session-id "$PITWALL_TAB_ID"`);
     });
 
     it.each(["api.anthropic.com", "*.npmjs.org", "192.168.1.10", "192.168.1.10:1234", "localhost", "[::1]", "[::1]:8080"])(

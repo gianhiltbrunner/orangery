@@ -62,6 +62,16 @@ pub trait Host: Send + Sync {
     fn edit_file(&self, client: &Client, path: &Path, done: tokio::sync::oneshot::Sender<()>);
     /// A sandboxed agent asks the user to let its sandbox reach `host`.
     fn request_access(&self, client: &Client, host: &str, reason: &str);
+    /// Claude in this session (re)started conversation `id` (its
+    /// SessionStart hook: start, resume, /clear, compaction), so a restart
+    /// resumes that one.
+    fn claude_session(&self, _client: &Client, _id: &str) {}
+}
+
+/// A Claude session id: a UUID.
+pub fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
 /// A fresh random token: 32 hex characters.
@@ -166,6 +176,16 @@ async fn handle_http(registry: &Registry, host: &dyn Host, req: Request) -> Resp
                 return StatusCode::BAD_REQUEST.into_response();
             }
             host.status(&client, state, msg["message"].as_str());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        "/claude-session" => {
+            let Some(id) = msg["session_id"].as_str().filter(|id| is_uuid(id)) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            // A sandbox resumes its own latest conversation; only host tabs track ids.
+            if client.sandbox.is_none() {
+                host.claude_session(&client, &id.to_ascii_lowercase());
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         "/edit" => {
@@ -382,6 +402,7 @@ mod tests {
         /// Requested edits, with the sender a test fires to finish one.
         edits: Mutex<Vec<(PathBuf, Option<tokio::sync::oneshot::Sender<()>>)>>,
         requests: Mutex<Vec<(Option<String>, String, String)>>,
+        claude_sessions: Mutex<Vec<(u32, String)>>,
     }
 
     impl Host for FakeHost {
@@ -399,6 +420,9 @@ mod tests {
         }
         fn status(&self, client: &Client, state: &str, message: Option<&str>) {
             self.statuses.lock().unwrap().push((client.session, state.into(), message.map(Into::into)));
+        }
+        fn claude_session(&self, client: &Client, id: &str) {
+            self.claude_sessions.lock().unwrap().push((client.session, id.into()));
         }
     }
 
@@ -1014,6 +1038,22 @@ mod tests {
         assert_eq!(open(&sandboxed(&root), &host, json!({ "path": wt.join("a.txt"), "diff": true }))["isError"], true);
         assert_eq!(open(&sandboxed(&root), &host, json!({ "path": "a.txt" }))["isError"], false);
         assert_eq!(open(&client(&root), &host, json!({ "path": wt.join("a.txt") }))["isError"], false);
+    }
+
+    #[test]
+    fn http_claude_session_reports_the_conversation_a_host_tab_runs() {
+        let host = Arc::new(FakeHost::default());
+        let (reg, port) = start(host.clone());
+        let local = reg.register(client(Path::new("/w")));
+        let boxed = reg.register(sandboxed(Path::new("/w")));
+        let id = "0AAAAAAA-1111-4222-8333-444444444444";
+        let say = |token: &str, body: Value| post(port, "/claude-session", token, &body.to_string()).status;
+        assert_eq!(say(&local, json!({ "session_id": id, "source": "clear" })), 204);
+        assert_eq!(say(&local, json!({ "session_id": "../../etc" })), 400);
+        assert_eq!(say(&local, json!({})), 400);
+        assert_eq!(say(&boxed, json!({ "session_id": id })), 204, "accepted, but a sandbox resumes its own latest");
+        assert_eq!(post(port, "/claude-session", "wrong", "{}").status, 401);
+        assert_eq!(*host.claude_sessions.lock().unwrap(), [(1, id.to_ascii_lowercase())]);
     }
 }
 

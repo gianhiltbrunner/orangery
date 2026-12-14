@@ -18,6 +18,7 @@
     fontSize,
     session,
     tabId,
+    claudeSession,
     cwd,
     sandbox = null,
     command = null,
@@ -35,6 +36,8 @@
     session: number;
     /** `$PITWALL_TAB_ID` in the shell; names the tab's sandbox. */
     tabId: string;
+    /** `$PITWALL_CLAUDE_SESSION`: the conversation a resume picks up (else the tab id). */
+    claudeSession?: string;
     /** Run in a Docker Sandbox instead of a login shell (args already chosen for start or resume). */
     sandbox?: {
       agent: string;
@@ -190,6 +193,7 @@
           if (perfOn) for (const tap of outputTaps) tap(session, bytes);
         },
         s,
+        claudeSession,
       ).then(
         (spawned) => {
           if (disposed) return void ptyKill(spawned);

@@ -43,6 +43,12 @@ export interface Session {
    * `--resume`).
    */
   tabId: string;
+  /**
+   * The conversation Claude last reported for this tab (its SessionStart
+   * hook: after `/clear`, `/resume` or compaction it's another one). A
+   * restart resumes it, as `$PITWALL_CLAUDE_SESSION`.
+   */
+  claudeSession?: string;
 }
 
 export interface SavedSession {
@@ -51,6 +57,8 @@ export interface SavedSession {
   name: string;
   /** Missing in files from before tab ids: such tabs resume the old way. */
   tabId?: string;
+  /** The conversation Claude last reported (see `Session.claudeSession`). */
+  claudeSession?: string;
 }
 
 export interface SavedState {
@@ -60,6 +68,8 @@ export interface SavedState {
   sessions: SavedSession[];
   /** Index of the active tab within each folder's tabs, keyed by folder ("" = home). */
   active: Record<string, number>;
+  /** The file shown in the preview, reopened with the folder. */
+  file?: string | null;
 }
 
 /** Output quieter than this counts as idle. */
@@ -148,6 +158,12 @@ export class SessionStore {
       if (next) this.activate(next.key);
       else delete this.activeByFolder[k];
     }
+  }
+
+  /** Claude in tab `key` now runs conversation `id` (from its SessionStart hook). */
+  claudeSessionStarted(key: number, id: string) {
+    const s = this.find(key);
+    if (s && TAB_ID.test(id)) s.claudeSession = id.toLowerCase();
   }
 
   activate(key: number) {
@@ -265,7 +281,13 @@ export class SessionStore {
       version: 1,
       root: this.current,
       recents: [...this.recents],
-      sessions: this.list.map((s) => ({ profile: { ...s.profile }, folder: s.folder, name: s.name, tabId: s.tabId })),
+      sessions: this.list.map((s) => ({
+        profile: { ...s.profile },
+        folder: s.folder,
+        name: s.name,
+        tabId: s.tabId,
+        ...(s.claudeSession && { claudeSession: s.claudeSession }),
+      })),
       active,
     };
   }
@@ -288,6 +310,7 @@ export class SessionStore {
       if (resume && !exact) resumed.add(id);
       const opts: Partial<Session> = { name: saved.name, started: false, resume };
       if (saved.tabId) opts.tabId = saved.tabId;
+      if (saved.claudeSession) opts.claudeSession = saved.claudeSession;
       this.add(saved.profile, saved.folder, opts);
     }
     for (const [k, i] of Object.entries(state.active)) {
@@ -347,6 +370,10 @@ export function parseSaved(raw: unknown): SavedState | null {
       name: str(s.name),
       // Only UUIDs: the id ends up in the shell's environment.
       ...(typeof s.tabId === "string" && TAB_ID.test(s.tabId) ? { tabId: s.tabId.toLowerCase() } : {}),
+      // Also a UUID only: it's typed into the shell's environment too.
+      ...(typeof s.claudeSession === "string" && TAB_ID.test(s.claudeSession)
+        ? { claudeSession: s.claudeSession.toLowerCase() }
+        : {}),
     }));
   const active: Record<string, number> = {};
   for (const [k, v] of Object.entries(d.active ?? {})) if (Number.isInteger(v)) active[k] = v as number;
@@ -356,5 +383,6 @@ export function parseSaved(raw: unknown): SavedState | null {
     recents: Array.isArray(d.recents) ? d.recents.filter((r) => typeof r === "string") : [],
     sessions,
     active,
+    ...(typeof d.file === "string" && { file: d.file }),
   };
 }

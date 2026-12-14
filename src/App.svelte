@@ -317,6 +317,10 @@
     // Older builds kept the last folder in localStorage.
     const last = saved?.root ?? (isMain ? load<string | null>("lastRoot", null) : null);
     if (last && settings.reopenLastFolder) await setRoot(last);
+    // The file that was open, if it's in this folder (the preview checks again).
+    const file = saved?.file;
+    const base = root?.replace(/[\\/]+$/, "");
+    if (base && file && (file.startsWith(`${base}/`) || file.startsWith(`${base}\\`))) openFile(file);
     mark("root_opened");
     if (!root) store.setCurrent(null);
     if (store.visible.length === 0) openStartup();
@@ -329,7 +333,7 @@
   let closing = false;
   $effect(() => {
     if (!ready || closing) return;
-    const state = store.serialize();
+    const state = { ...store.serialize(), file: selected };
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => saveState(stateName, state).catch(() => {}), 300);
   });
@@ -358,6 +362,9 @@
     // The native macOS menu's File items.
     const unlistenNewFile = listen("new-file", () => startNewFile());
     // Agents reporting status (POST /status) and asking to show a file (open_file).
+    const unlistenClaudeSession = listen<{ session: number; id: string }>("agent-claude-session", ({ payload: p }) =>
+      store.claudeSessionStarted(p.session, p.id),
+    );
     const unlistenStatus = listen<{ session: number; state: string; message: string | null }>(
       "agent-status",
       ({ payload: p }) => {
@@ -442,6 +449,7 @@
         unlisten,
         unlistenMenu,
         unlistenStatus,
+        unlistenClaudeSession,
         unlistenOpen,
         unlistenSettings,
         unlistenEdit,

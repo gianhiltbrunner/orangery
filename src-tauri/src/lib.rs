@@ -220,6 +220,39 @@ impl mcp::Host for AppHost {
             serde_json::json!({ "session": client.session, "state": state, "message": message }),
         );
     }
+    fn claude_session(&self, client: &mcp::Client, id: &str) {
+        let _ = self.app.emit_to(
+            client.window.as_str(),
+            "agent-claude-session",
+            serde_json::json!({ "session": client.session, "id": id }),
+        );
+    }
+}
+
+/// Claude settings every host session's Claude gets (`--settings`): a
+/// SessionStart hook that tells Pitwall which conversation the tab runs, so
+/// a restart resumes it even after `/clear`, `/resume` or compaction. The
+/// hook is quiet and harmless when Pitwall's server is off.
+const CLAUDE_SETTINGS: &str = r#"{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "\"$PITWALL_BIN\" claude-session", "timeout": 10 }] }
+    ]
+  }
+}
+"#;
+
+/// Writes [`CLAUDE_SETTINGS`] into the config folder (once per run) and
+/// returns its path.
+fn claude_settings(app: &tauri::AppHandle) -> Option<PathBuf> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let path = config_dir(app).ok()?.join("claude-settings.json");
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, CLAUDE_SETTINGS).ok()?;
+        Some(path)
+    })
+    .clone()
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -510,6 +543,7 @@ fn pty_spawn(
     cols: u16,
     rows: u16,
     sandbox: Option<sandbox::SandboxSpec>,
+    claude_session: Option<String>,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     let cwd = session_cwd(cwd.as_deref(), app.path().home_dir().ok());
@@ -545,8 +579,31 @@ fn pty_spawn(
         if let Some(a) = state.agents.get() {
             env = a.session_env(&token).map_err(err)?;
         }
+        let dir = config_dir(&app).ok();
         if let Some(id) = tab_id.filter(|id| is_tab_id(id)) {
+            // The conversation Claude last reported for this tab: its hook's
+            // file first (the latest word), then what the tab saved, else the
+            // tab's own id.
+            let resume = dir
+                .as_deref()
+                .and_then(|d| settings::read_claude_session(d, &id))
+                .or_else(|| claude_session.filter(|s| mcp::is_uuid(s)))
+                .unwrap_or_else(|| id.clone());
+            env.push(("PITWALL_CLAUDE_SESSION".into(), resume.to_ascii_lowercase()));
             env.push(("PITWALL_TAB_ID".into(), id));
+        }
+        // Claude's `--settings` (the hook) works with or without the server.
+        if let Some(path) = claude_settings(&app) {
+            env.push(("PITWALL_CLAUDE_SETTINGS".into(), path.to_string_lossy().into_owned()));
+        }
+        // Where the hook writes (the CLI needs it with the server off too).
+        if let Some(d) = dir.filter(|_| !env.iter().any(|(k, _)| k == "PITWALL_CONFIG_DIR")) {
+            env.push(("PITWALL_CONFIG_DIR".into(), d.to_string_lossy().into_owned()));
+        }
+        if !env.iter().any(|(k, _)| k == "PITWALL_BIN") {
+            if let Ok(exe) = std::env::current_exe() {
+                env.push(("PITWALL_BIN".into(), exe.to_string_lossy().into_owned()));
+            }
         }
     }
     let id_cell = Arc::new(OnceLock::<u32>::new());
@@ -762,6 +819,9 @@ pub fn run() {
             perf::mark("setup_start");
             main_window(app)?;
             perf::mark("window_created");
+            if let Ok(dir) = config_dir(app.handle()) {
+                settings::prune_claude_sessions(&dir, std::time::Duration::from_secs(90 * 24 * 3600));
+            }
             // The other windows that had tabs when the app last quit.
             if perf::get().is_none() {
                 if let Ok(dir) = config_dir(app.handle()) {

@@ -94,6 +94,8 @@ pub struct Env {
     pub cwd: PathBuf,
     /// What stdin holds, for tests; `None` reads the real stdin.
     pub input: Option<String>,
+    /// `PITWALL_TAB_ID`: the tab this session belongs to.
+    pub tab_id: Option<String>,
 }
 
 impl Env {
@@ -105,6 +107,7 @@ impl Env {
             config_dir: var("PITWALL_CONFIG_DIR").map(PathBuf::from).or_else(default_config_dir),
             cwd: std::env::current_dir().unwrap_or_default(),
             input: None,
+            tab_id: var("PITWALL_TAB_ID"),
         }
     }
 }
@@ -200,6 +203,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result {
             say(out, &text)
         }
         Some("status") => status(rest, env),
+        Some("claude-session") => claude_session(env),
         Some("settings") => settings(rest, env, out),
         Some("profile") => profile(rest, env, out),
         Some("sandbox") => sandbox_cmd(rest, env, out),
@@ -286,6 +290,32 @@ fn edit(args: &[String], env: &Env) -> Result {
         204 => Ok(()),
         _ => failed(format!("Pitwall answered {code}: {}", reply.trim())),
     }
+}
+
+/// Claude's SessionStart hook (Pitwall adds it to Claude's settings): the
+/// hook's JSON on stdin names the conversation; tell the app, so a restart
+/// resumes it. Never fails: a hook must not get in Claude's way.
+fn claude_session(env: &Env) -> Result {
+    let input = match &env.input {
+        Some(s) => s.clone(),
+        None => {
+            let mut s = String::new();
+            let _ = std::io::Read::take(std::io::stdin(), 1 << 16).read_to_string(&mut s);
+            s
+        }
+    };
+    let id = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["session_id"].as_str().map(str::to_owned));
+    if let Some(id) = id.filter(|id| crate::mcp::is_uuid(id)) {
+        // First the file (works with Pitwall's server off, survives a quit),
+        // then the running app, briefly.
+        if let (Some(dir), Some(tab)) = (&env.config_dir, &env.tab_id) {
+            let _ = crate::settings::write_claude_session(dir, tab, &id);
+        }
+        if env.url.is_some() {
+            let _ = post_with(env, "/claude-session", &json!({ "session_id": id }), Some(Duration::from_secs(2)));
+        }
+    }
+    Ok(())
 }
 
 fn status(args: &[String], env: &Env) -> Result {
@@ -805,7 +835,7 @@ mod tests {
     use super::*;
 
     fn env(dir: &Path) -> Env {
-        Env { url: None, token: None, config_dir: Some(dir.to_path_buf()), cwd: dir.to_path_buf(), input: None }
+        Env { url: None, token: None, config_dir: Some(dir.to_path_buf()), cwd: dir.to_path_buf(), input: None, tab_id: None }
     }
 
     /// Runs `pitwall <args>` and returns (exit code, stdout, stderr).
@@ -1011,7 +1041,7 @@ mod tests {
 
     #[test]
     fn no_config_dir_is_an_error() {
-        let e = Env { url: None, token: None, config_dir: None, cwd: PathBuf::from("."), input: None };
+        let e = Env { url: None, token: None, config_dir: None, cwd: PathBuf::from("."), input: None, tab_id: None };
         assert_eq!(cli(&e, &["settings"]).0, 1);
         assert_eq!(cli(&e, &["settings", "path"]).0, 1);
     }
@@ -1331,9 +1361,13 @@ mod tests {
         opened: Mutex<Vec<(PathBuf, Option<u32>, Option<u32>, bool)>>,
         statuses: Mutex<Vec<(u32, String, Option<String>)>>,
         edits: Mutex<Vec<(PathBuf, Option<tokio::sync::oneshot::Sender<()>>)>>,
+        claude_sessions: Mutex<Vec<(u32, String)>>,
     }
 
     impl mcp::Host for Host {
+        fn claude_session(&self, client: &mcp::Client, id: &str) {
+            self.claude_sessions.lock().unwrap().push((client.session, id.into()));
+        }
         fn selection(&self, _: &mcp::Client) -> Option<mcp::Selection> {
             self.selection.lock().unwrap().clone()
         }
@@ -1361,6 +1395,7 @@ mod tests {
             config_dir: None,
             cwd: folder.to_path_buf(),
             input: None,
+            tab_id: None,
         };
         (host, registry, env)
     }
@@ -1516,4 +1551,32 @@ mod tests {
         assert!(err.contains("doesn't know this session"), "{err}");
         assert!(host.statuses.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn claude_session_hook_reports_the_conversation_and_never_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _reg, mut env) = session(tmp.path());
+        let id = "11111111-2222-4333-8444-555555555555";
+        env.input = Some(json!({ "session_id": id, "source": "clear", "hook_event_name": "SessionStart" }).to_string());
+        assert_eq!(cli(&env, &["claude-session"]), (0, String::new(), String::new()));
+        assert_eq!(*host.claude_sessions.lock().unwrap(), [(7, id.to_string())]);
+        // Garbage, a bad id, or no Pitwall at all: quietly nothing.
+        for input in ["not json", r#"{"session_id":"x; rm -rf /"}"#, "{}"] {
+            env.input = Some(input.into());
+            assert_eq!(cli(&env, &["claude-session"]), (0, String::new(), String::new()), "{input}");
+        }
+        env.url = None;
+        env.input = Some(json!({ "session_id": id }).to_string());
+        assert_eq!(cli(&env, &["claude-session"]).0, 0);
+        assert_eq!(host.claude_sessions.lock().unwrap().len(), 1);
+        // The file, written even without the app: what a restart resumes.
+        let tab = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        env.config_dir = Some(tmp.path().to_path_buf());
+        env.tab_id = Some(tab.into());
+        let other = "99999999-2222-4333-8444-555555555555";
+        env.input = Some(json!({ "session_id": other, "source": "clear" }).to_string());
+        assert_eq!(cli(&env, &["claude-session"]).0, 0);
+        assert_eq!(crate::settings::read_claude_session(tmp.path(), tab).as_deref(), Some(other));
+    }
 }
+

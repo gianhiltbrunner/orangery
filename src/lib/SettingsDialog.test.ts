@@ -256,13 +256,13 @@ describe("SettingsDialog", () => {
     const runs = (name: string) =>
       [...screen.getByLabelText(`What a new ${name} tab runs`).querySelectorAll("code")].map((c) => c.textContent);
     expect(runs("Claude")).toEqual([
-      'claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
-      'claude --mcp-config "$PITWALL_MCP_CONFIG" --resume "$PITWALL_TAB_ID" || claude --mcp-config "$PITWALL_MCP_CONFIG" --session-id "$PITWALL_TAB_ID"',
+      'claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"',
+      'claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --resume "$PITWALL_CLAUDE_SESSION" || claude --mcp-config "$PITWALL_MCP_CONFIG" --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"',
     ]);
     await fireEvent.click(screen.getByLabelText("Connect Claude to Pitwall's MCP server"));
-    expect(runs("Claude")[0]).toBe('claude --session-id "$PITWALL_TAB_ID"');
+    expect(runs("Claude")[0]).toBe('claude --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID"');
     await fireEvent.input(field("Command"), { target: { value: "claude --model opus" } });
-    expect(runs("Claude")[0]).toBe('claude --session-id "$PITWALL_TAB_ID" --model opus');
+    expect(runs("Claude")[0]).toBe('claude --settings "$PITWALL_CLAUDE_SETTINGS" --session-id "$PITWALL_TAB_ID" --model opus');
     await pick("Shell");
     expect(runs("Shell")).toEqual(["(plain shell)", "(plain shell)"]);
   });
