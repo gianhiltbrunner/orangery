@@ -1,6 +1,6 @@
 [package]
 name = "orangery"
-version = "0.2.0"
+version = "0.3.0"
 description = "Watch your coding agents work: file tree, live preview, parallel agent terminals"
 authors = ["Gian Hiltbrunner"]
 license = "MIT"
