@@ -304,6 +304,15 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     lock.unlock()
   }
 
+  /// Every frame change after `since` for `seconds` (time from `since`, share of the crop changed).
+  func timeline(since: Double, seconds: Double) -> [(Double, Double)] {
+    pause(seconds)
+    lock.lock()
+    defer { lock.unlock() }
+    return changes.filter { $0.time >= since && $0.time <= since + seconds && $0.share > 0.0005 }
+      .map { ($0.time - since, $0.share) }
+  }
+
   /// When the first frame after `since` changed a real share of the crop.
   func firstBigChange(since: Double, timeout: Double = 5) -> Double? {
     let deadline = now() + timeout
@@ -546,7 +555,7 @@ func makeLoadProject() throws {
   try "node_modules/\n".write(to: loadProject.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
   // A git repository, so the tree's change markers (git status) work too.
   let git = "/usr/bin/git"
-  if fm.isExecutableFile(atPath: git) {
+  if fm.isExecutableFile(atPath: git) && ProcessInfo.processInfo.environment["BENCH_NO_GIT"] != "1" {
     for args in [["init", "-q"], ["add", "-A"], ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
       "commit", "-qm", "fixture"]] {
       let p = Process()
@@ -732,7 +741,10 @@ func liveUpdates(_ watcher: FrameWatcher, count: Int = 12) -> [Double] {
   return out
 }
 
-func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Bool {
+/// Finds `name` in the tree, brings the app to the front and clicks it.
+/// Returns the moment of the click (time it from there, not from before the
+/// search and the wait), or nil if the row wasn't found.
+func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Double? {
   // WebKit builds its accessibility tree once a client asks: retry a while.
   var found: CGRect?
   for _ in 0..<15 {
@@ -744,12 +756,13 @@ func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Bool {
   }
   guard let row = found else {
     snapshot("row-\(name)")
-    return false
+    return nil
   }
   NSRunningApplication(processIdentifier: pid)?.activate()
   pause(0.2)
+  let at = now()
   click(CGPoint(x: row.midX, y: row.midY))
-  return true
+  return at
 }
 
 /// Clicks small/medium/big in turn, three rounds; time to rendered (and,
@@ -758,8 +771,7 @@ func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher, firsts: 
   var out: [Double] = []
   for _ in 0..<3 {
     for f in files.prefix(3) {
-      let t0 = now()
-      guard clickRow(pid, f.name, window) else { continue }
+      guard let t0 = clickRow(pid, f.name, window) else { continue }
       if let s = watcher.settle(since: t0, timeout: 15) {
         out.append(s.last)
         firsts.append(s.first)
@@ -833,7 +845,7 @@ func runLoad() async throws -> String {
     let content = FrameWatcher(crop: contentCrop)
     try await content.start(window: w.id)
     phase.open = openTimes(p.processIdentifier, w.frame, content, firsts: &phase.openFirst)
-    if clickRow(p.processIdentifier, "live.txt", w.frame) {
+    if clickRow(p.processIdentifier, "live.txt", w.frame) != nil {
       pause(1.5)
       phase.live = liveUpdates(content)
     }
@@ -873,7 +885,7 @@ func runLoad() async throws -> String {
     let content = FrameWatcher(crop: contentCrop)
     try await content.start(window: w.id)
     both.open = openTimes(p.processIdentifier, w.frame, content, firsts: &both.openFirst)
-    if clickRow(p.processIdentifier, "live.txt", w.frame) {
+    if clickRow(p.processIdentifier, "live.txt", w.frame) != nil {
       pause(1.5)
       both.live = liveUpdates(content)
     }
@@ -1039,6 +1051,63 @@ func runFreeze() async throws -> String {
   return md + "\nSaved to \(dir.path)\n"
 }
 
+
+// MARK: - Open probe: `run.sh openprobe`
+//
+// What happens on screen after clicking a file, with no terminal tab and with
+// one idle terminal: every frame change for 800 ms.
+
+func writeTabs(_ n: Int) throws {
+  try writeLoadSessions(busy: 0)
+  if n == 0 {
+    let file = loadProfile.appendingPathComponent("sessions.json")
+    var state = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+    state["sessions"] = []
+    state["active"] = [:] as [String: Any]
+    try JSONSerialization.data(withJSONObject: state).write(to: file)
+  }
+}
+
+func runOpenProbe() async throws -> String {
+  try makeProject()
+  try makeLoadProject()
+  var md = "# Open probe\n\nPower: \(powerState()).\n"
+  for tabs in [0, 1] {
+    try writeTabs(tabs)
+    let app = AppUnderTest(
+      name: "Orangery", bundleId: "ch.hiltbrunner.orangery", executable: apps[0].executable, ownerName: "Orangery",
+      profile: loadProfile, arguments: [], environment: ["ORANGERY_CONFIG_DIR": loadProfile.path])
+    let p = try launch(app)
+    var w: (id: CGWindowID, frame: CGRect)?
+    for _ in 0..<300 where w == nil {
+      w = mainWindow(of: p.processIdentifier)
+      pause(0.05)
+    }
+    guard let win = w else { throw NSError(domain: "bench", code: 3) }
+    debugWindow = win.id
+    let axApp = AXUIElementCreateApplication(p.processIdentifier)
+    AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    pause(5)
+    let watcher = FrameWatcher(crop: contentCrop)
+    try await watcher.start(window: win.id)
+    md += "\n## \(tabs == 0 ? "No terminal tab" : "One idle terminal tab (`cat`)")\n\n"
+    for (i, name) in ["small.ts", "medium.ts", "small.ts", "big.ts", "medium.ts", "small.ts"].enumerated() {
+      guard let t0 = clickRow(p.processIdentifier, name, win.frame) else { continue }
+      let tl = watcher.timeline(since: t0, seconds: 0.8)
+      md += "- click \(i + 1) `\(name)`: " + tl.map { String(format: "%.0f ms (%.1f%%)", $0.0 * 1000, $0.1 * 100) }
+        .joined(separator: ", ") + "\n"
+      pause(0.6)
+    }
+    await watcher.stop()
+    quit(p)
+  }
+  let file = resultsDir.appendingPathComponent(
+    "openprobe-" + ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-") + ".md")
+  try md.write(to: file, atomically: true, encoding: .utf8)
+  return md
+}
+
 // MARK: - Report
 
 func report(_ results: [AppResult]) -> String {
@@ -1115,6 +1184,16 @@ func main() async {
   if !AXIsProcessTrustedWithOptions(prompt) {
     log("Allow Accessibility for this terminal (System Settings › Privacy & Security), then run again.")
     exit(1)
+  }
+  if CommandLine.arguments.dropFirst().first == "openprobe" {
+    do {
+      try FileManager.default.createDirectory(at: resultsDir, withIntermediateDirectories: true)
+      print(try await runOpenProbe())
+    } catch {
+      log("Failed: \(error)")
+      exit(1)
+    }
+    return
   }
   if CommandLine.arguments.dropFirst().first == "freeze" {
     do {
