@@ -531,7 +531,7 @@ let loadProfile = base.appendingPathComponent("profiles/orangery-load")
 let echoSamples = Int(ProcessInfo.processInfo.environment["BENCH_ECHO_SAMPLES"] ?? "") ?? 30
 let busyTabs = 5
 /// The terminal area with no file open: right of the tree, below the tab bar.
-let terminalCrop = CGRect(x: 0.22, y: 0.12, width: 0.76, height: 0.86)
+let terminalCrop = CGRect(x: 0.22, y: 0.12, width: 0.76, height: 0.88)
 /// Everything right of the tree (which a file flood keeps changing).
 let contentCrop = CGRect(x: 0.22, y: 0.04, width: 0.76, height: 0.94)
 
@@ -752,14 +752,20 @@ func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Bool {
   return true
 }
 
-/// Clicks small/medium/big in turn, three rounds; time to rendered.
-func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher) -> [Double] {
+/// Clicks small/medium/big in turn, three rounds; time to rendered (and,
+/// in `firsts`, to the first visible change).
+func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher, firsts: inout [Double]) -> [Double] {
   var out: [Double] = []
   for _ in 0..<3 {
     for f in files.prefix(3) {
       let t0 = now()
       guard clickRow(pid, f.name, window) else { continue }
-      if let s = watcher.settle(since: t0, timeout: 15) { out.append(s.last) } else { snapshot("open-\(f.name)") }
+      if let s = watcher.settle(since: t0, timeout: 15) {
+        out.append(s.last)
+        firsts.append(s.first)
+      } else {
+        snapshot("open-\(f.name)")
+      }
       pause(0.3)
     }
   }
@@ -771,6 +777,7 @@ struct Phase: Codable {
   var echo: [Double] = []
   var cpu: Double?
   var open: [Double] = []
+  var openFirst: [Double] = []
   var live: [Double] = []
   var memory: UInt64?
   var fileOps: Int?
@@ -825,7 +832,7 @@ func runLoad() async throws -> String {
     phase.cpu = cpuPercent(p.processIdentifier, newSince: before)
     let content = FrameWatcher(crop: contentCrop)
     try await content.start(window: w.id)
-    phase.open = openTimes(p.processIdentifier, w.frame, content)
+    phase.open = openTimes(p.processIdentifier, w.frame, content, firsts: &phase.openFirst)
     if clickRow(p.processIdentifier, "live.txt", w.frame) {
       pause(1.5)
       phase.live = liveUpdates(content)
@@ -865,7 +872,7 @@ func runLoad() async throws -> String {
     both.cpu = cpuPercent(p.processIdentifier, newSince: before)
     let content = FrameWatcher(crop: contentCrop)
     try await content.start(window: w.id)
-    both.open = openTimes(p.processIdentifier, w.frame, content)
+    both.open = openTimes(p.processIdentifier, w.frame, content, firsts: &both.openFirst)
     if clickRow(p.processIdentifier, "live.txt", w.frame) {
       pause(1.5)
       both.live = liveUpdates(content)
@@ -896,7 +903,8 @@ func runLoad() async throws -> String {
   row("Keystroke echo, worst") { ms($0.echo.max()) }
   row("Echo samples seen") { "\($0.echo.count)/\(echoSamples)" }
   row("CPU (app + WebKit), % of one core") { $0.cpu.map { String(format: "%.0f %%", $0) } ?? "–" }
-  row("Open a file (3–300 KB), median") { $0.open.isEmpty ? "–" : ms(median($0.open)) }
+  row("Open a file (3–300 KB), first change, median") { $0.openFirst.isEmpty ? "–" : ms(median($0.openFirst)) }
+  row("Open a file (3–300 KB), settled, median") { $0.open.isEmpty ? "–" : ms(median($0.open)) }
   row("Agent rewrites the open file → preview, median") { $0.live.isEmpty ? "–" : ms(median($0.live)) }
   row("Agent rewrites the open file → preview, worst") { $0.live.isEmpty ? "–" : ms($0.live.max()) }
   row("Memory") { mb($0.memory) }
