@@ -1,5 +1,7 @@
 // Orangery integration for pi (which has no MCP support): two tools that call
-// Orangery's MCP endpoint, plus working/idle status for the session's tab.
+// Orangery's MCP endpoint, working/idle status for the session's tab, and a
+// session name from the first prompt (pi only names sessions on `/name`, and
+// its terminal title, which names the tab, shows that name).
 // Orangery writes this file and starts pi with `-e` pointing at it.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -27,7 +29,33 @@ async function callTool(name: string, args: Record<string, unknown>) {
 
 const status = (state: "busy" | "idle") => post("/status", { state }).catch(() => {});
 
+/** Longest automatic session name. */
+const MAX_NAME = 40;
+
+/**
+ * A short session name from a prompt: its first line, whitespace collapsed,
+ * cut at a word boundary. Null for slash commands and empty prompts.
+ */
+export function nameFromPrompt(text: string): string | null {
+  const line = text.trim().split("\n")[0].replace(/\s+/g, " ").trim();
+  if (!line || line.startsWith("/")) return null;
+  if (line.length <= MAX_NAME) return line;
+  const cut = line.slice(0, MAX_NAME);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > MAX_NAME / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?-]+$/, "")}…`;
+}
+
 export default function (pi: ExtensionAPI) {
+  // Naming works with or without Orangery's server. Older pi versions lack
+  // session names: then nothing happens.
+  pi.on("input", async (event) => {
+    if (event.source === "interactive" && pi.setSessionName && !pi.getSessionName?.()) {
+      const name = nameFromPrompt(event.text);
+      if (name) pi.setSessionName(name);
+    }
+    return { action: "continue" };
+  });
+
   if (!url || !token) return;
 
   pi.registerTool({
