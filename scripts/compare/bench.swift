@@ -16,7 +16,15 @@ import ScreenCaptureKit
 
 // MARK: - Settings
 
-let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["BENCH_BASE"] ?? "/Users/Shared/orangery-bench")
+/// Where everything goes: /Users/Shared/orangery-bench, or a folder of this
+/// account's own if that one belongs to another account.
+let base: URL = {
+  if let b = ProcessInfo.processInfo.environment["BENCH_BASE"] { return URL(fileURLWithPath: b) }
+  let shared = "/Users/Shared/orangery-bench"
+  let fm = FileManager.default
+  if !fm.fileExists(atPath: shared) || fm.isWritableFile(atPath: shared) { return URL(fileURLWithPath: shared) }
+  return URL(fileURLWithPath: "\(shared)-\(NSUserName())")
+}()
 let project = base.appendingPathComponent("project")
 let resultsDir = base.appendingPathComponent("results")
 let startupRuns = Int(ProcessInfo.processInfo.environment["BENCH_STARTUP_RUNS"] ?? "") ?? 5
@@ -876,6 +884,43 @@ func powerState() -> String {
   return ProcessInfo.processInfo.isLowPowerModeEnabled ? "\(source), Low Power Mode on" : source
 }
 
+/// CPU seconds of each thread of `pid`, by thread id, with its name (the
+/// main thread has none; it is listed first).
+func threadTimes(_ pid: pid_t) -> [UInt64: (name: String, seconds: Double)] {
+  var ids = [UInt64](repeating: 0, count: 1024)
+  let bytes = proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, &ids, Int32(ids.count * MemoryLayout<UInt64>.size))
+  guard bytes > 0 else { return [:] }
+  var out: [UInt64: (String, Double)] = [:]
+  for (i, id) in ids.prefix(Int(bytes) / MemoryLayout<UInt64>.size).enumerated() {
+    var info = proc_threadinfo()
+    let size = Int32(MemoryLayout<proc_threadinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTHREADINFO, id, &info, size) == size else { continue }
+    var name = withUnsafeBytes(of: info.pth_name) { raw in
+      String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+    }
+    if name.isEmpty { name = i == 0 ? "(main thread)" : "(unnamed)" }
+    out[id] = (name, Double(info.pth_user_time + info.pth_system_time) / 1e9)
+  }
+  return out
+}
+
+/// The busiest threads of each process over `seconds`, in % of one core.
+func busiestThreads(_ pids: [pid_t], seconds: Double) -> [(process: String, thread: String, percent: Double)] {
+  let before = pids.map { threadTimes($0) }
+  let t0 = now()
+  pause(seconds)
+  let wall = now() - t0
+  var out: [(String, String, Double)] = []
+  for (i, pid) in pids.enumerated() {
+    for (id, t) in threadTimes(pid) {
+      let was = before[i][id]?.seconds ?? 0
+      let pct = (t.seconds - was) / wall * 100
+      if pct >= 3 { out.append(("\(processName(pid)) (\(pid))", t.name, pct)) }
+    }
+  }
+  return out.sorted { $0.2 > $1.2 }
+}
+
 func cpuPerProcess(_ pids: [pid_t], seconds: Double) -> [(pid: pid_t, name: String, percent: Double)] {
   let before = pids.map { cpuSeconds([$0]) }
   let t0 = now()
@@ -913,6 +958,11 @@ func runFreeze() async throws -> String {
   md += "| Process | CPU, % of one core |\n|---|---|\n"
   for c in cpu.sorted(by: { $0.percent > $1.percent }) {
     md += "| \(c.name) (\(c.pid)) | \(String(format: "%.0f %%", c.percent)) |\n"
+  }
+
+  md += "\n| Process | Thread | CPU, % of one core |\n|---|---|---|\n"
+  for t in busiestThreads(pids, seconds: 5).prefix(15) {
+    md += "| \(t.process) | \(t.thread) | \(String(format: "%.0f %%", t.percent)) |\n"
   }
 
   // Call stacks of the busy processes, sampled together for 4 s.
@@ -991,8 +1041,10 @@ func main() async {
       exit(1)
     }
     let flood = FileFlood(root: loadProject)
-    let cpu = cpuPercent(getpid(), newSince: before, seconds: 2)
+    let busiest = busiestThreads([getpid()], seconds: 1)
+    let cpu = cpuPercent(getpid(), newSince: before, seconds: 1)
     flood.stop()
+    for t in busiest { log("dry run thread: \(t.process) \(t.thread) \(Int(t.percent)) %") }
     log("dry run: file flood did \(flood.count) operations in 2 s; this process used \(Int(cpu)) % CPU")
     log("dry run: project and profiles in \(base.path); responsible-pid lookup \(responsibleFor == nil ? "missing" : "found"); this process \(mb(m.bytes)) in \(m.processes) process(es)")
     exit(0)
