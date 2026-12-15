@@ -595,18 +595,36 @@ func key(_ code: CGKeyCode, command: Bool = false) {
   }
 }
 
+/// Types `text`, one key event per character (WebKit takes only the first
+/// character of a multi-character event), as fast as a quick typist.
 func type(_ text: String) {
-  var chars = Array(text.utf16)
-  while !chars.isEmpty {
-    let chunk = Array(chars.prefix(16))
-    chars.removeFirst(chunk.count)
+  for ch in text.utf16 {
     for down in [true, false] {
       let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-      e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      e?.keyboardSetUnicodeString(stringLength: 1, unicodeString: [ch])
       e?.flags = []
       e?.post(tap: .cghidEventTap)
     }
+    usleep(2_000)
   }
+}
+
+/// The window being measured, for screenshots of misses (see `snapshot`).
+nonisolated(unsafe) var debugWindow: CGWindowID?
+nonisolated(unsafe) var debugShots = 0
+
+/// Saves a screenshot of the measured window when something wasn't seen,
+/// so a miss can be told apart from a slow app (at most 12 per run).
+func snapshot(_ why: String) {
+  guard let id = debugWindow, debugShots < 12 else { return }
+  debugShots += 1
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+  let file = resultsDir.appendingPathComponent("miss-\(debugShots)-\(why).png")
+  p.arguments = ["-x", "-o", "-l", String(id), file.path]
+  try? p.run()
+  p.waitUntilExit()
+  log("  missed (\(why)): \(file.lastPathComponent)")
 }
 
 /// Keystroke → echo on screen, for `echoSamples` bursts of 32 wide letters
@@ -618,7 +636,7 @@ func echoLatency(_ watcher: FrameWatcher, samples: Int = echoSamples) -> [Double
     let t0 = now()
     watcher.arm(minCount: 40, since: t0)
     type(text)
-    if let d = watcher.firstChange(since: t0, minCount: 40, timeout: 10) { out.append(d) }
+    if let d = watcher.firstChange(since: t0, minCount: 40, timeout: 10) { out.append(d) } else { snapshot("echo") }
     pause(0.15)
     key(36)  // Return
     pause(0.35)
@@ -708,14 +726,26 @@ func liveUpdates(_ watcher: FrameWatcher, count: Int = 12) -> [Double] {
   for i in 1...count {
     let t0 = now()
     try? liveText(i).write(to: file, atomically: true, encoding: .utf8)
-    if let d = watcher.firstBigChange(since: t0, timeout: 15) { out.append(d) }
+    if let d = watcher.firstBigChange(since: t0, timeout: 15) { out.append(d) } else { snapshot("live") }
     pause(0.7)
   }
   return out
 }
 
 func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Bool {
-  guard let row = treeRow(pid: pid, name: name, window: window) else { return false }
+  // WebKit builds its accessibility tree once a client asks: retry a while.
+  var found: CGRect?
+  for _ in 0..<15 {
+    // The window's current frame: it may have moved since it first appeared.
+    let frame = mainWindow(of: pid)?.frame ?? window
+    found = treeRow(pid: pid, name: name, window: frame)
+    if found != nil { break }
+    pause(0.2)
+  }
+  guard let row = found else {
+    snapshot("row-\(name)")
+    return false
+  }
   NSRunningApplication(processIdentifier: pid)?.activate()
   pause(0.2)
   click(CGPoint(x: row.midX, y: row.midY))
@@ -729,7 +759,7 @@ func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher) -> [Doub
     for f in files.prefix(3) {
       let t0 = now()
       guard clickRow(pid, f.name, window) else { continue }
-      if let s = watcher.settle(since: t0, timeout: 15) { out.append(s.last) }
+      if let s = watcher.settle(since: t0, timeout: 15) { out.append(s.last) } else { snapshot("open-\(f.name)") }
       pause(0.3)
     }
   }
@@ -766,6 +796,13 @@ func launchLoad(busy: Int) async throws -> (Process, Set<pid_t>, (id: CGWindowID
   }
   guard let w = window else { throw NSError(domain: "bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "no window"]) }
   NSRunningApplication(processIdentifier: p.processIdentifier)?.activate()
+  debugWindow = w.id
+  // Turn on the app's accessibility tree (WebKit builds it on demand) so
+  // files can be found in the tree.
+  let axApp = AXUIElementCreateApplication(p.processIdentifier)
+  AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+  AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+  _ = treeRow(pid: p.processIdentifier, name: "-", window: w.frame)
   // The login shell starts and runs `cat`.
   pause(5)
   return (p, before, w)
