@@ -252,3 +252,57 @@ describe("ImageView", () => {
     expect(img().getAttribute("src")).toMatch(/\?v=3$/);
   });
 });
+
+describe("MarkdownView: acting in place", () => {
+  const src = "# Q\n\n- [ ] Ship it?\n- [x] Tested\n\n1. Which colour?\n";
+  async function md(props: Record<string, unknown> = {}) {
+    const onopen = vi.fn();
+    const r = render(MarkdownView, { path: "/r/q.md", text: src, onopen, ...props });
+    await vi.waitFor(() => expect(r.container.querySelectorAll("input.task")).toHaveLength(2));
+    return r;
+  }
+
+  it("ticks a task through ontask with its source line", async () => {
+    const ontask = vi.fn();
+    const { container } = await md({ ontask });
+    const [ship, tested] = container.querySelectorAll<HTMLInputElement>("input.task");
+    expect([ship.checked, tested.checked]).toEqual([false, true]);
+    await fireEvent.click(ship);
+    expect(ontask).toHaveBeenCalledWith(2, true);
+    await fireEvent.click(tested);
+    expect(ontask).toHaveBeenLastCalledWith(3, false);
+  });
+
+  it("keeps checkboxes read-only without ontask", async () => {
+    const { container } = await md();
+    expect(container.querySelector<HTMLInputElement>("input.task")!.disabled).toBe(true);
+  });
+
+  it("edits a block in place: Enter saves its lines, Escape cancels", async () => {
+    const onedit = vi.fn();
+    const { container } = await md({ onedit });
+    const item = container.querySelector<HTMLElement>("ol li")!;
+    await fireEvent.dblClick(item);
+    const field = container.querySelector<HTMLTextAreaElement>("textarea.block-edit")!;
+    expect(field.value).toBe("1. Which colour?");
+    // Inside its list item, so the list keeps its numbering.
+    expect(field.parentElement).toBe(item);
+    field.value = "1. Which colour?\n   > Orange";
+    await fireEvent.keyDown(field, { key: "Enter" });
+    expect(onedit).toHaveBeenCalledWith(5, 6, "1. Which colour?\n   > Orange");
+    expect(container.querySelector("textarea")).toBeNull();
+
+    await fireEvent.dblClick(container.querySelector<HTMLElement>("h1")!);
+    const heading = container.querySelector<HTMLTextAreaElement>("textarea.block-edit")!;
+    heading.value = "# Changed";
+    await fireEvent.keyDown(heading, { key: "Escape" });
+    expect(onedit).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("h1")!.textContent).toBe("Q");
+  });
+
+  it("isn't editable without onedit", async () => {
+    const { container } = await md();
+    await fireEvent.dblClick(container.querySelector<HTMLElement>("ol li")!);
+    expect(container.querySelector("textarea")).toBeNull();
+  });
+});

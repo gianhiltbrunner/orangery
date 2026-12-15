@@ -11,6 +11,7 @@
   import EditView from "./preview/EditView.svelte";
   import ImageView from "./preview/ImageView.svelte";
   import MarkdownView from "./preview/MarkdownView.svelte";
+  import { replaceLines, toggleTask } from "./preview/md-edit";
   import PdfView from "./preview/PdfView.svelte";
 
   let {
@@ -67,6 +68,8 @@
   });
   let edit = $state<EditSession | null>(null);
   let saveError = $state<string | null>(null);
+  /** Why the last change made in the rendered Markdown (a tick, an edited block) wasn't saved. */
+  let patchNote = $state<string | null>(null);
 
   const kind = $derived(kindOf(path));
   const changed = $derived(git.status(path));
@@ -74,6 +77,44 @@
   const editable = $derived(
     (kind === "text" || kind === "markdown") && !!file && !file.binary && !file.truncated && view === "file",
   );
+
+  /**
+   * Saves a change made in the rendered Markdown: `change` gets the text as
+   * shown and returns the new one (null: the lines it meant aren't there).
+   * Saved only if the file on disk is still that version, like an edit: an
+   * agent's newer version is never overwritten. Then the view follows disk.
+   */
+  async function patch(change: (text: string) => string | null) {
+    const f = file;
+    const p = path;
+    if (!f || f.truncated || editing) return;
+    patchNote = null;
+    const next = change(f.text);
+    const reload = () =>
+      readText(p).then(
+        (fresh) => p === path && (file = fresh),
+        () => {},
+      );
+    if (next === null) {
+      patchNote = "That part of the file changed: nothing was saved.";
+      return void reload();
+    }
+    if (next === f.text) return;
+    try {
+      const r = await writeText(p, next, f.token);
+      if (r.status === "saved") {
+        if (p === path && file === f) file = { ...f, text: next, token: r.token, size: new Blob([next]).size };
+      } else {
+        patchNote = "This file changed on disk, so your change wasn't saved. Here's the new version.";
+        void reload();
+      }
+    } catch (e) {
+      patchNote = `Could not save: ${e}`;
+      void reload();
+    }
+  }
+  const ontask = (line: number, checked: boolean) => patch((t) => toggleTask(t, line, checked));
+  const onedit = (start: number, end: number, text: string) => patch((t) => replaceLines(t, start, end, text));
 
   // Text kinds: reload on path or version change. On a version bump the old
   // content stays until the new one arrives, so scroll position is kept.
@@ -83,6 +124,7 @@
     if (p !== shownPath) {
       shownPath = p;
       file = null;
+      patchNote = null;
       error = null;
       host.scrollTop = 0;
       host.scrollLeft = 0;
@@ -376,6 +418,11 @@
     </div>
   {:else if editing && saveError}
     <div class="banner">Could not save: {saveError}</div>
+  {:else if patchNote && kind === "markdown" && !editing}
+    <div class="banner">
+      <span>{patchNote}</span>
+      <button onclick={() => (patchNote = null)}>OK</button>
+    </div>
   {/if}
   <!-- Focusable so Esc can close the preview after clicking into it. -->
   <div class="scroll-host" class:fill={!!editing} bind:this={host} tabindex="-1">
@@ -402,7 +449,14 @@
     {:else if file?.binary}
       <p class="note">Binary file ({formatSize(file.size)}), not shown.</p>
     {:else if file && kind === "markdown"}
-      <MarkdownView {path} text={file.text} {onopen} {changes} />
+      <MarkdownView
+        {path}
+        text={file.text}
+        {onopen}
+        {changes}
+        ontask={file.truncated ? undefined : ontask}
+        onedit={file.truncated ? undefined : onedit}
+      />
     {:else if file}
       <CodeView {path} text={file.text} {lines} />
     {/if}

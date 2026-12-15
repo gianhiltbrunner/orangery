@@ -2,18 +2,25 @@
   import { untrack } from "svelte";
   import { fileUrl } from "../ipc";
   import { dirname, resolvePath } from "../paths";
+  import { editablePlugin, sourceLines } from "./md-edit";
 
   let {
     path,
     text,
     onopen,
     changes = null,
+    ontask,
+    onedit,
   }: {
     path: string;
     text: string;
     onopen: (path: string) => void;
     /** The watcher's latest batch: images whose files changed are reloaded. */
     changes?: { tick: number; paths: Set<string> } | null;
+    /** A task list checkbox was clicked (its source line); without it, checkboxes are read-only. */
+    ontask?: (line: number, checked: boolean) => void;
+    /** A block was edited in place: lines `[start, end)` become `text`. Without it, blocks aren't editable. */
+    onedit?: (start: number, end: number, text: string) => void;
   } = $props();
 
   let article: HTMLElement;
@@ -35,6 +42,7 @@
   async function render(src: string, file: string, show: (html: string) => void) {
     const [{ default: MarkdownIt }, hl] = await Promise.all([import("markdown-it"), import("../highlighter")]);
     const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
+    md.use(editablePlugin);
     const tokens = md.parse(src, {});
     const blocks = tokens
       .filter((t) => t.type === "fence")
@@ -91,10 +99,20 @@
     }
     // eslint-disable-next-line svelte/no-dom-manipulating -- the article is ours alone; Svelte renders nothing inside it
     article.replaceChildren(tpl.content);
+    // Checkboxes are only clickable when ticking can be saved.
+    for (const box of article.querySelectorAll<HTMLInputElement>("input.task")) box.disabled = !ontask;
   }
+
+  /**
+   * Rendering waits while a block is being edited in place, so a change on
+   * disk (an agent writing) can't wipe what is being typed; it renders once
+   * the edit ends. Saving an edit then reports the conflict, if any.
+   */
+  let editingBlock = $state(false);
 
   $effect(() => {
     const [t, p] = [text, path];
+    if (editingBlock) return;
     let stale = false;
     // If highlighting fails, the plain rendering stays.
     render(t, p, (h) => !stale && show(h)).catch(() => {});
@@ -120,7 +138,14 @@
 
   // Never let the webview navigate; relative links open in the preview.
   function click(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
+    const target = e.target as HTMLElement;
+    if (target instanceof HTMLInputElement && target.classList.contains("task")) {
+      const line = Number(target.dataset.taskLine);
+      if (ontask && Number.isInteger(line)) ontask(line, target.checked);
+      else e.preventDefault();
+      return;
+    }
+    const a = target.closest("a");
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute("href") ?? "";
@@ -128,12 +153,108 @@
       onopen(resolvePath(dirname(path), decodeURI(href.split("#")[0])));
     }
   }
+
+  /**
+   * Double-click a paragraph, list item or heading to edit its Markdown in
+   * place: Enter saves (Shift+Enter for a new line), Escape or clicking away
+   * without changes cancels, clicking away with changes saves.
+   */
+  function dblclick(e: MouseEvent) {
+    if (!onedit || editingBlock) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("a, input, textarea, pre")) return;
+    const block = target.closest<HTMLElement>("[data-lines]");
+    if (!block || !article.contains(block)) return;
+    const [start, end] = (block.dataset.lines ?? "").split("-").map(Number);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return;
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    const original = sourceLines(text, start, end);
+    const field = document.createElement("textarea");
+    field.className = "block-edit";
+    field.value = original;
+    field.spellcheck = true;
+    field.setAttribute("aria-label", "Edit this block");
+    const fit = () => {
+      field.style.height = "auto";
+      field.style.height = `${field.scrollHeight}px`;
+    };
+    // A list item keeps its <li> (so the list's numbering stays) and gets the
+    // field inside; other blocks are swapped for it.
+    const inItem = block.tagName === "LI";
+    const kids = inItem ? [...block.childNodes] : [];
+    let done = false;
+    const finish = (save: boolean) => {
+      if (done) return;
+      done = true;
+      const value = field.value;
+      if (inItem) block.replaceChildren(...kids);
+      else field.replaceWith(block);
+      editingBlock = false;
+      if (save && value !== original) onedit?.(start, end, value);
+    };
+    field.addEventListener("input", fit);
+    field.addEventListener("keydown", (k) => {
+      if (k.key === "Escape") {
+        k.preventDefault();
+        finish(false);
+      } else if (k.key === "Enter" && !k.shiftKey && !k.isComposing) {
+        k.preventDefault();
+        finish(true);
+      }
+    });
+    field.addEventListener("blur", () => finish(true));
+    editingBlock = true;
+    if (inItem) block.replaceChildren(field);
+    else block.replaceWith(field);
+    fit();
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<article class="markdown" bind:this={article} onclick={click}></article>
+<article
+  class="markdown"
+  class:editable={!!onedit}
+  bind:this={article}
+  onclick={click}
+  ondblclick={dblclick}
+  title={onedit ? "Double-click a paragraph or list item to edit it" : undefined}
+></article>
 
 <style>
+  /* Task list checkboxes, GitHub style: clickable when ticking can be saved. */
+  .markdown :global(li.task-item) {
+    list-style: none;
+  }
+  .markdown :global(li.task-item > input.task) {
+    margin: 0 0.4em 0 -1.4em;
+    vertical-align: middle;
+    cursor: pointer;
+  }
+  .markdown :global(input.task:disabled) {
+    cursor: default;
+  }
+  /* Blocks that can be edited in place show it on hover. */
+  .markdown.editable :global([data-lines]:hover) {
+    background: var(--hover);
+    border-radius: 3px;
+  }
+  .markdown :global(textarea.block-edit) {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0.25em 0;
+    padding: 6px 8px;
+    resize: none;
+    overflow: hidden;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--link);
+    border-radius: 4px;
+    font: 0.92em/1.5 var(--mono);
+  }
   .markdown {
     max-width: 860px;
     margin: 0 auto;

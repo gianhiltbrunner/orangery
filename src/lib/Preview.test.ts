@@ -632,3 +632,54 @@ describe("Preview editing", () => {
     });
   });
 });
+
+describe("acting in rendered Markdown", () => {
+  const md = "# Questions\n\n- [ ] Ship it?\n- [ ] Tests green?\n\n1. Which colour?\n";
+  type MdProps = {
+    ontask?: (line: number, checked: boolean) => void;
+    onedit?: (start: number, end: number, text: string) => void;
+    text: string;
+  };
+  const view = () => views.get("markdown") as MdProps;
+
+  it("ticks a task by saving that one line, against the version shown", async () => {
+    disk["/r/q.md"] = { text: md, token: "v1" };
+    setup("/r/q.md");
+    await vi.waitFor(() => expect(shown()).toBe("markdown"));
+    view().ontask!(3, true);
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({ path: "/r/q.md", expected: "v1" });
+    expect(writes[0].contents).toBe(md.replace("- [ ] Tests green?", "- [x] Tests green?"));
+    // The view shows the saved text right away.
+    await vi.waitFor(() => expect(view().text).toBe(writes[0].contents));
+  });
+
+  it("answers in place by swapping only that block's lines", async () => {
+    disk["/r/q.md"] = { text: md, token: "v1" };
+    setup("/r/q.md");
+    await vi.waitFor(() => expect(shown()).toBe("markdown"));
+    view().onedit!(5, 6, "1. Which colour?\n   > Orange");
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].contents).toBe(md.replace("1. Which colour?\n", "1. Which colour?\n   > Orange\n"));
+  });
+
+  it("never overwrites a newer version: says so and shows it", async () => {
+    disk["/r/q.md"] = { text: md, token: "v1" };
+    writeResult = () => ({ status: "conflict" });
+    setup("/r/q.md");
+    await vi.waitFor(() => expect(shown()).toBe("markdown"));
+    disk["/r/q.md"] = { text: md + "\n2. Added by the agent\n", token: "v2" };
+    view().ontask!(2, true);
+    await vi.waitFor(() => expect(screen.getByText(/changed on disk, so your change wasn't saved/)).toBeTruthy());
+    await vi.waitFor(() => expect(view().text).toContain("Added by the agent"));
+    expect(writes).toHaveLength(1);
+  });
+
+  it("offers no ticking or editing for a file shown truncated", async () => {
+    disk["/r/big.md"] = { text: md, truncated: true };
+    setup("/r/big.md");
+    await vi.waitFor(() => expect(shown()).toBe("markdown"));
+    expect(view().ontask).toBeUndefined();
+    expect(view().onedit).toBeUndefined();
+  });
+});
