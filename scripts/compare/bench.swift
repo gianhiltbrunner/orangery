@@ -59,7 +59,8 @@ let vscodeProfile = base.appendingPathComponent("profiles/vscode")
 let apps = [
   AppUnderTest(
     name: "Orangery", bundleId: "ch.hiltbrunner.orangery",
-    executable: "/Applications/Orangery.app/Contents/MacOS/Orangery", ownerName: "Orangery",
+    executable: ProcessInfo.processInfo.environment["BENCH_ORANGERY"] ?? "/Applications/Orangery.app/Contents/MacOS/Orangery",
+    ownerName: "Orangery",
     profile: orangeryProfile, arguments: [], environment: ["ORANGERY_CONFIG_DIR": orangeryProfile.path]),
   AppUnderTest(
     name: "VS Code", bundleId: "com.microsoft.VSCode",
@@ -586,7 +587,9 @@ func writeLoadSessions(busy: Int) throws {
 func key(_ code: CGKeyCode, command: Bool = false) {
   for down in [true, false] {
     let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-    if command { e?.flags = .maskCommand }
+    // Always set the flags: an event without them inherits a Command a
+    // previous shortcut left, and typed letters become ⌘-shortcuts.
+    e?.flags = command ? .maskCommand : []
     e?.post(tap: .cghidEventTap)
     usleep(8_000)
   }
@@ -600,6 +603,7 @@ func type(_ text: String) {
     for down in [true, false] {
       let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
       e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      e?.flags = []
       e?.post(tap: .cghidEventTap)
     }
   }
