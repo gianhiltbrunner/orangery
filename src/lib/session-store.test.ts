@@ -571,6 +571,51 @@ describe("SessionStore", () => {
   });
 
   describe("serialize/restore", () => {
+    it("keeps the last real title, so a dormant restored tab shows it", () => {
+      const store = new SessionStore();
+      const s = store.add(claude, "/a");
+      store.title(s.key, "✳ Metadata from contracts");
+      // The spinner animating in front of the same title changes nothing saved.
+      store.title(s.key, "⠂ Metadata from contracts");
+      expect(s.lastTitle).toBe("Metadata from contracts");
+      const saved = parseSaved(JSON.parse(JSON.stringify(store.serialize())))!;
+      expect(saved.sessions[0].title).toBe("Metadata from contracts");
+
+      const next = new SessionStore();
+      next.restore(saved);
+      const r = next.list[0];
+      expect(r.started).toBe(false);
+      expect(sessionLabel(r)).toBe("Metadata from contracts");
+      // Once running, its own title wins; the user's name wins over both.
+      next.title(r.key, "✳ Something new");
+      expect(sessionLabel(r)).toBe("Something new");
+      r.name = "Mine";
+      expect(sessionLabel(r)).toBe("Mine");
+    });
+
+    it("a glyph-only title keeps the last real one", () => {
+      const store = new SessionStore();
+      const s = store.add(claude, "/a");
+      store.title(s.key, "✳ Real");
+      store.title(s.key, "✳");
+      expect(s.lastTitle).toBe("Real");
+      expect(sessionLabel(s)).toBe("Real");
+    });
+
+    it("parseSaved trims saved titles to printable text", () => {
+      const long = "x".repeat(500);
+      const parsed = parseSaved({
+        sessions: [
+          { profile: claude, folder: "/a", name: "", title: "a\x1b[31mb\nc" },
+          { profile: claude, folder: "/a", name: "", title: long },
+          { profile: claude, folder: "/a", name: "", title: 42 },
+        ],
+      })!;
+      expect(parsed.sessions[0].title).toBe("a[31mbc");
+      expect(parsed.sessions[1].title).toHaveLength(200);
+      expect(parsed.sessions[2].title).toBeUndefined();
+    });
+
     it("ignores out-of-range active indices", () => {
       const next = new SessionStore();
       next.restore({

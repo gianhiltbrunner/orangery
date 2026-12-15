@@ -298,7 +298,7 @@
             {isShortcut}
             onoutput={() => store.output(s.key, performance.now())}
             onsignal={(sig) => signal(s.key, sig)}
-            ontitle={(t) => (s.title = t)}
+            ontitle={(t) => store.title(s.key, t)}
             onexit={() => store.exited(s.key)}
           />
         </div>

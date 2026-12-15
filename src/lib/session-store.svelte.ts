@@ -17,6 +17,11 @@ export interface Session {
   /** Set by the user; wins over the terminal title. */
   name: string;
   title: string;
+  /**
+   * The last real title (without spinner glyphs), saved with the tab, so a
+   * restored tab that hasn't started yet still shows what it was about.
+   */
+  lastTitle: string;
   status: Status;
   /** "agent" once the program reported progress itself; then output timing is ignored. */
   source: "activity" | "agent";
@@ -49,6 +54,8 @@ export interface SavedSession {
   profile: SessionProfile;
   folder: string | null;
   name: string;
+  /** The last terminal title (see `Session.lastTitle`). */
+  title?: string;
   /** Missing in files from before tab ids: such tabs resume the old way. */
   tabId?: string;
   /** Saved by earlier versions (see `Session.legacyConversation`). */
@@ -80,8 +87,20 @@ const MAX_RECENTS = 8;
 
 export const folderKey = (folder: string | null) => folder ?? "";
 
-/** Tab label: the user's name, else the program's title (minus spinner glyphs), else the profile. */
-export const sessionLabel = (s: Session) => s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+/** A terminal title without the spinner glyphs agents put in front of it. */
+export const cleanTitle = (title: string) => title.replace(/^[^\p{L}\p{N}]+\s*/u, "").trim();
+
+/** Saved titles are only shown, never run: still, keep them short and printable. */
+const MAX_TITLE = 200;
+const savedTitle = (title: string) =>
+  // eslint-disable-next-line no-control-regex -- dropping control characters is the point
+  title.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, MAX_TITLE);
+
+/**
+ * Tab label: the user's name, else the program's title (minus spinner
+ * glyphs), else the title it had last time (a restored tab), else the profile.
+ */
+export const sessionLabel = (s: Session) => s.name || cleanTitle(s.title) || s.lastTitle || s.profile.name;
 
 /** All sessions across folders. The tab bar shows the current folder's. */
 export class SessionStore {
@@ -122,6 +141,7 @@ export class SessionStore {
       folder,
       name: "",
       title: "",
+      lastTitle: "",
       status: "idle",
       source: "activity",
       message: "",
@@ -188,6 +208,18 @@ export class SessionStore {
     const byKey = new Map(this.list.map((s) => [s.key, s]));
     let slot = 0;
     this.list = this.list.map((s) => (s.folder === this.current ? byKey.get(order[slot++])! : s));
+  }
+
+  /**
+   * The program set its terminal title. Only a changed real title updates
+   * `lastTitle`, so a spinner animating in front of it doesn't trigger saves.
+   */
+  title(key: number, title: string) {
+    const s = this.find(key);
+    if (!s) return;
+    s.title = title;
+    const clean = savedTitle(cleanTitle(title));
+    if (clean && clean !== s.lastTitle) s.lastTitle = clean;
   }
 
   output(key: number, now: number) {
@@ -274,6 +306,7 @@ export class SessionStore {
         profile: { ...s.profile },
         folder: s.folder,
         name: s.name,
+        ...(s.lastTitle && { title: s.lastTitle }),
         tabId: s.tabId,
         ...(s.legacyConversation && { claudeSession: s.legacyConversation }),
         ...(s.profile.sandbox && { sandboxName: sandboxOf(s) }),
@@ -299,6 +332,7 @@ export class SessionStore {
       const resume = !!saved.profile.resume && (exact || !resumed.has(id));
       if (resume && !exact) resumed.add(id);
       const opts: Partial<Session> = { name: saved.name, started: false, resume };
+      if (saved.title) opts.lastTitle = saved.title;
       if (saved.tabId) opts.tabId = saved.tabId;
       if (saved.claudeSession) opts.legacyConversation = saved.claudeSession;
       if (saved.sandboxName && saved.tabId && saved.sandboxName !== sandboxName(saved.tabId))
@@ -370,6 +404,7 @@ export function parseSaved(raw: unknown): SavedState | null {
       },
       folder: typeof s.folder === "string" ? s.folder : null,
       name: str(s.name),
+      ...(savedTitle(str(s.title)) && { title: savedTitle(str(s.title)) }),
       // Only UUIDs: the id ends up in the shell's environment.
       ...(typeof s.tabId === "string" && TAB_ID.test(s.tabId) ? { tabId: s.tabId.toLowerCase() } : {}),
       // Also a UUID only: it's typed into the shell's environment too.
