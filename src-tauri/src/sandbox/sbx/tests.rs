@@ -1,4 +1,14 @@
 use super::*;
+use std::path::PathBuf;
+
+/// An absolute host folder on this platform: `/w/repo` here, `C:\w\repo` on Windows.
+fn w(path: &str) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(format!("C:{}", path.replace('/', "\\"))) } else { PathBuf::from(path) }
+}
+
+fn ws(path: &str) -> String {
+    w(path).to_string_lossy().into_owned()
+}
 
 fn spec(agent: &str, args: &[&str]) -> SandboxSpec {
     SandboxSpec {
@@ -18,21 +28,19 @@ fn spec(agent: &str, args: &[&str]) -> SandboxSpec {
 #[test]
 fn builds_sbx_run_with_name_agent_folder_and_args() {
     // Attaches by name (prepare created it with its agent and folder).
-    let argv =
-        sbx_argv(Path::new("/opt/homebrew/bin/sbx"), &spec("claude", &["--continue"]), Path::new("/w/repo")).unwrap();
+    let argv = sbx_argv(Path::new("/opt/homebrew/bin/sbx"), &spec("claude", &["--continue"]), &w("/w/repo")).unwrap();
     assert_eq!(argv, ["/opt/homebrew/bin/sbx", "run", "--name", "orangery-0c07269b", "--", "--continue"]);
     // No args: no `--`.
-    let argv = sbx_argv(Path::new("sbx"), &spec("shell", &[]), Path::new("/w/repo")).unwrap();
+    let argv = sbx_argv(Path::new("sbx"), &spec("shell", &[]), &w("/w/repo")).unwrap();
     assert_eq!(argv, ["sbx", "run", "--name", "orangery-0c07269b"]);
     // Creating names the agent and the folder.
-    let create = create_args(&spec("claude", &[]), Path::new("/w/repo"), None).unwrap();
-    assert_eq!(create, ["create", "--name", "orangery-0c07269b", "claude", "/w/repo"]);
+    let create = create_args(&spec("claude", &[]), &w("/w/repo"), None).unwrap();
+    assert_eq!(create, ["create", "--name", "orangery-0c07269b", "claude", &ws("/w/repo")]);
 }
 
 #[test]
 fn args_are_passed_as_they_are_never_through_a_shell() {
-    let argv =
-        sbx_argv(Path::new("sbx"), &spec("codex", &["resume", "--last", "$(rm -rf ~)"]), Path::new("/w")).unwrap();
+    let argv = sbx_argv(Path::new("sbx"), &spec("codex", &["resume", "--last", "$(rm -rf ~)"]), &w("/w")).unwrap();
     assert_eq!(argv.last().unwrap(), "$(rm -rf ~)");
 }
 
@@ -41,16 +49,16 @@ fn refuses_unknown_providers_agents_names_and_relative_folders() {
     let sbx = Path::new("sbx");
     let mut s = spec("claude", &[]);
     s.provider = "docker".into();
-    assert!(sbx_argv(sbx, &s, Path::new("/w")).is_err());
-    assert!(sbx_argv(sbx, &spec("aider", &[]), Path::new("/w")).is_err());
-    assert!(sbx_argv(sbx, &spec("--privileged", &[]), Path::new("/w")).is_err());
+    assert!(sbx_argv(sbx, &s, &w("/w")).is_err());
+    assert!(sbx_argv(sbx, &spec("aider", &[]), &w("/w")).is_err());
+    assert!(sbx_argv(sbx, &spec("--privileged", &[]), &w("/w")).is_err());
     assert!(sbx_argv(sbx, &spec("claude", &[]), Path::new("relative")).is_err());
     for name in
         ["", "orangery-", "other-name", "orangery-ABC", "orangery-a b", "--rm", &format!("orangery-{}", "a".repeat(60))]
     {
         let mut s = spec("claude", &[]);
         s.name = name.into();
-        assert!(sbx_argv(sbx, &s, Path::new("/w")).is_err(), "{name:?}");
+        assert!(sbx_argv(sbx, &s, &w("/w")).is_err(), "{name:?}");
     }
 }
 
@@ -88,15 +96,18 @@ fn policy_commands_refuse_bad_input_before_running_anything() {
     assert!(policy_remove("x y").unwrap_err().contains("not a host"));
     let mut s = spec("claude", &[]);
     s.allow = vec!["good.example".into(), "--evil".into()];
-    assert!(prepare(&s, Path::new("/w"), None).unwrap_err().contains("not a host"));
+    assert!(prepare(&s, &w("/w"), None).unwrap_err().contains("not a host"));
     // Bad specs never reach sbx either.
-    assert!(prepare(&spec("aider", &[]), Path::new("/w"), None).is_err());
+    assert!(prepare(&spec("aider", &[]), &w("/w"), None).is_err());
 }
 
 fn injection(dir: &Path, mcp: bool) -> Injection {
     Injection { dir: dir.to_path_buf(), port: 47_123, token: "ab".repeat(16), mcp, aws: None }
 }
 
+// Paths inside the (Linux) sandbox: how sbx maps a Windows host folder there
+// isn't verified yet, so this runs on Unix hosts only.
+#[cfg(unix)]
 #[test]
 fn create_mounts_orangerys_folder_read_only_with_env_and_run_puts_mcp_args_first() {
     let inj = injection(Path::new("/data/sbx/t1"), true);
@@ -150,10 +161,10 @@ mod folders_and_env_files {
         std::fs::create_dir(&docs).unwrap();
         std::fs::create_dir(&out).unwrap();
         let m = |p: &Path, write| Mount { path: p.to_string_lossy().into_owned(), write };
-        let args = create_args(&spec(vec![m(&docs, false), m(&out, true)]), Path::new("/w/repo"), None).unwrap();
+        let args = create_args(&spec(vec![m(&docs, false), m(&out, true)]), &w("/w/repo"), None).unwrap();
         assert_eq!(
             args[args.len() - 3..],
-            ["/w/repo".to_string(), format!("{}:ro", docs.display()), out.to_string_lossy().into_owned()]
+            [ws("/w/repo"), format!("{}:ro", docs.display()), out.to_string_lossy().into_owned()]
         );
     }
 
@@ -161,31 +172,33 @@ mod folders_and_env_files {
     fn refuses_folders_that_are_missing_too_broad_or_unsafe_for_sbx() {
         let tmp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(tmp.path()).unwrap();
-        let odd = base.join("a:b");
-        std::fs::create_dir(&odd).unwrap();
         std::fs::write(base.join("file"), "").unwrap();
-        for (path, why) in [
+        let mut cases = vec![
             ("relative/path".to_string(), "full path"),
             (base.join("missing").to_string_lossy().into_owned(), "no such folder"),
             (base.join("file").to_string_lossy().into_owned(), "not a folder"),
-            (odd.to_string_lossy().into_owned(), "':'"),
-            ("/".to_string(), "too broad"),
             (base.to_string_lossy().into_owned(), "too broad"),
-        ] {
+        ];
+        // Windows can't name a folder "a:b", and its root is a drive.
+        if cfg!(unix) {
+            let odd = base.join("a:b");
+            std::fs::create_dir(&odd).unwrap();
+            cases.push((odd.to_string_lossy().into_owned(), "':'"));
+            cases.push(("/".to_string(), "too broad"));
+        }
+        for (path, why) in cases {
             let err = valid_mount(&path, Some(&base)).unwrap_err();
             assert!(err.contains(why), "{path}: {err}");
         }
-        assert!(
-            create_args(&spec(vec![Mount { path: "/nope/x".into(), write: false }]), Path::new("/w"), None).is_err()
-        );
+        assert!(create_args(&spec(vec![Mount { path: "/nope/x".into(), write: false }]), &w("/w"), None).is_err());
     }
 
     #[test]
     fn a_login_env_file_is_given_on_attach_never_its_contents() {
         let path = Path::new("/config/secrets/login.env");
-        let argv = sbx_argv_full(Path::new("/bin/sbx"), &spec(vec![]), Path::new("/w"), None, Some(path)).unwrap();
+        let argv = sbx_argv_full(Path::new("/bin/sbx"), &spec(vec![]), &w("/w"), None, Some(path)).unwrap();
         assert_eq!(argv[..6], ["/bin/sbx", "run", "--name", "orangery-abc", "--env-file", &path.to_string_lossy()]);
-        let argv = sbx_argv_full(Path::new("/bin/sbx"), &spec(vec![]), Path::new("/w"), None, None).unwrap();
+        let argv = sbx_argv_full(Path::new("/bin/sbx"), &spec(vec![]), &w("/w"), None, None).unwrap();
         assert!(!argv.contains(&"--env-file".to_string()));
     }
 }

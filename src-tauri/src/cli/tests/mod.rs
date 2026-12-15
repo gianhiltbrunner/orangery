@@ -115,7 +115,8 @@ fn default_config_dir_ends_in_the_identifier() {
 /// Each command `dispatch` matches is a CLI call, never an app start.
 #[test]
 fn every_command_is_recognised_as_a_cli_call() {
-    let src = include_str!("../mod.rs");
+    // A Windows checkout may have CRLF line endings.
+    let src = include_str!("../mod.rs").replace("\r\n", "\n");
     let body = &src[src.find("fn dispatch(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let mut found = 0;

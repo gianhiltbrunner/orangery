@@ -428,6 +428,9 @@ mod tests {
         assert_eq!(read("url"), "http://host.docker.internal:50000");
     }
 
+    // Paths inside the (Linux) sandbox: how sbx maps a Windows host folder
+    // there isn't verified yet, so this runs on Unix hosts only.
+    #[cfg(unix)]
     #[test]
     fn injection_env_and_agent_args() {
         let dir = Path::new("/data/sbx/t1");
