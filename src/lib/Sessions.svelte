@@ -28,6 +28,17 @@
   const mod = modLabel(isMac);
 
   let menuOpen = $state(false);
+  let sessionsEl = $state<HTMLDivElement>();
+  let newButton = $state<HTMLButtonElement>();
+  let menuEl = $state<HTMLDivElement>();
+  /** The + menu opens under the + button, moved left if it would run past the pane. */
+  let menuLeft = $state(8);
+  $effect(() => {
+    if (!menuOpen || !sessionsEl || !newButton || !menuEl) return;
+    const pane = sessionsEl.getBoundingClientRect();
+    const at = newButton.getBoundingClientRect().left - pane.left;
+    menuLeft = Math.max(8, Math.min(at, pane.width - menuEl.getBoundingClientRect().width - 8));
+  });
   let editing = $state<number | null>(null);
   let draft = $state("");
   let tabs: HTMLDivElement;
@@ -160,7 +171,7 @@
 
 <svelte:window onclick={() => (menuOpen = false)} />
 
-<div class="sessions">
+<div class="sessions" bind:this={sessionsEl}>
   <div class="tabs" role="tablist" bind:this={tabs}>
     {#each store.visible as s, i (s.key)}
       <div
@@ -208,6 +219,7 @@
     {/each}
     <div class="menu-anchor">
       <button
+        bind:this={newButton}
         class="new"
         title="New session"
         aria-haspopup="menu"
@@ -245,7 +257,9 @@
   {/snippet}
 
   {#if menuOpen}
-    <div class="menu" role="menu" aria-label="New session menu">{@render profileList()}</div>
+    <div bind:this={menuEl} class="menu" role="menu" aria-label="New session menu" style:left="{menuLeft}px">
+      {@render profileList()}
+    </div>
   {/if}
 
   <div class="panes">

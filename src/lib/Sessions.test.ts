@@ -39,6 +39,33 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("new session menu", () => {
+  it("opens under the + button, kept inside the pane", async () => {
+    const rects = new Map<string, Partial<DOMRect>>([
+      ["sessions", { left: 100, width: 900 }],
+      ["new", { left: 700 }],
+      ["menu", { width: 260 }],
+    ]);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const key = [...rects.keys()].find((k) => this.classList.contains(k));
+      return { left: 0, width: 0, ...(key && rects.get(key)) } as DOMRect;
+    });
+    try {
+      setup();
+      await fireEvent.click(screen.getByTitle("New session"));
+      const menu = () => screen.getByRole("menu", { name: "New session menu" });
+      expect(menu().style.left).toBe("600px");
+      // Near the pane's right edge it moves left to stay inside.
+      await fireEvent.click(screen.getByTitle("New session"));
+      rects.set("new", { left: 950 });
+      await fireEvent.click(screen.getByTitle("New session"));
+      expect(menu().style.left).toBe(`${900 - 260 - 8}px`);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("lists only enabled profiles and opens the chosen one", async () => {
     const { store } = setup();
     await fireEvent.click(screen.getByTitle("New session"));
