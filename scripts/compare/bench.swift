@@ -16,7 +16,7 @@ import ScreenCaptureKit
 
 // MARK: - Settings
 
-let base = URL(fileURLWithPath: "/Users/Shared/orangery-bench")
+let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["BENCH_BASE"] ?? "/Users/Shared/orangery-bench")
 let project = base.appendingPathComponent("project")
 let resultsDir = base.appendingPathComponent("results")
 let startupRuns = Int(ProcessInfo.processInfo.environment["BENCH_STARTUP_RUNS"] ?? "") ?? 5
@@ -214,8 +214,14 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
   private var stream: SCStream?
   private var last: [UInt8]?
   private let lock = NSLock()
-  private var changes: [(time: Double, share: Double)] = []
+  private var changes: [(time: Double, share: Double, count: Int)] = []
   private let queue = DispatchQueue(label: "frames")
+  /// The part of the window compared, as fractions of its size.
+  private let crop: CGRect
+
+  init(crop: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) {
+    self.crop = crop
+  }
 
   func start(window id: CGWindowID) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -252,26 +258,57 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
     guard let ptr = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
     let (w, h, row) = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), CVPixelBufferGetBytesPerRow(buffer))
-    // Every 3rd pixel of every 3rd row, one byte per channel sum.
+    // Every 3rd pixel of every 3rd row in the crop, one byte per channel sum.
+    let (x0, x1) = (Int(crop.minX * Double(w)), Int(crop.maxX * Double(w)))
+    let (y0, y1) = (Int(crop.minY * Double(h)), Int(crop.maxY * Double(h)))
     var sampled = [UInt8]()
-    sampled.reserveCapacity((w / 3 + 1) * (h / 3 + 1))
-    for y in stride(from: 0, to: h, by: 3) {
+    sampled.reserveCapacity(((x1 - x0) / 3 + 1) * ((y1 - y0) / 3 + 1))
+    for y in stride(from: y0, to: y1, by: 3) {
       let line = ptr + y * row
-      for x in stride(from: 0, to: w, by: 3) {
+      for x in stride(from: x0, to: x1, by: 3) {
         let p = line + x * 4
         sampled.append(UInt8((Int(p[0]) + Int(p[1]) + Int(p[2])) / 3))
       }
     }
     var share = 1.0
+    var differ = sampled.count
     if let prev = last, prev.count == sampled.count {
-      var differ = 0
+      differ = 0
       for i in 0..<sampled.count where abs(Int(prev[i]) - Int(sampled[i])) > 8 { differ += 1 }
-      share = Double(differ) / Double(sampled.count)
+      share = Double(differ) / Double(max(sampled.count, 1))
     }
     last = sampled
     lock.lock()
-    changes.append((time, share))
+    changes.append((time, share, differ))
+    if changes.count > 20_000 { changes.removeFirst(10_000) }
     lock.unlock()
+  }
+
+  /// When the first frame after `since` changed a real share of the crop.
+  func firstBigChange(since: Double, timeout: Double = 5) -> Double? {
+    let deadline = now() + timeout
+    while now() < deadline {
+      pause(0.005)
+      lock.lock()
+      let hit = changes.first { $0.time >= since && $0.share >= bigChange }
+      lock.unlock()
+      if let hit { return hit.time - since }
+    }
+    return nil
+  }
+
+  /// When the first frame after `since` changed at least `minCount` sampled
+  /// pixels (e.g. a burst of typed characters, not a blinking cursor).
+  func firstChange(since: Double, minCount: Int, timeout: Double = 5) -> Double? {
+    let deadline = now() + timeout
+    while now() < deadline {
+      pause(0.005)
+      lock.lock()
+      let hit = changes.first { $0.time >= since && $0.count >= minCount }
+      lock.unlock()
+      if let hit { return hit.time - since }
+    }
+    return nil
   }
 
   /// Waits until the content settled after `since`: the first and last real
@@ -439,6 +476,352 @@ func bench(_ app: AppUnderTest) async throws -> AppResult {
   return result
 }
 
+
+// MARK: - Load benchmark (Orangery only): `run.sh load`
+//
+// How Orangery holds up while agents work: keystroke echo in the active
+// terminal, opening files and following a file an agent rewrites, plus CPU,
+// first idle, then with 5 tabs flooding output, then also with a flood of
+// file changes (like an npm install) in the open folder.
+
+let loadProject = base.appendingPathComponent("load-project")
+let loadProfile = base.appendingPathComponent("profiles/orangery-load")
+let echoSamples = Int(ProcessInfo.processInfo.environment["BENCH_ECHO_SAMPLES"] ?? "") ?? 30
+let busyTabs = 5
+/// The terminal area with no file open: right of the tree, below the tab bar.
+let terminalCrop = CGRect(x: 0.22, y: 0.12, width: 0.76, height: 0.86)
+/// Everything right of the tree (which a file flood keeps changing).
+let contentCrop = CGRect(x: 0.22, y: 0.04, width: 0.76, height: 0.94)
+
+func makeLoadProject() throws {
+  let fm = FileManager.default
+  try? fm.removeItem(at: loadProject)
+  try fm.createDirectory(at: loadProject.appendingPathComponent("src"), withIntermediateDirectories: true)
+  for f in files.prefix(3) {
+    try fm.copyItem(at: project.appendingPathComponent(f.name), to: loadProject.appendingPathComponent(f.name))
+  }
+  try liveText(0).write(to: loadProject.appendingPathComponent("live.txt"), atomically: true, encoding: .utf8)
+  try "node_modules/\n".write(to: loadProject.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+  // A git repository, so the tree's change markers (git status) work too.
+  let git = "/usr/bin/git"
+  if fm.isExecutableFile(atPath: git) {
+    for args in [["init", "-q"], ["add", "-A"], ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
+      "commit", "-qm", "fixture"]] {
+      let p = Process()
+      p.executableURL = URL(fileURLWithPath: git)
+      p.arguments = ["-C", loadProject.path] + args
+      p.standardOutput = FileHandle.nullDevice
+      p.standardError = FileHandle.nullDevice
+      try p.run()
+      p.waitUntilExit()
+    }
+  }
+}
+
+/// Two very different versions of the "agent's" file, so each rewrite changes the preview a lot.
+func liveText(_ i: Int) -> String {
+  (0..<60).map { n in i % 2 == 0 ? "alpha line \(n) the quick brown fox" : "OMEGA ROW \(n) ==== #### ==== ####" }
+    .joined(separator: "\n") + "\n"
+}
+
+/// Saved tabs for a launch: an echo tab (`cat`), and `busy` tabs that print a
+/// 300 KB file in a loop. Restored tabs start when first shown.
+func writeLoadSessions(busy: Int) throws {
+  try? FileManager.default.removeItem(at: loadProfile)
+  try FileManager.default.createDirectory(at: loadProfile, withIntermediateDirectories: true)
+  func tab(_ name: String, _ command: String) -> [String: Any] {
+    ["profile": ["name": name, "command": command, "resume": ""], "folder": loadProject.path, "name": name,
+     "tabId": UUID().uuidString.lowercased()]
+  }
+  let flood = "while true; do cat '\(loadProject.appendingPathComponent("big.ts").path)'; done"
+  let tabs = [tab("echo", "cat")] + (0..<busy).map { tab("busy \($0 + 1)", flood) }
+  let state: [String: Any] = [
+    "version": 1, "root": loadProject.path, "recents": [loadProject.path], "sessions": tabs,
+    "active": [loadProject.path: 0],
+  ]
+  try JSONSerialization.data(withJSONObject: state).write(to: loadProfile.appendingPathComponent("sessions.json"))
+}
+
+func key(_ code: CGKeyCode, command: Bool = false) {
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+    if command { e?.flags = .maskCommand }
+    e?.post(tap: .cghidEventTap)
+    usleep(8_000)
+  }
+}
+
+func type(_ text: String) {
+  var chars = Array(text.utf16)
+  while !chars.isEmpty {
+    let chunk = Array(chars.prefix(16))
+    chars.removeFirst(chunk.count)
+    for down in [true, false] {
+      let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+      e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      e?.post(tap: .cghidEventTap)
+    }
+  }
+}
+
+/// Keystroke → echo on screen, for `echoSamples` bursts of 32 wide letters
+/// (enough pixels to tell from a blinking cursor), each line ended with Return.
+func echoLatency(_ watcher: FrameWatcher) -> [Double] {
+  var out: [Double] = []
+  for _ in 0..<echoSamples {
+    let text = String((0..<32).map { _ in ["M", "W", "H", "B"].randomElement()! })
+    let t0 = now()
+    type(text)
+    if let d = watcher.firstChange(since: t0, minCount: 40, timeout: 3) { out.append(d) }
+    pause(0.15)
+    key(36)  // Return
+    pause(0.35)
+  }
+  return out
+}
+
+let timebase: Double = {
+  var tb = mach_timebase_info()
+  mach_timebase_info(&tb)
+  return Double(tb.numer) / Double(tb.denom)
+}()
+
+func cpuSeconds(_ pids: Set<pid_t>) -> Double {
+  pids.reduce(0) { sum, pid in
+    var info = rusage_info_v4()
+    let r = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+    }
+    return r == 0 ? sum + Double(info.ri_user_time + info.ri_system_time) * timebase / 1e9 : sum
+  }
+}
+
+/// CPU of the app and its helpers over `seconds`, in % of one core.
+func cpuPercent(_ root: pid_t, newSince before: Set<pid_t>, seconds: Double = 5) -> Double {
+  var pids = Set(family(root))
+  for pid in allPids() where !before.contains(pid) && processName(pid).contains("WebKit") { pids.insert(pid) }
+  let (c0, t0) = (cpuSeconds(pids), now())
+  pause(seconds)
+  return (cpuSeconds(pids) - c0) / (now() - t0) * 100
+}
+
+/// Writes and deletes files in the open folder as fast as it can, like a
+/// dependency install: most in a gitignored node_modules, some in src.
+final class FileFlood: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stopped = false
+  private var ops = 0
+
+  init(root: URL) {
+    Thread { [self] in run(root) }.start()
+  }
+
+  private func run(_ root: URL) {
+    let fm = FileManager.default
+    let data = Data(repeating: 65, count: 2_000)
+    var round = 0
+    while !isStopped {
+      let deps = root.appendingPathComponent("node_modules/pkg\(round % 20)")
+      let gen = root.appendingPathComponent("src/gen")
+      try? fm.createDirectory(at: deps, withIntermediateDirectories: true)
+      try? fm.createDirectory(at: gen, withIntermediateDirectories: true)
+      for i in 0..<500 { fm.createFile(atPath: deps.appendingPathComponent("f\(i).js").path, contents: data) }
+      for i in 0..<50 { fm.createFile(atPath: gen.appendingPathComponent("g\(i).ts").path, contents: data) }
+      try? fm.removeItem(at: deps)
+      try? fm.removeItem(at: gen)
+      round += 1
+      lock.lock()
+      ops += 1_100
+      lock.unlock()
+    }
+  }
+
+  private var isStopped: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return stopped
+  }
+
+  func stop() {
+    lock.lock()
+    stopped = true
+    lock.unlock()
+  }
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return ops
+  }
+}
+
+/// Rewrites live.txt `count` times (as an agent would) and times each change in the preview.
+func liveUpdates(_ watcher: FrameWatcher, count: Int = 12) -> [Double] {
+  let file = loadProject.appendingPathComponent("live.txt")
+  var out: [Double] = []
+  for i in 1...count {
+    let t0 = now()
+    try? liveText(i).write(to: file, atomically: true, encoding: .utf8)
+    if let d = watcher.firstBigChange(since: t0, timeout: 5) { out.append(d) }
+    pause(0.7)
+  }
+  return out
+}
+
+func clickRow(_ pid: pid_t, _ name: String, _ window: CGRect) -> Bool {
+  guard let row = treeRow(pid: pid, name: name, window: window) else { return false }
+  NSRunningApplication(processIdentifier: pid)?.activate()
+  pause(0.2)
+  click(CGPoint(x: row.midX, y: row.midY))
+  return true
+}
+
+/// Clicks small/medium/big in turn, three rounds; time to rendered.
+func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher) -> [Double] {
+  var out: [Double] = []
+  for _ in 0..<3 {
+    for f in files.prefix(3) {
+      let t0 = now()
+      guard clickRow(pid, f.name, window) else { continue }
+      if let s = watcher.settle(since: t0, timeout: 10) { out.append(s.last) }
+      pause(0.3)
+    }
+  }
+  return out
+}
+
+struct Phase: Codable {
+  var name: String
+  var echo: [Double] = []
+  var cpu: Double?
+  var open: [Double] = []
+  var live: [Double] = []
+  var memory: UInt64?
+  var fileOps: Int?
+}
+
+func pct(_ xs: [Double], _ q: Double) -> Double? {
+  let s = xs.sorted()
+  return s.isEmpty ? nil : s[min(s.count - 1, Int(Double(s.count) * q))]
+}
+
+func launchLoad(busy: Int) async throws -> (Process, Set<pid_t>, (id: CGWindowID, frame: CGRect)) {
+  try writeLoadSessions(busy: busy)
+  let app = AppUnderTest(
+    name: "Orangery", bundleId: "ch.hiltbrunner.orangery", executable: apps[0].executable, ownerName: "Orangery",
+    profile: loadProfile, arguments: [], environment: ["ORANGERY_CONFIG_DIR": loadProfile.path])
+  let before = Set(allPids())
+  let p = try launch(app)
+  var window: (id: CGWindowID, frame: CGRect)?
+  let t0 = now()
+  while window == nil && now() - t0 < 30 {
+    window = mainWindow(of: p.processIdentifier)
+    pause(0.05)
+  }
+  guard let w = window else { throw NSError(domain: "bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "no window"]) }
+  NSRunningApplication(processIdentifier: p.processIdentifier)?.activate()
+  // The login shell starts and runs `cat`.
+  pause(5)
+  return (p, before, w)
+}
+
+func runLoad() async throws -> String {
+  try makeProject()
+  try makeLoadProject()
+  var phases: [Phase] = []
+
+  // Launch 1: idle.
+  do {
+    log("Load: idle")
+    let (p, before, w) = try await launchLoad(busy: 0)
+    var phase = Phase(name: "Idle")
+    let term = FrameWatcher(crop: terminalCrop)
+    try await term.start(window: w.id)
+    phase.echo = echoLatency(term)
+    await term.stop()
+    phase.cpu = cpuPercent(p.processIdentifier, newSince: before)
+    let content = FrameWatcher(crop: contentCrop)
+    try await content.start(window: w.id)
+    phase.open = openTimes(p.processIdentifier, w.frame, content)
+    if clickRow(p.processIdentifier, "live.txt", w.frame) {
+      pause(1.5)
+      phase.live = liveUpdates(content)
+    }
+    await content.stop()
+    phase.memory = memory(p.processIdentifier, newSince: before).bytes
+    phases.append(phase)
+    quit(p)
+  }
+
+  // Launch 2: busy terminals, then a file flood on top.
+  do {
+    log("Load: \(busyTabs) busy terminals")
+    let (p, before, w) = try await launchLoad(busy: busyTabs)
+    // Show each busy tab once so it starts, then back to the echo tab.
+    let digits: [CGKeyCode] = [18, 19, 20, 21, 23, 22]
+    for i in 1...busyTabs {
+      key(digits[i], command: true)
+      pause(1.0)
+    }
+    key(digits[0], command: true)
+    pause(3)
+    var busy = Phase(name: "\(busyTabs) terminals flooding output")
+    let term = FrameWatcher(crop: terminalCrop)
+    try await term.start(window: w.id)
+    busy.echo = echoLatency(term)
+    busy.cpu = cpuPercent(p.processIdentifier, newSince: before)
+    busy.memory = memory(p.processIdentifier, newSince: before).bytes
+    phases.append(busy)
+
+    log("Load: + file flood")
+    let flood = FileFlood(root: loadProject)
+    pause(2)
+    var both = Phase(name: "+ file flood (npm install-like)")
+    both.echo = echoLatency(term)
+    await term.stop()
+    both.cpu = cpuPercent(p.processIdentifier, newSince: before)
+    let content = FrameWatcher(crop: contentCrop)
+    try await content.start(window: w.id)
+    both.open = openTimes(p.processIdentifier, w.frame, content)
+    if clickRow(p.processIdentifier, "live.txt", w.frame) {
+      pause(1.5)
+      both.live = liveUpdates(content)
+    }
+    await content.stop()
+    both.memory = memory(p.processIdentifier, newSince: before).bytes
+    flood.stop()
+    both.fileOps = flood.count
+    phases.append(both)
+    quit(p)
+  }
+
+  let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+  let enc = JSONEncoder()
+  enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+  try enc.encode(phases).write(to: resultsDir.appendingPathComponent("load-\(stamp).json"))
+  var md = "# Orangery under load\n\n"
+  md += "Measured \(ISO8601DateFormatter().string(from: Date())), Orangery "
+  md += "\((NSDictionary(contentsOfFile: "/Applications/Orangery.app/Contents/Info.plist")?["CFBundleShortVersionString"] as? String) ?? "?"). "
+  md += "Echo: 32 typed letters → drawn in the active terminal (`cat`). Busy tabs print a 300 KB file in a loop. "
+  md += "The file flood creates and deletes files in node_modules (gitignored) and src as fast as it can.\n\n"
+  md += "| | " + phases.map(\.name).joined(separator: " | ") + " |\n|---|" + phases.map { _ in "---|" }.joined() + "\n"
+  func row(_ label: String, _ value: (Phase) -> String) {
+    md += "| \(label) | " + phases.map(value).joined(separator: " | ") + " |\n"
+  }
+  row("Keystroke echo, median") { ms(median($0.echo)) }
+  row("Keystroke echo, 95th percentile") { ms(pct($0.echo, 0.95)) }
+  row("Keystroke echo, worst") { ms($0.echo.max()) }
+  row("Echo samples seen") { "\($0.echo.count)/\(echoSamples)" }
+  row("CPU (app + WebKit), % of one core") { $0.cpu.map { String(format: "%.0f %%", $0) } ?? "–" }
+  row("Open a file (3–300 KB), median") { $0.open.isEmpty ? "–" : ms(median($0.open)) }
+  row("Agent rewrites the open file → preview, median") { $0.live.isEmpty ? "–" : ms(median($0.live)) }
+  row("Agent rewrites the open file → preview, worst") { $0.live.isEmpty ? "–" : ms($0.live.max()) }
+  row("Memory") { mb($0.memory) }
+  row("File operations during the phase") { $0.fileOps.map { "\($0)" } ?? "–" }
+  try md.write(to: resultsDir.appendingPathComponent("load-\(stamp).md"), atomically: true, encoding: .utf8)
+  return md
+}
+
 // MARK: - Report
 
 func report(_ results: [AppResult]) -> String {
@@ -482,6 +865,17 @@ func main() async {
       exit(1)
     }
     let m = memory(getpid(), newSince: before)
+    do {
+      try makeLoadProject()
+      try writeLoadSessions(busy: busyTabs)
+    } catch {
+      log("Failed: \(error)")
+      exit(1)
+    }
+    let flood = FileFlood(root: loadProject)
+    let cpu = cpuPercent(getpid(), newSince: before, seconds: 2)
+    flood.stop()
+    log("dry run: file flood did \(flood.count) operations in 2 s; this process used \(Int(cpu)) % CPU")
     log("dry run: project and profiles in \(base.path); responsible-pid lookup \(responsibleFor == nil ? "missing" : "found"); this process \(mb(m.bytes)) in \(m.processes) process(es)")
     exit(0)
   }
@@ -502,6 +896,17 @@ func main() async {
   if !AXIsProcessTrustedWithOptions(prompt) {
     log("Allow Accessibility for this terminal (System Settings › Privacy & Security), then run again.")
     exit(1)
+  }
+  if CommandLine.arguments.dropFirst().first == "load" {
+    do {
+      try FileManager.default.createDirectory(at: resultsDir, withIntermediateDirectories: true)
+      print(try await runLoad())
+      log("Saved to \(resultsDir.path)")
+    } catch {
+      log("Failed: \(error)")
+      exit(1)
+    }
+    return
   }
   do {
     try makeProject()

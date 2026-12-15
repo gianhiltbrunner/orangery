@@ -19,3 +19,14 @@ The first run asks for **Screen Recording** (to see when a window's content chan
 Results: `/Users/Shared/orangery-bench/results/results-<time>.md` (and `.json` with every run).
 
 Caveats: change detection samples the window at up to 120 fps, so times are ±10 ms. Orangery's preview shows at most the first 2 MB of a file. "Ready" means the window stopped changing for 1 s; for VS Code that can include background work like indexing the project.
+
+## Under load: `run.sh load`
+
+Orangery only, about 8 minutes: how it holds up while agents work. In three phases (idle; 5 tabs printing a 300 KB file in a loop; and also a flood of file changes in the open folder, like an `npm install`) it measures:
+
+- **Keystroke echo:** 32 letters typed into the active terminal (running `cat`) → drawn on screen (30 samples: median, 95th percentile, worst).
+- **CPU** of Orangery and its WebKit helpers, in % of one core.
+- **Opening files** from the tree, and **following a file an agent rewrites**: live.txt is rewritten every 0.7 s while open; time until the preview shows it.
+- **Memory.**
+
+Results: `/Users/Shared/orangery-bench/results/load-<time>.md`. Don't touch the mouse or keyboard while it runs: it types into Orangery.

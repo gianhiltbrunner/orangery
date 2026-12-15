@@ -6,4 +6,4 @@ here=$(cd "$(dirname "$0")" && pwd)
 bin="${TMPDIR:-/tmp}/orangery-bench"
 echo "Compiling the benchmark…"
 swiftc -O "$here/bench.swift" -o "$bin"
-exec "$bin"
+exec "$bin" "$@"
