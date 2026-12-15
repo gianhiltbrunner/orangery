@@ -22,6 +22,21 @@ function setup(at: Partial<TreeMenuAt>, isMac = true) {
 const item = (name: RegExp) => screen.getByRole("menuitem", { name });
 
 describe("TreeMenu", () => {
+  it("flips above the pointer when it would run past the window's bottom", async () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 200, height: 180 } as DOMRect);
+    try {
+      setup({ x: 40, y: window.innerHeight - 20, path: "/r/a.ts" });
+      await Promise.resolve();
+      const menu = screen.getByRole("menu");
+      expect(menu.style.top).toBe(`${window.innerHeight - 20 - 180}px`);
+      expect(menu.style.left).toBe("40px");
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("offers Delete… for a file", async () => {
     const p = setup({ path: "/r/a.ts", dir: "/r" });
     expect(item(/Delete…/).textContent).toContain("⌘⌫");

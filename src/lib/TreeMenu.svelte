@@ -4,6 +4,8 @@
 </script>
 
 <script lang="ts">
+  import { placeMenu } from "./menu-position";
+
   let {
     at,
     root,
@@ -21,9 +23,18 @@
     oncopy: (text: string) => void;
     ondelete: (path: string, isDir: boolean) => void;
   } = $props();
+
+  let el = $state<HTMLDivElement>();
+  // At the pointer first; once its size is known, flipped or moved so it stays in the window.
+  let pos = $derived({ left: at.x, top: at.y });
+  $effect(() => {
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    pos = placeMenu(at.x, at.y, width, height, window.innerWidth, window.innerHeight);
+  });
 </script>
 
-<div class="ctx" role="menu" style:left="{at.x}px" style:top="{at.y}px">
+<div bind:this={el} class="ctx" role="menu" style:left="{pos.left}px" style:top="{pos.top}px">
   <button role="menuitem" onclick={() => onnewfile(at.dir)}>
     New file… <kbd>{isMac ? "⌘N" : "Ctrl+Shift+N"}</kbd>
   </button>
