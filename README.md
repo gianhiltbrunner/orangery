@@ -10,7 +10,7 @@ A small, snappy, open-source desktop app for one workflow: browse a folder, prev
 
 - **Folders:** the folder name in the sidebar is a switcher. Each folder keeps its own tabs, which keep running while you look at another folder.
 - **Attention:** a tab turns amber when its program needs you (terminal notifications OSC 9/777/99, the bell, progress reports, or output going quiet after real work). If you can't see that tab, you also get a desktop notification and a Dock badge.
-- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs start when you first open them, using the profile's *resume* command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Orangery which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
+- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs start when you first open them, using the profile's _resume_ command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Orangery which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
 
 - **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Orangery's small MCP server (via flags/env in their default command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
 
@@ -44,7 +44,7 @@ Orangery has no telemetry and makes no network calls of its own. The MCP server 
 
 Agents can run in a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Orangery doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
 
-- **Per profile:** Settings → Sessions → a profile → *Runs in: Docker Sandbox*, with the agent's own allowed and blocked hosts. Claude, Codex, opencode and plain shells can run in one. Tabs show a *sandbox* badge and a green edge.
+- **Per profile:** Settings → Sessions → a profile → _Runs in: Docker Sandbox_, with the agent's own allowed and blocked hosts. Claude, Codex, opencode and plain shells can run in one. Tabs show a _sandbox_ badge and a green edge.
 - **Settings → Sandbox:** whether `sbx` is installed, **Agents must run in a sandbox** (agents never start on the host, plain shells still do), **Orangery's MCP server** (turn it off where local MCP servers must run in a sandbox; it then isn't started at all), and `sbx`'s global network rules.
 - Each tab gets its own sandbox (`orangery-<tab id>`), so a restored tab continues its own conversation; closing the tab removes it.
 - Orangery comes along: a read-only folder in each sandbox holds a small `orangery` script (`open`, `edit`, `selection`, `status`) that is also `$EDITOR`, plus the agent's MCP config. It reaches Orangery through `sbx`'s proxy (`host.docker.internal`), with an allow rule for Orangery's port on that sandbox only and a token per tab. Turning off **Orangery's MCP server** turns all of this off.

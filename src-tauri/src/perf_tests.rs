@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{fs, git, mcp, pty};
@@ -95,12 +95,15 @@ fn perf_pty_10mb() {
     let line = "   Compiling some-crate v1.2.3 (/path/to/some/crate/that/is/long)\n";
     std::fs::write(&log, line.repeat(10 * MB / line.len())).unwrap();
     for script in [format!("cat '{}'", log.display()), "seq 1 1400000".to_string()] {
-        let mgr = pty::PtyManager::default();
+        let mgr = Arc::new(pty::PtyManager::default());
         let (tx, rx) = mpsc::channel();
         let stats = Arc::new(Mutex::new((0usize, 0usize, 0usize)));
         let sink = stats.clone();
         let t = Instant::now();
-        mgr.spawn(
+        // Acknowledged at once, like a UI that keeps up.
+        let (id, acks) = (mgr.reserve_id(), mgr.clone());
+        mgr.spawn_with_id(
+            id,
             &["/bin/sh".into(), "-c".into(), script.clone()],
             Path::new("/"),
             &[],
@@ -111,6 +114,7 @@ fn perf_pty_10mb() {
                 s.0 += 1;
                 s.1 += b.len();
                 s.2 = s.2.max(b.len());
+                acks.ack(id, b.len());
             },
             move || tx.send(()).unwrap(),
         )
@@ -233,7 +237,11 @@ fn perf_read_text() {
 }
 
 /// Waits until `pred` holds for the collected paths or `timeout` passes.
-fn wait_for(seen: &Mutex<Vec<(Instant, Vec<String>)>>, timeout: Duration, pred: impl Fn(&[String]) -> bool) -> Option<Instant> {
+fn wait_for(
+    seen: &Mutex<Vec<(Instant, Vec<String>)>>,
+    timeout: Duration,
+    pred: impl Fn(&[String]) -> bool,
+) -> Option<Instant> {
     let end = Instant::now() + timeout;
     while Instant::now() < end {
         if let Some((t, _)) = seen.lock().unwrap().iter().find(|(_, p)| pred(p)) {
@@ -314,8 +322,7 @@ fn perf_watcher() {
     std::fs::write(root.join("src/after-churn.rs"), "x").unwrap();
     let after = wait_for(&seen, Duration::from_secs(10), |p| p.iter().any(|x| x.ends_with("after-churn.rs")));
     std::thread::sleep(Duration::from_millis(300));
-    let leaked: usize =
-        seen.lock().unwrap().iter().flat_map(|(_, p)| p).filter(|p| p.contains("/target/")).count();
+    let leaked: usize = seen.lock().unwrap().iter().flat_map(|(_, p)| p).filter(|p| p.contains("/target/")).count();
     report(
         "watcher 10k writes in ignored target/ then 1 edit",
         format!(
@@ -358,7 +365,10 @@ fn perf_watch_setup_big_tree() {
     }
     std::fs::write(root.join("after-install.txt"), "x").unwrap();
     let at = wait_for(&seen, Duration::from_secs(20), |p| p.iter().any(|x| x.ends_with("after-install.txt")));
-    report("watcher: 5000 files in new folders, then 1 edit", at.map_or("missed".into(), |a| format!("edit seen after {}", ms(a - t))));
+    report(
+        "watcher: 5000 files in new folders, then 1 edit",
+        at.map_or("missed".into(), |a| format!("edit seen after {}", ms(a - t))),
+    );
 }
 
 #[test]
@@ -377,7 +387,10 @@ fn perf_ignore_filter() {
     let kept = paths.iter().filter(|p| ig.is_relevant(p)).count();
     let took = t.elapsed();
     assert_eq!(kept, 10_000);
-    report("IgnoreStack::is_relevant x20k paths", format!("{} ({:.1} µs/path)", ms(took), took.as_secs_f64() * 1e6 / 20_000.0));
+    report(
+        "IgnoreStack::is_relevant x20k paths",
+        format!("{} ({:.1} µs/path)", ms(took), took.as_secs_f64() * 1e6 / 20_000.0),
+    );
 }
 
 #[test]
@@ -412,7 +425,11 @@ fn perf_git_large_repo() {
     std::fs::write(&big, &text).unwrap();
     git_cmd(&root, &["add", "src/m00/s00/f0.rs"]);
     git_cmd(&root, &["commit", "-q", "-m", "big"]);
-    let edited: String = text.lines().enumerate().map(|(i, l)| if i % 100 == 0 { "edited\n".into() } else { format!("{l}\n") }).collect();
+    let edited: String = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| if i % 100 == 0 { "edited\n".into() } else { format!("{l}\n") })
+        .collect();
     std::fs::write(&big, edited).unwrap();
     let (med, max) = time_n(10, || {
         let d = git::file_diff(&root, &big, 2 * MB as u64).unwrap();
@@ -440,7 +457,8 @@ fn perf_mcp_latency() {
         fn request_access(&self, _: &mcp::Client, _: &str, _: &str) {}
     }
     let registry = Arc::new(mcp::Registry::default());
-    let token = registry.register(mcp::Client { session: 1, folder: PathBuf::from("/"), window: "main".into(), sandbox: None });
+    let token =
+        registry.register(mcp::Client { session: 1, folder: PathBuf::from("/"), window: "main".into(), sandbox: None });
     let port = mcp::serve(registry, Arc::new(Host)).unwrap();
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_selection","arguments":{}}}"#;
     let request = format!(

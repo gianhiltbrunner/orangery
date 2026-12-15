@@ -1,0 +1,58 @@
+{
+  "_about": "Inputs and expected results for the validators that exist in both TypeScript (settings.svelte.ts) and Rust. validator-cases.test.ts checks the TS side; the Rust side reads this file with include_str!. mountPath: TS only checks the syntax, Rust's sandbox::valid_mount also needs an existing folder, so Rust checks only the rejected cases.",
+  "host": {
+    "valid": [
+      "api.anthropic.com",
+      "*.npmjs.org",
+      "192.168.1.10",
+      "192.168.1.10:1234",
+      "localhost",
+      "x:65535",
+      "a-b.example.com",
+      "[::1]",
+      "[::1]:8080",
+      "[fe80::1]"
+    ],
+    "invalid": [
+      "",
+      "-rm",
+      "--all",
+      "a b",
+      "a;b",
+      "$(x)",
+      "a/b",
+      ".x",
+      "x.",
+      "-x.com",
+      "x-",
+      "a..b",
+      "*",
+      "*.",
+      "x:",
+      "x:abc",
+      "x:123456",
+      "[]",
+      "[zz]",
+      "[::1",
+      "[::1]x",
+      "[::1]:",
+      "[1234]",
+      "::1",
+      "a:1:2",
+      "*.*.x",
+      "ünïcode.com"
+    ]
+  },
+  "awsProfile": {
+    "valid": ["default", "bafu-agent-test", "DeveloperAccess-1", "a.b_c@d+e", "x"],
+    "invalid": ["", "-flag", "has space", "a/b", "a;b", "a$b", "a:b", "ä"]
+  },
+  "awsRegion": {
+    "valid": ["eu-central-1", "us-east-2", "a", "abcdefghijklmnopqrstuvwxyz012345"],
+    "invalid": ["", "EU-CENTRAL-1", "eu_central_1", "eu central", "abcdefghijklmnopqrstuvwxyz0123456", "eu-central-1;x"]
+  },
+  "mountPath": {
+    "valid": ["/Users/me/project", "/tmp/x y", "C:\\Users\\me\\project", "C:/data"],
+    "invalid": ["", "/", "relative/path", "./x", "~/x", "/a:b", "/a,b"]
+  }
+}

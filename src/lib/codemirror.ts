@@ -37,7 +37,12 @@ const mono = 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace';
 
 // Colours come from the app's CSS tokens, so light and dark both follow the theme.
 const theme = EditorView.theme({
-  "&": { height: "100%", color: "var(--fg)", backgroundColor: "transparent", fontSize: "calc(12.5px * var(--ui-scale))" },
+  "&": {
+    height: "100%",
+    color: "var(--fg)",
+    backgroundColor: "transparent",
+    fontSize: "calc(12.5px * var(--ui-scale))",
+  },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: mono, lineHeight: "1.5" },
   ".cm-content": { padding: "12px 0", caretColor: "var(--fg)" },
@@ -54,10 +59,16 @@ const theme = EditorView.theme({
 // Syntax colours: CSS variables set per light/dark scheme in app.css, the
 // same GitHub palettes the read-only preview gets from Shiki.
 const syntax = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier], color: "var(--syn-keyword)" },
+  {
+    tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier],
+    color: "var(--syn-keyword)",
+  },
   { tag: [t.string, t.special(t.string), t.regexp, t.character], color: "var(--syn-string)" },
   { tag: [t.comment, t.lineComment, t.blockComment, t.docComment, t.meta], color: "var(--syn-comment)" },
-  { tag: [t.number, t.bool, t.null, t.atom, t.unit, t.constant(t.variableName), t.escape], color: "var(--syn-constant)" },
+  {
+    tag: [t.number, t.bool, t.null, t.atom, t.unit, t.constant(t.variableName), t.escape],
+    color: "var(--syn-constant)",
+  },
   { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: "var(--syn-function)" },
   { tag: [t.typeName, t.className, t.namespace, t.definition(t.typeName)], color: "var(--syn-type)" },
   { tag: [t.propertyName, t.attributeName, t.labelName], color: "var(--syn-property)" },
@@ -141,12 +152,7 @@ export function createEditor(
         drawSelection(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        keymap.of([
-          ...defaultKeymap,
-          ...historyKeymap,
-          ...searchKeymap,
-          indentWithTab,
-        ]),
+        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) onChange(u.state.doc.toString());
           if (u.transactions.length) opts.onHistory?.(undoDepth(u.state), redoDepth(u.state));

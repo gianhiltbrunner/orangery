@@ -2,8 +2,11 @@
   import type { Changes } from "./changes.svelte";
   import { git } from "./git-status.svelte";
   import type { Reveal } from "./reveal.svelte";
+  import { untrack } from "svelte";
   import { listDir, type Entry } from "./ipc";
+  import { fitLimit, TREE_PAGE } from "./tree-state.svelte";
   import TreeNode from "./TreeNode.svelte";
+  import ShowMore from "./TreeShowMore.svelte";
 
   let {
     root,
@@ -19,19 +22,35 @@
     onselect: (path: string) => void;
   } = $props();
 
-  let entries = $state<Entry[]>([]);
+  // Replaced whole on every listing: no deep proxy over thousands of entries.
+  let entries = $state.raw<Entry[]>([]);
   let error = $state<string | null>(null);
+  /** Rows rendered: big folders mount in pages. */
+  let limit = $state(TREE_PAGE);
 
+  /** Bumped per listing, so a slower earlier one can't overwrite a newer one. */
+  let loads = 0;
   function load(dir: string) {
+    const n = ++loads;
     listDir(dir).then(
       (list) => {
-        if (dir !== root) return;
+        if (n !== loads || dir !== root) return;
         entries = list;
         error = null;
       },
-      (e) => (error = String(e)),
+      (e) => {
+        if (n !== loads || dir !== root) return;
+        error = String(e);
+      },
     );
   }
+
+  // A revealed file beyond the rendered page: render up to it.
+  $effect(() => {
+    reveal.tick;
+    const list = entries;
+    untrack(() => (limit = fitLimit(list, limit, reveal.path)));
+  });
 
   $effect(() => load(root));
 
@@ -55,9 +74,12 @@
   {#if error}
     <div class="note">{error}</div>
   {:else}
-    {#each entries as entry (entry.path)}
+    {#each entries.length > limit ? entries.slice(0, limit) : entries as entry (entry.path)}
       <TreeNode {entry} depth={0} {selected} {changes} {reveal} {onselect} />
     {/each}
+    {#if entries.length > limit}
+      <ShowMore hidden={entries.length - limit} depth={0} onclick={() => (limit += TREE_PAGE)} />
+    {/if}
   {/if}
 </div>
 

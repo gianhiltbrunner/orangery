@@ -1,0 +1,7 @@
+dist/
+coverage/
+release/
+src-tauri/
+node_modules/
+package-lock.json
+design/

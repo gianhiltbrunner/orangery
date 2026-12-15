@@ -4,6 +4,7 @@
   import { sandboxOf, sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import { sessionProfile, type Profile, type Settings } from "./settings.svelte";
   import { sandboxRemove } from "./ipc";
+  import { isMacPlatform, matchShortcut, modLabel } from "./shortcuts";
 
   /** What a new tab of `p` runs, under the current sandbox and MCP settings. */
   const launchOpts = (p: Profile) =>
@@ -23,8 +24,8 @@
     onsettings: (section?: "sessions" | "shortcuts") => void;
   } = $props();
 
-  const isMac = navigator.userAgent.includes("Mac");
-  const mod = isMac ? "⌘" : "Ctrl+Shift+";
+  const isMac = isMacPlatform();
+  const mod = modLabel(isMac);
 
   let menuOpen = $state(false);
   let editing = $state<number | null>(null);
@@ -61,7 +62,7 @@
     }
     store.remove(s.key);
     // One sandbox per tab: it goes with the tab (its conversation can't come back anyway).
-    if (sandboxed) sandboxRemove(sandboxOf(s)).catch(() => {});
+    if (sandboxed) sandboxRemove(s.profile.sandbox!.provider, sandboxOf(s)).catch(() => {});
   }
 
   function signal(key: number, sig: Signal) {
@@ -71,7 +72,6 @@
   }
 
   const label = sessionLabel;
-
 
   function startRename(s: Session) {
     editing = s.key;
@@ -116,22 +116,21 @@
     drag = null;
   }
 
-  /** App-wide shortcuts, also used so xterm lets them through. */
+  /** App-wide shortcuts (shortcuts.ts), also used so xterm lets them through. */
   export function isShortcut(e: KeyboardEvent) {
-    if (e.type !== "keydown") return false;
-    const m = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-    return m && (/^Key[TOBLEN]$|^Digit[1-9]$/.test(e.code) || (!isMac && e.code === "Comma"));
+    return matchShortcut(e, isMac) !== null;
   }
 
+  /** Handles the session shortcuts (new tab, tab by number, settings); false for others. */
   export function onKey(e: KeyboardEvent) {
-    if (!isShortcut(e)) return false;
-    if (e.code === "KeyT") {
+    const id = matchShortcut(e, isMac);
+    if (id === "newSession") {
       const first = settings.enabled[0];
       if (first) add(first);
       else menuOpen = true;
-    } else if (e.code === "Comma") {
+    } else if (id === "settings") {
       onsettings();
-    } else if (e.code.startsWith("Digit")) {
+    } else if (id === "switchSession") {
       const s = store.visible[Number(e.code.slice(5)) - 1];
       if (s) store.activate(s.key);
     } else return false;
@@ -254,10 +253,16 @@
          running. Creation order, so reordering tabs never moves a terminal. -->
     {#each panes as s (s.key)}
       {#if s.started}
+        {@const hidden = s.folder !== store.current || s.key !== store.active}
+        <!-- Hidden panes stay laid out (their size and state kept) but off-screen,
+             so xterm stops drawing them; inert keeps them out of Tab order and
+             the accessibility tree. -->
         <div
           class="pane"
-          class:hidden={s.folder !== store.current || s.key !== store.active}
+          class:hidden
           class:sandboxed={!!s.profile.sandbox}
+          inert={hidden}
+          aria-hidden={hidden ? "true" : undefined}
         >
           {#if s.profile.sandbox}
             <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxOf(s)}: sees only this folder">
@@ -266,16 +271,17 @@
           {/if}
           <Terminal
             bind:this={terminals[s.key]}
-            active={s.folder === store.current && s.key === store.active}
+            active={!hidden}
             theme={appearance.current.terminal}
             fontSize={settings.terminalFontSize}
             session={s.key}
             tabId={s.tabId}
-            claudeSession={s.claudeSession}
+            legacyConversation={s.legacyConversation}
             cwd={s.folder}
             command={(s.resume && s.profile.resume) || s.profile.command || null}
             sandbox={s.profile.sandbox
               ? {
+                  provider: s.profile.sandbox.provider,
                   agent: s.profile.sandbox.agent,
                   args: s.resume ? s.profile.sandbox.resumeArgs : s.profile.sandbox.args,
                   allow: s.profile.sandbox.allow,
@@ -520,6 +526,8 @@
     position: relative;
     flex: 1;
     min-height: 0;
+    /* Hidden panes sit off to the left: no scrollbars for them. */
+    overflow: hidden;
   }
   .pane {
     position: absolute;
@@ -543,8 +551,12 @@
     pointer-events: none;
     opacity: 0.85;
   }
-  /* Keep hidden terminals laid out so they keep their size and state. */
+  /* Keep hidden terminals laid out so they keep their size and state, but move
+     them off-screen: xterm pauses rendering only when its IntersectionObserver
+     says the terminal isn't visible, which visibility:hidden doesn't change.
+     Output is still parsed (notifications, titles, acks); only drawing stops. */
   .pane.hidden {
+    transform: translateX(-200vw);
     visibility: hidden;
     pointer-events: none;
   }

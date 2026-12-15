@@ -34,7 +34,11 @@ console.log(`highlighter + TS grammar load ${(performance.now() - s0).toFixed(1)
 const opts = { lang: "typescript", themes: { light: "github-light", dark: "github-dark" }, defaultColor: "light" };
 for (const kb of [3, 40, 100, 290]) {
   const src = code(kb);
-  const html = t(`codeToHtml ${kb} KB (${src.split("\n").length} lines)`, () => hl.codeToHtml(src, opts), kb > 100 ? 3 : 5);
+  const html = t(
+    `codeToHtml ${kb} KB (${src.split("\n").length} lines)`,
+    () => hl.codeToHtml(src, opts),
+    kb > 100 ? 3 : 5,
+  );
   console.log(`  html size ${(html.length / 1024).toFixed(0)} KB`);
 }
 

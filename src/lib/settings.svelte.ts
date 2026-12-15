@@ -1,5 +1,22 @@
-import { invoke } from "@tauri-apps/api/core";
+import { loadState, saveState } from "./ipc";
+import {
+  ADAPTERS,
+  AGENT_KINDS,
+  agentOfSandbox,
+  detectAgent,
+  isAgentKind,
+  launch,
+  orElse,
+  PREVIOUS_DEFAULTS,
+  stripMcp,
+  validAgentField,
+  withMcp,
+  type AgentField,
+} from "./agents";
+import { DEFAULT_PROVIDER, isProvider, providerOf, type ProviderId } from "./sandbox-providers";
 import { THEME_IDS } from "./themes";
+
+export { detectAgent, launch, resumesTab, withMcp } from "./agents";
 
 /** A kind of session the user can open: a command typed into a login shell. */
 export interface Profile {
@@ -12,11 +29,17 @@ export interface Profile {
   /** Only enabled profiles appear in the + menu. All start disabled. */
   enabled: boolean;
   /**
-   * Known agents (see `MCP_AGENTS`): connect to Orangery's MCP server, by
-   * adding its flags when the session starts. Ignored for other profiles.
+   * Which agent it runs (see agents.ts), when detecting it from the command
+   * isn't right: a wrapper script, or `none` for no agent handling at all.
+   * Missing: detected from the program the command starts.
+   */
+  agent?: AgentField;
+  /**
+   * Agents (see agents.ts): connect to Orangery's MCP server, by adding its
+   * flags when the session starts. Ignored for other profiles.
    */
   mcp: boolean;
-  /** Where it runs: on this machine, or in a Docker Sandbox (`sbx`, installed separately). */
+  /** Where it runs: on this machine, or with a sandbox provider (`sbx`: Docker Sandboxes, installed separately). */
   sandbox: Sandbox;
   /** In a sandbox: hosts this agent may also reach, on top of sbx's global policy. */
   sandboxAllow: string[];
@@ -73,19 +96,14 @@ export function validHost(host: string) {
   const [name0, p, extra] = host.split(":");
   if (extra !== undefined || (p !== undefined && !port(p))) return false;
   const name = name0.startsWith("*.") ? name0.slice(2) : name0;
-  return (
-    name.length > 0 &&
-    name.length <= 253 &&
-    /^[A-Za-z0-9.-]+$/.test(name) &&
-    !/^[-.]|[-.]$|\.\./.test(name)
-  );
+  return name.length > 0 && name.length <= 253 && /^[A-Za-z0-9.-]+$/.test(name) && !/^[-.]|[-.]$|\.\./.test(name);
 }
 
 /** Valid, distinct hosts from a saved list. */
 const hostList = (v: unknown) =>
   Array.isArray(v) ? [...new Set(v.filter((h): h is string => typeof h === "string" && validHost(h)))] : [];
 
-export type Sandbox = "host" | "sbx";
+export type Sandbox = "host" | ProviderId;
 
 /** "system" or a theme id from themes.ts. */
 export type Theme = string;
@@ -118,123 +136,8 @@ export const newId = () => Math.random().toString(36).slice(2, 10);
 export const FONT_SIZE = { min: 9, max: 24 };
 export const UI_SCALE = { min: 80, max: 150 };
 
-const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
-
-/** `$NAME` / `"$NAME"` for POSIX shells and fish; `$env:NAME` for PowerShell. */
-const v = (name: string) => (isWindows ? `$env:${name}` : `$${name}`);
-const q = (name: string) => `"${v(name)}"`;
-
-// Each known agent connects to Orangery's MCP server through variables that
-// Orangery sets in every session (see src-tauri/src/agents.rs). The flags are
-// added when a session starts (`withMcp`), so profiles show the plain command.
-// Codex parses `-c` values as TOML and falls back to a plain string, so no
-// quoting needed.
-const MCP_FLAGS: Record<string, (program: string) => string> = {
-  claude: (p) => `${p} --mcp-config ${q("ORANGERY_MCP_CONFIG")}`,
-  codex: (p) =>
-    `${p} -c mcp_servers.orangery.url=${v("ORANGERY_MCP_URL")} -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN`,
-  opencode: (p) =>
-    isWindows
-      ? `$env:OPENCODE_CONFIG_CONTENT=${v("ORANGERY_OPENCODE_CONFIG")}; ${p}`
-      : `OPENCODE_CONFIG_CONTENT=${q("ORANGERY_OPENCODE_CONFIG")} ${p}`,
-  pi: (p) => `${p} -e ${q("ORANGERY_PI_EXTENSION")}`,
-};
-
-/** Profile ids of the agents Orangery knows how to connect to its MCP server. */
-export const MCP_AGENTS = Object.keys(MCP_FLAGS);
-
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * Where `program` runs as a command in a shell line: at the start or after
- * `;`, `&&`, `||`, `|`, `{` or `(`, optionally after `VAR=value` prefixes.
- */
-const invocation = (program: string) =>
-  new RegExp(`(^|[;&|{(])(\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*)${escape(program)}(?=\\s|$|[;&|)}])`, "g");
-
-/**
- * Each run of `program` in `command`, with the arguments that follow it up to
- * the next `;`, `&&`, `||`, `|` or bracket, replaced by `f(args)`.
- */
-function eachRun(program: string, command: string, f: (args: string) => string) {
-  const runs = new RegExp(`${invocation(program).source}([^;&|)}]*)`, "g");
-  return command.replace(runs, (_, at: string, pre: string, args: string) => `${at}${pre}${program}${f(args)}`);
-}
-
-// Claude tabs each keep their own conversation: Orangery starts it under the
-// tab's id and resumes that id, so profiles show plain `claude` and
-// `claude --resume`.
-const TAB = q("ORANGERY_TAB_ID");
-/** The conversation to resume: the one Claude last reported for the tab (its SessionStart hook), else the tab's id. */
-const CLAUDE_SESSION = q("ORANGERY_CLAUDE_SESSION");
-/** Claude settings with that hook (written by the app, set in every session). */
-const CLAUDE_SETTINGS = q("ORANGERY_CLAUDE_SETTINGS");
-const PICKS_CONVERSATION = /(^|\s)(--resume|-r|--continue|-c|--session-id|--fork-session)(?=\s|=|$)/;
-
-/** `claude …` → `claude --session-id <tab> …`, unless it already picks a conversation. */
-const withTabSession = (command: string) =>
-  eachRun("claude", command, (args) => (PICKS_CONVERSATION.test(args) ? args : ` --session-id ${TAB}${args}`));
-
-/** `claude --resume` without an id → `claude --resume <the tab's conversation>`. */
-const withTabResume = (command: string) =>
-  eachRun("claude", command, (args) => args.replace(/(^|\s)(--resume|-r)(?=\s+-|\s*$)/, `$1$2 ${CLAUDE_SESSION}`));
-
-/** `claude …` → `claude --settings <Orangery's hook> …`, unless it has its own `--settings`. */
-const withHook = (command: string) =>
-  eachRun("claude", command, (args) => (/(^|\s)--settings(\s|=)/.test(args) ? args : ` --settings ${CLAUDE_SETTINGS}${args}`));
-
-/** Whether a resume command reopens the tab's own conversation (not counting its fallback). */
-export const resumesTab = (resume: string) => /^[^|;]*ORANGERY_(TAB_ID|CLAUDE_SESSION)/.test(resume);
-
-/**
- * What a tab runs for a profile's commands: Claude's per-tab conversation,
- * a fresh-start fallback for a per-tab resume, and MCP flags if `mcp`.
- */
-export function launch(id: string, command: string, resume: string, mcp: boolean) {
-  let run = command;
-  let again = resume;
-  if (id === "claude") {
-    run = withHook(withTabSession(command));
-    // A fresh start in the resume command (the user's own fallback) also gets the id.
-    again = withHook(withTabSession(withTabResume(resume)));
-    if (again && resumesTab(again) && !/\|\||; if \(/.test(again)) again = orElse(again, run);
-  }
-  const flags = (c: string) => (mcp ? withMcp(id, c) : c);
-  return { command: flags(run), resume: flags(again) };
-}
-
-/** `command` with the agent's MCP flags added to each run of it. */
-export function withMcp(id: string, command: string) {
-  const flags = MCP_FLAGS[id];
-  if (!flags || !command) return command;
-  return command.replace(invocation(id), (_, at: string, pre: string) => `${at}${pre}${flags(id)}`);
-}
-
-/**
- * `command` without the MCP flags earlier versions stored in profiles. They
- * weren't always right after the program (`pi --continue -e "…"`), so the
- * text added before and after it is removed wherever it appears.
- */
-function stripMcp(id: string, command: string) {
-  const flags = MCP_FLAGS[id];
-  if (!flags) return { command, found: false };
-  const full = flags(id);
-  const at = full.indexOf(id);
-  const [before, after] = [full.slice(0, at), full.slice(at + id.length)];
-  let stripped = command;
-  for (const part of [before, after]) if (part) stripped = stripped.split(part).join("");
-  return { command: stripped, found: stripped !== command };
-}
-
-/**
- * Resume if there is something to resume, otherwise start fresh: e.g.
- * `claude --continue` fails in a folder with no earlier conversation.
- */
-const orElse = (resume: string, fresh: string) =>
-  isWindows ? `${resume}; if (-not $?) { ${fresh} }` : `${resume} || ${fresh}`;
-
-/** Claude before tab ids; tabs saved with it resume the folder's latest conversation. */
-const claudeLegacy = { command: "claude", resume: orElse("claude --continue", "claude") };
+/** Agents Orangery knows how to connect to its MCP server. */
+export const MCP_AGENTS: string[] = [...AGENT_KINDS];
 
 export const BUILTIN_PROFILES: Profile[] = [
   {
@@ -280,35 +183,38 @@ export const BUILTIN_PROFILES: Profile[] = [
     awsRegion: "",
     sandboxMounts: [],
   },
-  { id: "pi", name: "pi", command: "pi", resume: orElse("pi --continue", "pi"), enabled: false, mcp: true, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "", sandboxMounts: [] },
-  { id: "shell", name: "Shell", command: "", resume: "", enabled: false, mcp: false, sandbox: "host", sandboxAllow: [], sandboxDeny: [], awsProfile: "", awsRegion: "", sandboxMounts: [] },
+  {
+    id: "pi",
+    name: "pi",
+    command: "pi",
+    resume: orElse("pi --continue", "pi"),
+    enabled: false,
+    mcp: true,
+    sandbox: "host",
+    sandboxAllow: [],
+    sandboxDeny: [],
+    awsProfile: "",
+    awsRegion: "",
+    sandboxMounts: [],
+  },
+  {
+    id: "shell",
+    name: "Shell",
+    command: "",
+    resume: "",
+    enabled: false,
+    mcp: false,
+    sandbox: "host",
+    sandboxAllow: [],
+    sandboxDeny: [],
+    awsProfile: "",
+    awsRegion: "",
+    sandboxMounts: [],
+  },
 ];
 
-/**
- * Earlier built-in command/resume pairs (without MCP flags), upgraded in
- * place to the current ones when the user never changed them.
- */
-const PREVIOUS_DEFAULTS: Record<string, { command: string[]; resume: string[] }> = {
-  claude: {
-    command: ["claude", `claude --session-id ${TAB}`, `claude --settings ${CLAUDE_SETTINGS} --session-id ${TAB}`],
-    resume: [
-      "",
-      "claude --continue",
-      claudeLegacy.resume,
-      orElse(`claude --resume ${TAB}`, `claude --session-id ${TAB}`),
-      orElse(
-        `claude --settings ${CLAUDE_SETTINGS} --resume ${CLAUDE_SESSION}`,
-        `claude --settings ${CLAUDE_SETTINGS} --session-id ${TAB}`,
-      ),
-    ],
-  },
-  codex: { command: ["codex"], resume: ["codex resume --last"] },
-  opencode: { command: ["opencode"], resume: ["opencode --continue"] },
-  pi: { command: ["pi"], resume: ["pi --continue"] },
-};
-
 /** Agents Docker Sandboxes' `sbx run` can start (plus `shell` for a plain shell). */
-export const SBX_AGENTS = ["claude", "codex", "opencode"];
+export const SBX_AGENTS = providerOf("sbx")!.agents.filter((a) => a !== "shell");
 
 /**
  * A command's words, for passing as an argument list (a sandbox runs no
@@ -344,9 +250,9 @@ export function splitCommand(command: string): string[] | null {
   return words;
 }
 
-/** What a sandboxed tab runs: `sbx run <agent> <folder> -- <args>`. */
+/** What a sandboxed tab runs: e.g. `sbx run <agent> <folder> -- <args>`. */
 export interface SandboxRun {
-  provider: "sbx";
+  provider: ProviderId;
   agent: string;
   args: string[];
   /** For a restored tab. Each tab has its own sandbox, so "continue" means its conversation. */
@@ -370,39 +276,44 @@ export interface SandboxRun {
 const beforeFallback = (resume: string) => resume.split(/\s*\|\|\s*|;\s*if \(-not/)[0].trim();
 
 /** Whether a profile starts an agent (as opposed to a plain shell or other tool). */
-export function isAgent(p: Pick<Profile, "id" | "command">) {
-  const first = p.command.trim().split(/\s+/)[0];
-  return MCP_AGENTS.includes(p.id) || [...SBX_AGENTS, "pi"].includes(first);
+export function isAgent(p: Pick<Profile, "command" | "agent">) {
+  return detectAgent(p) !== null;
 }
 
-/** How `p` runs in a Docker Sandbox (agent, args, resume args), or why it can't. */
+/** How `p` runs with sandbox `provider` (agent, args, resume args), or why it can't. */
 export function sandboxRun(
-  p: Pick<Profile, "command" | "resume"> & Partial<Pick<Profile, "sandboxAllow" | "sandboxDeny" | "sandboxMounts">>,
+  p: Pick<Profile, "command" | "resume" | "agent"> &
+    Partial<Pick<Profile, "sandboxAllow" | "sandboxDeny" | "sandboxMounts">>,
+  provider: ProviderId = DEFAULT_PROVIDER,
 ): SandboxRun {
   const rules = {
     allow: [...(p.sandboxAllow ?? [])],
     deny: [...(p.sandboxDeny ?? [])],
     mounts: (p.sandboxMounts ?? []).map((m) => ({ ...m })),
   };
-  const run = sandboxRunOf(p);
+  const run = sandboxRunOf(p, provider);
   return run.error ? run : { ...run, ...rules };
 }
 
-function sandboxRunOf(p: Pick<Profile, "command" | "resume">): SandboxRun {
-  const fail = (error: string): SandboxRun => ({ provider: "sbx", agent: "", args: [], resumeArgs: [], error });
-  if (!p.command.trim()) return { provider: "sbx", agent: "shell", args: [], resumeArgs: [] };
+function sandboxRunOf(p: Pick<Profile, "command" | "resume" | "agent">, provider: ProviderId): SandboxRun {
+  const fail = (error: string): SandboxRun => ({ provider, agent: "", args: [], resumeArgs: [], error });
+  if (!p.command.trim()) return { provider, agent: "shell", args: [], resumeArgs: [] };
   const words = splitCommand(p.command);
   if (!words) return fail("Shell syntax (&&, |, ;, $VAR, …) can't run in a sandbox: use a plain command.");
-  const [agent, ...args] = words;
-  if (!SBX_AGENTS.includes(agent)) {
-    return fail(`Docker Sandboxes can run ${SBX_AGENTS.join(", ")} or a plain shell, not ${agent}.`);
+  const [program, ...args] = words;
+  const { name, agents } = providerOf(provider)!;
+  // Assignments (`FOO=1 claude`) need a shell, which a sandbox doesn't run.
+  const kind = program.includes("=") ? null : detectAgent(p);
+  const agent = kind && ADAPTERS[kind].sandbox;
+  if (!kind || !agent || !agents.includes(agent)) {
+    const can = agents.filter((a) => a !== "shell");
+    return fail(`${name} can run ${can.join(", ")} or a plain shell, not ${program}.`);
   }
   const resume = beforeFallback(p.resume);
-  const resumeWords = resume ? splitCommand(resume) : [agent, ...args];
-  if (!resumeWords || resumeWords[0] !== agent) return fail(`The resume command must start with ${agent} too.`);
-  // Claude's bare --resume opens a picker; in a tab's own sandbox, --continue is its conversation.
-  const resumeArgs = resumeWords.slice(1).map((w) => (agent === "claude" && w === "--resume" ? "--continue" : w));
-  return { provider: "sbx", agent, args, resumeArgs };
+  const resumeWords = resume ? splitCommand(resume) : words;
+  if (!resumeWords || resumeWords[0] !== program) return fail(`The resume command must start with ${program} too.`);
+  const resumeArg = ADAPTERS[kind].sandboxResumeArg ?? ((w: string) => w);
+  return { provider, agent, args, resumeArgs: resumeWords.slice(1).map(resumeArg) };
 }
 
 /**
@@ -410,22 +321,25 @@ function sandboxRunOf(p: Pick<Profile, "command" | "resume">): SandboxRun {
  * for `sbx run` instead, without Orangery's MCP flags (unreachable there).
  * `requireSandbox` puts every agent in one; `mcp` false leaves the flags off.
  */
-export function sessionProfile(
-  p: Profile,
-  opts: { requireSandbox?: boolean; mcp?: boolean } = {},
-): SessionProfile {
-  const sandboxed = p.sandbox === "sbx" || (opts.requireSandbox === true && isAgent(p));
+export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp?: boolean } = {}): SessionProfile {
+  const sandboxed = p.sandbox !== "host" || (opts.requireSandbox === true && isAgent(p));
   if (sandboxed) {
-    const run = sandboxRun(p);
+    const run = sandboxRun(p, p.sandbox === "host" ? DEFAULT_PROVIDER : p.sandbox);
     // Orangery comes along while its MCP server runs; the agent connects if its toggle is on.
     const inject = opts.mcp !== false;
-    const mcp = inject && p.mcp && SBX_AGENTS.includes(run.agent);
+    const mcp = inject && p.mcp && agentOfSandbox(run.agent) !== null;
     // AWS rides on the same proxy as the rest of Orangery: off with it.
     const aws = inject && p.awsProfile && p.awsRegion ? { profile: p.awsProfile, region: p.awsRegion } : null;
-    return { name: p.name, command: p.command, resume: p.resume, sandbox: run.error ? run : { ...run, inject, mcp, aws } };
+    return {
+      name: p.name,
+      command: p.command,
+      resume: p.resume,
+      sandbox: run.error ? run : { ...run, inject, mcp, aws },
+    };
   }
-  const mcp = p.mcp && MCP_AGENTS.includes(p.id) && opts.mcp !== false;
-  return { name: p.name, ...launch(p.id, p.command, p.resume, mcp) };
+  const kind = detectAgent(p);
+  const mcp = p.mcp && kind !== null && opts.mcp !== false;
+  return { name: p.name, ...launch(kind, p.command, p.resume, mcp, kind !== null && p.agent === kind) };
 }
 
 /** A tab's copy of what its profile runs. */
@@ -481,8 +395,9 @@ export function normalize(raw: unknown): SettingsData {
             command: command.command,
             resume: resume?.command,
             enabled: p.enabled === true,
+            ...(validAgentField(p.agent) && { agent: p.agent }),
             mcp: typeof p.mcp === "boolean" ? p.mcp : found ? true : undefined,
-            sandbox: p.sandbox === "sbx" ? "sbx" : "host",
+            sandbox: isProvider(p.sandbox) ? p.sandbox : "host",
             sandboxAllow: hostList(p.sandboxAllow),
             sandboxDeny: hostList(p.sandboxDeny),
             awsProfile: typeof p.awsProfile === "string" && validAwsProfile(p.awsProfile) ? p.awsProfile : "",
@@ -508,8 +423,7 @@ export function normalize(raw: unknown): SettingsData {
   return {
     profiles,
     startup,
-    reopenLastFolder:
-      typeof data.reopenLastFolder === "boolean" ? data.reopenLastFolder : DEFAULTS.reopenLastFolder,
+    reopenLastFolder: typeof data.reopenLastFolder === "boolean" ? data.reopenLastFolder : DEFAULTS.reopenLastFolder,
     theme: typeof data.theme === "string" && THEME_IDS.includes(data.theme) ? data.theme : "system",
     uiFont: data.uiFont === "system" || data.uiFont === "mono" ? data.uiFont : "geist",
     terminalFontSize: Number.isFinite(size)
@@ -539,15 +453,17 @@ export function upgradeSnapshot<T extends { command: string; resume: string }>(p
   if (renamed(p.command) !== p.command || renamed(p.resume) !== p.resume) {
     p = { ...p, command: renamed(p.command), resume: renamed(p.resume) };
   }
-  for (const [id, old] of Object.entries(PREVIOUS_DEFAULTS)) {
-    const command = stripMcp(id, p.command).command;
-    const resume = stripMcp(id, p.resume).command;
+  for (const kind of AGENT_KINDS) {
+    const old = PREVIOUS_DEFAULTS[kind];
+    const command = stripMcp(kind, p.command).command;
+    const resume = stripMcp(kind, p.resume).command;
     if (old.command.includes(command) && old.resume.includes(resume)) {
-      if (legacy && id === "claude") {
-        return { ...p, command: withMcp(id, claudeLegacy.command), resume: withMcp(id, claudeLegacy.resume) };
+      const before = ADAPTERS[kind].legacy;
+      if (legacy && before) {
+        return { ...p, command: withMcp(kind, before.command), resume: withMcp(kind, before.resume) };
       }
-      const now = BUILTIN_PROFILES.find((b) => b.id === id)!;
-      return { ...p, ...launch(id, now.command, now.resume, true) };
+      const now = BUILTIN_PROFILES.find((b) => b.id === kind)!;
+      return { ...p, ...launch(kind, now.command, now.resume, true) };
     }
   }
   return p;
@@ -559,10 +475,8 @@ export function upgradeSnapshot<T extends { command: string; resume: string }>(p
  * `mcp` undefined: on for an upgraded built-in (old defaults had the flags),
  * else off.
  */
-function upgradeBuiltin(
-  p: Omit<Profile, "resume" | "mcp"> & { resume?: string; mcp?: boolean },
-): Profile {
-  const old = PREVIOUS_DEFAULTS[p.id];
+function upgradeBuiltin(p: Omit<Profile, "resume" | "mcp"> & { resume?: string; mcp?: boolean }): Profile {
+  const old = isAgentKind(p.id) ? PREVIOUS_DEFAULTS[p.id] : undefined;
   const now = BUILTIN_PROFILES.find((b) => b.id === p.id);
   if (old && now && old.command.includes(p.command) && old.resume.includes(p.resume ?? "")) {
     return { ...p, command: now.command, resume: now.resume, mcp: p.mcp ?? true };
@@ -591,11 +505,11 @@ export class Settings {
 
   async load() {
     try {
-      const raw = await invoke<unknown>("load_state", { name: "settings" });
+      const raw = await loadState("settings");
       this.apply(normalize(raw));
       // Write the defaults on first start, so `orangery profile …` has the
       // built-in profiles to work with.
-      if (raw == null) await invoke("save_state", { name: "settings", value: this.snapshot() }).catch(() => {});
+      if (raw == null) await saveState("settings", this.snapshot()).catch(() => {});
     } catch (e) {
       this.error = `Settings file could not be read, using defaults: ${e}`;
     }
@@ -610,7 +524,7 @@ export class Settings {
   async reload(): Promise<Profile[]> {
     let raw: unknown;
     try {
-      raw = await invoke<unknown>("load_state", { name: "settings" });
+      raw = await loadState("settings");
     } catch {
       return [];
     }
@@ -624,7 +538,7 @@ export class Settings {
 
   async save(data: SettingsData) {
     const next = normalize(data);
-    await invoke("save_state", { name: "settings", value: next });
+    await saveState("settings", next);
     this.apply(next);
     this.error = null;
   }

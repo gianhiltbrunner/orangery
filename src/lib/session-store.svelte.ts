@@ -1,13 +1,6 @@
-import {
-  resumesTab,
-  SBX_AGENTS,
-  validAwsProfile,
-  validAwsRegion,
-  validHost,
-  validMountPath,
-  type Profile,
-  type SandboxRun,
-} from "./settings.svelte";
+import { resumesTab } from "./agents";
+import { DEFAULT_PROVIDER, providerOf } from "./sandbox-providers";
+import { validAwsProfile, validAwsRegion, validHost, validMountPath, type SandboxRun } from "./settings.svelte";
 
 export type Status = "busy" | "idle" | "attention" | "exited";
 
@@ -39,16 +32,15 @@ export interface Session {
   resume: boolean;
   /**
    * Stable across restarts and given to the shell as `$ORANGERY_TAB_ID`, so a
-   * profile can tie the tab to one conversation (`claude --session-id` /
-   * `--resume`).
+   * profile can tie the tab to one conversation (see agents.ts).
    */
   tabId: string;
   /**
-   * The conversation Claude last reported for this tab (its SessionStart
-   * hook: after `/clear`, `/resume` or compaction it's another one). A
-   * restart resumes it, as `$ORANGERY_CLAUDE_SESSION`.
+   * The conversation an earlier version saved for this tab. The app now
+   * keeps it in a file of its own (written by the agent's hook), which this
+   * only seeds when there is none yet; kept until then.
    */
-  claudeSession?: string;
+  legacyConversation?: string;
   /** Its sandbox's name when that isn't `sandboxName(tabId)`: a tab from before the rename. */
   sandboxName?: string;
 }
@@ -59,7 +51,7 @@ export interface SavedSession {
   name: string;
   /** Missing in files from before tab ids: such tabs resume the old way. */
   tabId?: string;
-  /** The conversation Claude last reported (see `Session.claudeSession`). */
+  /** Saved by earlier versions (see `Session.legacyConversation`). */
   claudeSession?: string;
   /** A sandboxed tab's sandbox. Missing in files from before the rename: `pitwall-<tab id>`. */
   sandboxName?: string;
@@ -89,8 +81,7 @@ const MAX_RECENTS = 8;
 export const folderKey = (folder: string | null) => folder ?? "";
 
 /** Tab label: the user's name, else the program's title (minus spinner glyphs), else the profile. */
-export const sessionLabel = (s: Session) =>
-  s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
+export const sessionLabel = (s: Session) => s.name || s.title.replace(/^[^\p{L}\p{N}]+\s*/u, "") || s.profile.name;
 
 /** All sessions across folders. The tab bar shows the current folder's. */
 export class SessionStore {
@@ -162,12 +153,6 @@ export class SessionStore {
       if (next) this.activate(next.key);
       else delete this.activeByFolder[k];
     }
-  }
-
-  /** Claude in tab `key` now runs conversation `id` (from its SessionStart hook). */
-  claudeSessionStarted(key: number, id: string) {
-    const s = this.find(key);
-    if (s && TAB_ID.test(id)) s.claudeSession = id.toLowerCase();
   }
 
   activate(key: number) {
@@ -290,7 +275,7 @@ export class SessionStore {
         folder: s.folder,
         name: s.name,
         tabId: s.tabId,
-        ...(s.claudeSession && { claudeSession: s.claudeSession }),
+        ...(s.legacyConversation && { claudeSession: s.legacyConversation }),
         ...(s.profile.sandbox && { sandboxName: sandboxOf(s) }),
       })),
       active,
@@ -315,8 +300,9 @@ export class SessionStore {
       if (resume && !exact) resumed.add(id);
       const opts: Partial<Session> = { name: saved.name, started: false, resume };
       if (saved.tabId) opts.tabId = saved.tabId;
-      if (saved.claudeSession) opts.claudeSession = saved.claudeSession;
-      if (saved.sandboxName && saved.tabId && saved.sandboxName !== sandboxName(saved.tabId)) opts.sandboxName = saved.sandboxName;
+      if (saved.claudeSession) opts.legacyConversation = saved.claudeSession;
+      if (saved.sandboxName && saved.tabId && saved.sandboxName !== sandboxName(saved.tabId))
+        opts.sandboxName = saved.sandboxName;
       this.add(saved.profile, saved.folder, opts);
     }
     for (const [k, i] of Object.entries(state.active)) {
@@ -337,14 +323,17 @@ export const sandboxName = (tabId: string) => `orangery-${tabId.toLowerCase()}`;
 export const sandboxOf = (s: { tabId: string; sandboxName?: string }) => s.sandboxName ?? sandboxName(s.tabId);
 const SANDBOX_NAME = /^(orangery|pitwall)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** A saved tab's sandbox spec, if well-formed (it becomes `sbx run`'s arguments). */
+/**
+ * A saved tab's sandbox spec, if well-formed (it becomes the provider's
+ * arguments). Specs without a provider are the default provider's.
+ */
 function validSandbox(v: unknown): v is SandboxRun {
   const r = v as SandboxRun;
   const strings = (a: unknown) => Array.isArray(a) && a.every((x) => typeof x === "string");
+  const provider = !!r && typeof r === "object" ? providerOf(r.provider) : null;
   return (
-    !!r &&
-    r.provider === "sbx" &&
-    [...SBX_AGENTS, "shell", ""].includes(r.agent) &&
+    !!provider &&
+    [...provider.agents, ""].includes(r.agent) &&
     strings(r.args) &&
     strings(r.resumeArgs) &&
     (r.allow === undefined || (strings(r.allow) && r.allow.every(validHost))) &&
@@ -353,7 +342,9 @@ function validSandbox(v: unknown): v is SandboxRun {
     (r.mcp === undefined || typeof r.mcp === "boolean") &&
     (r.mounts === undefined ||
       (Array.isArray(r.mounts) &&
-        r.mounts.every((m) => !!m && typeof m.path === "string" && validMountPath(m.path) && typeof m.write === "boolean"))) &&
+        r.mounts.every(
+          (m) => !!m && typeof m.path === "string" && validMountPath(m.path) && typeof m.write === "boolean",
+        ))) &&
     (r.aws === undefined ||
       r.aws === null ||
       (typeof r.aws === "object" && validAwsProfile(r.aws.profile) && validAwsRegion(r.aws.region))) &&
@@ -373,7 +364,9 @@ export function parseSaved(raw: unknown): SavedState | null {
         name: str(s.profile.name) || "Session",
         command: s.profile.command,
         resume: str(s.profile.resume),
-        ...(validSandbox(s.profile.sandbox) && { sandbox: s.profile.sandbox }),
+        ...(validSandbox(s.profile.sandbox) && {
+          sandbox: { ...s.profile.sandbox, provider: s.profile.sandbox.provider ?? DEFAULT_PROVIDER },
+        }),
       },
       folder: typeof s.folder === "string" ? s.folder : null,
       name: str(s.name),

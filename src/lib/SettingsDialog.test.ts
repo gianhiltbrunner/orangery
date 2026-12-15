@@ -15,9 +15,32 @@ let policyText: string;
 // What `sbx policy ls --json` gives (trimmed): one rule of the user's, a built-in group, the fallback.
 const RULES_JSON = JSON.stringify({
   rules: [
-    { id: "default-ai-services", scope: "global", resource_type: "network", decision: "allow", resources: ["api.anthropic.com:443", "**.chatgpt.com:443"], status: "active", provenance: { created_via: "default" } },
-    { id: "f51f", scope: "global", resource_type: "network", decision: "deny", resources: ["ads.example.com"], status: "active", provenance: { created_via: "added" } },
-    { id: "default-deny-all", scope: "global", resource_type: "network", decision: "deny", resources: ["**"], status: "active" },
+    {
+      id: "default-ai-services",
+      scope: "global",
+      resource_type: "network",
+      decision: "allow",
+      resources: ["api.anthropic.com:443", "**.chatgpt.com:443"],
+      status: "active",
+      provenance: { created_via: "default" },
+    },
+    {
+      id: "f51f",
+      scope: "global",
+      resource_type: "network",
+      decision: "deny",
+      resources: ["ads.example.com"],
+      status: "active",
+      provenance: { created_via: "added" },
+    },
+    {
+      id: "default-deny-all",
+      scope: "global",
+      resource_type: "network",
+      decision: "deny",
+      resources: ["**"],
+      status: "active",
+    },
   ],
 });
 let claudeLogin: boolean;
@@ -36,11 +59,12 @@ beforeEach(() => {
   picked = null;
   mockIPC((cmd, args) => {
     if (cmd === "plugin:dialog|open") return picked;
-    if (cmd === "claude_login_status") return claudeLogin;
-    if (cmd === "claude_login_set" || cmd === "claude_login_remove") {
+    if (cmd === "agent_login_status") return claudeLogin;
+    if (cmd === "agent_login_set" || cmd === "agent_login_remove") {
       loginCalls.push([cmd, args]);
       const token = (args as { token?: string }).token;
-      if (cmd === "claude_login_set" && !token?.startsWith("sk-ant-")) throw "that isn't a token from `claude setup-token`";
+      if (cmd === "agent_login_set" && !token?.startsWith("sk-ant-"))
+        throw "that isn't a token from `claude setup-token`";
       return;
     }
     if (cmd === "sandbox_status") return sbx;
@@ -66,7 +90,10 @@ afterEach(() => {
   document.documentElement.style.removeProperty("--ui-scale");
 });
 
-function setup(initial?: "general" | "sessions" | "sandbox" | "appearance" | "shortcuts", configure: (s: Settings) => void = () => {}) {
+function setup(
+  initial?: "general" | "sessions" | "sandbox" | "appearance" | "shortcuts",
+  configure: (s: Settings) => void = () => {},
+) {
   const settings = new Settings();
   configure(settings);
   const onclose = vi.fn();
@@ -76,7 +103,9 @@ function setup(initial?: "general" | "sessions" | "sandbox" | "appearance" | "sh
   const names = () => [...document.querySelectorAll(".plist .pname")].map((n) => n.textContent);
   /** Shows a profile's page by its name in the list. */
   const pick = async (name: string) =>
-    fireEvent.click([...document.querySelectorAll<HTMLElement>(".plist .pick")].find((b) => b.textContent!.includes(name))!);
+    fireEvent.click(
+      [...document.querySelectorAll<HTMLElement>(".plist .pick")].find((b) => b.textContent!.includes(name))!,
+    );
   const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
   return { settings, onclose, saveButton, names, pick, field, ...r };
 }
@@ -157,7 +186,10 @@ describe("SettingsDialog", () => {
       dt.nextElementSibling!.textContent!.trim(),
     ]);
     const has = (keys: string, what: RegExp) =>
-      expect(rows.some(([k, w]) => k === keys && what.test(w)), `${keys} ${what}`).toBe(true);
+      expect(
+        rows.some(([k, w]) => k === keys && what.test(w)),
+        `${keys} ${what}`,
+      ).toBe(true);
     has("Ctrl+Shift+O", /Open a folder/);
     has("Ctrl+Shift+N", /New file/);
     has("Ctrl+Shift+E", /Edit the shown file/);
@@ -272,7 +304,9 @@ describe("SettingsDialog", () => {
     await fireEvent.click(screen.getByLabelText("Connect Claude to Orangery's MCP server"));
     expect(runs("Claude")[0]).toBe('claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"');
     await fireEvent.input(field("Command"), { target: { value: "claude --model opus" } });
-    expect(runs("Claude")[0]).toBe('claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID" --model opus');
+    expect(runs("Claude")[0]).toBe(
+      'claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID" --model opus',
+    );
     await pick("Shell");
     expect(runs("Shell")).toEqual(["(plain shell)", "(plain shell)"]);
   });
@@ -303,7 +337,9 @@ describe("SettingsDialog", () => {
       await fireEvent.click(runsIn("Docker Sandbox"));
       expect(screen.getByText("Orangery's MCP server is off (General)")).toBeTruthy();
       expect(screen.getByText("needs Orangery's MCP server")).toBeTruthy();
-      const codes = [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map((c) => c.textContent);
+      const codes = [...screen.getByLabelText("What a new Claude tab runs").querySelectorAll("code")].map(
+        (c) => c.textContent,
+      );
       expect(codes[0]).toBe("sbx run --name orangery-<tab id> claude <folder>");
       expect(screen.getByLabelText<HTMLInputElement>("Connect Claude to Orangery's MCP server").disabled).toBe(true);
     });
@@ -312,7 +348,9 @@ describe("SettingsDialog", () => {
       const { pick } = setup("sessions");
       await pick("pi");
       await fireEvent.click(runsIn("Docker Sandbox"));
-      expect(screen.getByLabelText("What a new pi tab runs").textContent).toMatch(/can run claude, codex, opencode or a plain shell, not pi/);
+      expect(screen.getByLabelText("What a new pi tab runs").textContent).toMatch(
+        /can run claude, codex, opencode or a plain shell, not pi/,
+      );
     });
 
     it("adds and removes the agent's own allowed and blocked hosts, refusing bad ones", async () => {
@@ -351,11 +389,15 @@ describe("SettingsDialog", () => {
       });
       [...profile.options].find((o) => o.value === "bafu-agent-test")!.selected = true;
       const query = profile.querySelector.bind(profile);
-      vi.spyOn(profile, "querySelector").mockImplementation((q: string) => (q === ":checked" ? profile.selectedOptions[0] : query(q)));
+      vi.spyOn(profile, "querySelector").mockImplementation((q: string) =>
+        q === ":checked" ? profile.selectedOptions[0] : query(q),
+      );
       await fireEvent.change(profile);
       expect(screen.getByText("Set a region.")).toBeTruthy();
       await fireEvent.input(screen.getByLabelText("AWS region"), { target: { value: "eu-central-2" } });
-      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain("signed on this computer as bafu-agent-test (eu-central-2)");
+      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain(
+        "signed on this computer as bafu-agent-test (eu-central-2)",
+      );
       await fireEvent.click(saveButton());
       await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
       expect(settings.profile("claude")).toMatchObject({ awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" });
@@ -391,7 +433,9 @@ describe("SettingsDialog", () => {
       picked = "/Users/me/a,b";
       await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
       await vi.waitFor(() => expect(screen.getByText(/can't take this path: \/Users\/me\/a,b/)).toBeTruthy());
-      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain("<folder> /Users/me/docs:ro /Users/me/out");
+      expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain(
+        "<folder> /Users/me/docs:ro /Users/me/out",
+      );
       await fireEvent.click(screen.getByTitle("Remove /Users/me/docs"));
       await fireEvent.click(saveButton());
       await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
@@ -411,12 +455,19 @@ describe("SettingsDialog", () => {
   describe("sandbox section", () => {
     const steps = () =>
       [...screen.getByRole("list", { name: "Setup steps" }).querySelectorAll("li")].map(
-        (li) => `${li.classList.contains("done") ? "done" : li.classList.contains("current") ? "now" : "todo"}: ${li.querySelector("strong")!.textContent}`,
+        (li) =>
+          `${li.classList.contains("done") ? "done" : li.classList.contains("current") ? "now" : "todo"}: ${li.querySelector("strong")!.textContent}`,
       );
 
     it("shows only the setup steps while sbx is missing, and never installs it", async () => {
       setup("sandbox");
-      await vi.waitFor(() => expect(steps()).toEqual(["now: Install sbx", "todo: Sign in to Docker", "todo: Choose the Balanced network policy"]));
+      await vi.waitFor(() =>
+        expect(steps()).toEqual([
+          "now: Install sbx",
+          "todo: Sign in to Docker",
+          "todo: Choose the Balanced network policy",
+        ]),
+      );
       expect(screen.getByText("brew trust docker/tap && brew install docker/tap/sbx")).toBeTruthy();
       expect(screen.queryByLabelText("Current network rules")).toBeNull();
       expect(screen.queryByText("Agents must run in a sandbox")).toBeNull();
@@ -426,13 +477,26 @@ describe("SettingsDialog", () => {
       sbx = { sbx: "/opt/homebrew/bin/sbx", sbxVersion: "sbx version v0.56.0 2b95432640d3 (build 48145090917.1)" };
       policyError = "error: not signed in to Docker\n  try: sbx login";
       setup("sandbox");
-      await vi.waitFor(() => expect(steps()).toEqual(["done: Install sbx", "now: Sign in to Docker", "todo: Choose the Balanced network policy"]));
+      await vi.waitFor(() =>
+        expect(steps()).toEqual([
+          "done: Install sbx",
+          "now: Sign in to Docker",
+          "todo: Choose the Balanced network policy",
+        ]),
+      );
       expect(screen.getByText(/v0\.56\.0, \/opt\/homebrew\/bin\/sbx/)).toBeTruthy();
       expect(screen.getByText("sbx login")).toBeTruthy();
       expect(screen.queryByText(/try: sbx login/)).toBeNull();
-      policyError = "error: global network policy has not been initialized\n  try: sbx policy init <allow-all|balanced|deny-all>";
+      policyError =
+        "error: global network policy has not been initialized\n  try: sbx policy init <allow-all|balanced|deny-all>";
       await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-      await vi.waitFor(() => expect(steps()).toEqual(["done: Install sbx", "done: Sign in to Docker", "now: Choose the Balanced network policy"]));
+      await vi.waitFor(() =>
+        expect(steps()).toEqual([
+          "done: Install sbx",
+          "done: Sign in to Docker",
+          "now: Choose the Balanced network policy",
+        ]),
+      );
       expect(screen.getByText("sbx policy init balanced")).toBeTruthy();
       policyError = null;
       await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -466,9 +530,9 @@ describe("SettingsDialog", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
       await vi.waitFor(() => expect(screen.getByLabelText("Claude token")).toBeTruthy());
       expect(loginCalls).toEqual([
-        ["claude_login_set", { token: "oops" }],
-        ["claude_login_set", { token: "sk-ant-oat01-abc" }],
-        ["claude_login_remove", {}],
+        ["agent_login_set", { agent: "claude", token: "oops" }],
+        ["agent_login_set", { agent: "claude", token: "sk-ant-oat01-abc" }],
+        ["agent_login_remove", { agent: "claude" }],
       ]);
     });
 
@@ -477,12 +541,21 @@ describe("SettingsDialog", () => {
       setup("sandbox");
       await vi.waitFor(() => expect(screen.getByText(/v0\.60\.1/)).toBeTruthy());
       const own = await vi.waitFor(() => screen.getByRole("list", { name: "Your network rules" }));
-      expect([...own.querySelectorAll("li")].map((li) => li.textContent!.replace(/\s+/g, " ").trim())).toEqual(["Blocked ads.example.com ×"]);
+      expect([...own.querySelectorAll("li")].map((li) => li.textContent!.replace(/\s+/g, " ").trim())).toEqual([
+        "Blocked ads.example.com ×",
+      ]);
       // The built-in group, folded, with its hosts (":443" dropped), and what happens to the rest.
       const builtIn = screen.getByLabelText("Built-in network rules");
-      expect(builtIn.querySelector("summary")!.textContent!.replace(/\s+/g, " ").trim()).toBe("Allowed AI services 2 hosts");
-      expect([...builtIn.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["api.anthropic.com", "**.chatgpt.com"]);
-      expect(builtIn.querySelector(".fallback")!.textContent!.replace(/\s+/g, " ").trim()).toBe("Blocked Everything else");
+      expect(builtIn.querySelector("summary")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
+        "Allowed AI services 2 hosts",
+      );
+      expect([...builtIn.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+        "api.anthropic.com",
+        "**.chatgpt.com",
+      ]);
+      expect(builtIn.querySelector(".fallback")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
+        "Blocked Everything else",
+      );
       const host = screen.getByLabelText<HTMLInputElement>("Host for a network rule");
       await fireEvent.input(host, { target: { value: "192.168.1.10" } });
       await fireEvent.click(screen.getByRole("button", { name: "Allow" }));
@@ -493,9 +566,9 @@ describe("SettingsDialog", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Remove the rule for ads.example.com" }));
       await vi.waitFor(() => expect(policyCalls).toHaveLength(3));
       expect(policyCalls).toEqual([
-        ["sandbox_policy_set", { allow: true, host: "192.168.1.10" }],
-        ["sandbox_policy_set", { allow: false, host: "ads.example.com" }],
-        ["sandbox_policy_remove", { host: "ads.example.com" }],
+        ["sandbox_policy_set", { provider: "sbx", allow: true, host: "192.168.1.10" }],
+        ["sandbox_policy_set", { provider: "sbx", allow: false, host: "ads.example.com" }],
+        ["sandbox_policy_remove", { provider: "sbx", host: "ads.example.com" }],
       ]);
       // Bad input never reaches sbx.
       await fireEvent.input(host, { target: { value: "-x" } });
@@ -506,7 +579,10 @@ describe("SettingsDialog", () => {
       await fireEvent.input(host, { target: { value: "intranet.example" } });
       await fireEvent.keyDown(host, { key: "Enter" });
       await vi.waitFor(() => expect(policyCalls).toHaveLength(4));
-      expect(policyCalls[3]).toEqual(["sandbox_policy_set", { allow: true, host: "intranet.example" }]);
+      expect(policyCalls[3]).toEqual([
+        "sandbox_policy_set",
+        { provider: "sbx", allow: true, host: "intranet.example" },
+      ]);
     });
 
     it("shows an older sbx's table as it is", async () => {
@@ -592,9 +668,9 @@ describe("SettingsDialog", () => {
       const group = screen.getByRole("radiogroup", { name: "Theme" });
       const radios = [...group.querySelectorAll('[role="radio"]')];
       expect(radios.map((r) => r.textContent!.trim())).toEqual(["System", ...THEMES.map((t) => t.label)]);
-      expect(radios.filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent!.trim())).toEqual([
-        "Nord",
-      ]);
+      expect(radios.filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent!.trim())).toEqual(
+        ["Nord"],
+      );
     });
 
     it("draws each theme's swatch in its own colours", () => {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-login-set"
+description = "Enables the agent_login_set command without any pre-configured scope."
+commands.allow = ["agent_login_set"]
+
+[[permission]]
+identifier = "deny-agent-login-set"
+description = "Denies the agent_login_set command without any pre-configured scope."
+commands.deny = ["agent_login_set"]

@@ -134,7 +134,10 @@ describe("SessionStore", () => {
   it("keeps the sandbox of a tab saved before the rename, and names new ones orangery-", () => {
     const tabId = "0c07269b-e130-4f68-a77d-5d7e022b324f";
     const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"] };
-    const old = parseSaved({ sessions: [{ profile: { name: "Claude", command: "", resume: "", sandbox: run }, folder: "/a", name: "", tabId }], active: {} })!;
+    const old = parseSaved({
+      sessions: [{ profile: { name: "Claude", command: "", resume: "", sandbox: run }, folder: "/a", name: "", tabId }],
+      active: {},
+    })!;
     expect(old.sessions[0].sandboxName).toBe(`pitwall-${tabId}`);
     const next = new SessionStore();
     next.restore(old);
@@ -148,9 +151,23 @@ describe("SessionStore", () => {
     expect(sandboxOf(fresh)).toBe(`orangery-${fresh.tabId}`);
     expect(again.serialize().sessions[1].sandboxName).toBe(`orangery-${fresh.tabId}`);
     // Only names Orangery gives are kept; tabs without a sandbox get none.
-    const odd = parseSaved({ sessions: [{ profile: { name: "S", command: "", resume: "", sandbox: run }, folder: null, name: "", tabId, sandboxName: "--rm" }], active: {} })!;
+    const odd = parseSaved({
+      sessions: [
+        {
+          profile: { name: "S", command: "", resume: "", sandbox: run },
+          folder: null,
+          name: "",
+          tabId,
+          sandboxName: "--rm",
+        },
+      ],
+      active: {},
+    })!;
     expect(odd.sessions[0].sandboxName).toBe(`pitwall-${tabId}`);
-    const plain = parseSaved({ sessions: [{ profile: { name: "S", command: "", resume: "" }, folder: null, name: "", tabId }], active: {} })!;
+    const plain = parseSaved({
+      sessions: [{ profile: { name: "S", command: "", resume: "" }, folder: null, name: "", tabId }],
+      active: {},
+    })!;
     expect(plain.sessions[0].sandboxName).toBeUndefined();
   });
 
@@ -170,8 +187,9 @@ describe("SessionStore", () => {
         active: { "/a": 1, "/b": 1.5, "/c": "2" },
       }),
     ).toEqual({ version: 1, root: null, recents: ["/a", "/b"], sessions: [], active: { "/a": 1 } });
-    expect(parseSaved({ sessions: [null, { profile: { command: "y", resume: 2 }, folder: 7, name: "n" }] })?.sessions)
-      .toEqual([{ profile: { name: "Session", command: "y", resume: "" }, folder: null, name: "n" }]);
+    expect(
+      parseSaved({ sessions: [null, { profile: { command: "y", resume: 2 }, folder: 7, name: "n" }] })?.sessions,
+    ).toEqual([{ profile: { name: "Session", command: "y", resume: "" }, folder: null, name: "n" }]);
   });
 
   describe("exited sessions", () => {
@@ -433,10 +451,20 @@ describe("SessionStore", () => {
   });
 
   describe("tab ids", () => {
-    const exact = { name: "Claude", command: 'claude --session-id "$ORANGERY_TAB_ID"', resume: 'claude --resume "$ORANGERY_TAB_ID"' };
+    const exact = {
+      name: "Claude",
+      command: 'claude --session-id "$ORANGERY_TAB_ID"',
+      resume: 'claude --resume "$ORANGERY_TAB_ID"',
+    };
     const T1 = "0c07269b-e130-4f68-a77d-5d7e022b324f";
     const T2 = "38b25fb1-e082-46c0-9d46-06a6bc984b1c";
-    const state = (sessions: SavedSession[]): SavedState => ({ version: 1, root: "/a", recents: [], sessions, active: {} });
+    const state = (sessions: SavedSession[]): SavedState => ({
+      version: 1,
+      root: "/a",
+      recents: [],
+      sessions,
+      active: {},
+    });
 
     it("gives every new tab its own UUID", () => {
       const a = store.add(claude, "/a");
@@ -499,18 +527,18 @@ describe("SessionStore", () => {
       expect(next.list.map((s) => s.resume)).toEqual([true, true, true]);
     });
 
-    it("remembers the conversation Claude reports, across a restart", () => {
+    it("keeps a conversation id saved by an earlier version until the app has its own copy", () => {
+      const saved = "ABCDEF01-2345-4678-89AB-CDEF01234567";
       const store = new SessionStore();
-      store.setCurrent("/a");
-      const s = store.add(claude, "/a");
-      const reported = "ABCDEF01-2345-4678-89AB-CDEF01234567";
-      store.claudeSessionStarted(s.key, reported);
-      store.claudeSessionStarted(s.key, "not-a-uuid; rm -rf ~");
-      store.claudeSessionStarted(9999, reported);
-      expect(s.claudeSession).toBe(reported.toLowerCase());
+      store.restore(parseSaved({ sessions: [{ profile: claude, folder: "/a", name: "", claudeSession: saved }] })!);
+      // Passed to pty_spawn, which moves it into the tab's file if it has none.
+      expect(store.list[0].legacyConversation).toBe(saved.toLowerCase());
       const next = new SessionStore();
       next.restore(parseSaved(JSON.parse(JSON.stringify(store.serialize())))!);
-      expect(next.list[0].claudeSession).toBe(reported.toLowerCase());
+      expect(next.list[0].legacyConversation).toBe(saved.toLowerCase());
+      // New tabs have none: the file the agent's hook writes is the only copy.
+      next.setCurrent("/a");
+      expect(next.add(claude, "/a").legacyConversation).toBeUndefined();
       const bad = parseSaved({ sessions: [{ profile: claude, folder: "/a", name: "", claudeSession: "$(evil)" }] })!;
       expect(bad.sessions[0].claudeSession).toBeUndefined();
     });
@@ -583,7 +611,12 @@ describe("SessionStore", () => {
       expect(saved.active).toEqual({ "/a": 0 });
       expect(saved.root).toBe("/a");
       expect(saved.sessions).toEqual([
-        { profile: { name: "Claude", command: "claude", resume: "claude --continue" }, folder: "/a", name: "", tabId: a.tabId },
+        {
+          profile: { name: "Claude", command: "claude", resume: "claude --continue" },
+          folder: "/a",
+          name: "",
+          tabId: a.tabId,
+        },
       ]);
       // The snapshot is a copy.
       saved.sessions[0].profile.name = "x";

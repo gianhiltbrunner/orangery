@@ -4,7 +4,7 @@ import { BUILTIN_PROFILES } from "./settings.svelte";
 
 describe("agent icons", () => {
   it("finds the program behind env prefixes, paths and flags", () => {
-    expect(programOf("claude --mcp-config \"$ORANGERY_MCP_CONFIG\"")).toBe("claude");
+    expect(programOf('claude --mcp-config "$ORANGERY_MCP_CONFIG"')).toBe("claude");
     expect(programOf('OPENCODE_CONFIG_CONTENT="$ORANGERY_OPENCODE_CONFIG" opencode --continue')).toBe("opencode");
     expect(programOf('A="x y" B=1 /opt/homebrew/bin/pi -e x')).toBe("pi");
     expect(programOf("$env:OPENCODE_CONFIG_CONTENT=$env:X; opencode")).toBe("opencode");

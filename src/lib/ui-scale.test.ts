@@ -51,10 +51,14 @@ describe("interface text scale", () => {
 
   it.each([
     ["lib/Sessions.svelte", "tab bar", /\.tabs \{[^}]*height: calc\(30px \* var\(--ui-scale\)\)/],
-    ["lib/Sessions.svelte", "new-session menu below the tab bar", /\.menu \{[^}]*top: calc\(30px \* var\(--ui-scale\)\)/],
+    [
+      "lib/Sessions.svelte",
+      "new-session menu below the tab bar",
+      /\.menu \{[^}]*top: calc\(30px \* var\(--ui-scale\)\)/,
+    ],
     ["lib/TreeNode.svelte", "file tree rows", /\.row \{[^}]*height: calc\(22px \* var\(--ui-scale\)\)/],
     ["lib/Preview.svelte", "preview header", /\.bar \{[^}]*height: calc\(32px \* var\(--ui-scale\)\)/],
-    ["App.svelte", "sidebar header", /\.bar \{[^}]*height: calc\(32px \* var\(--ui-scale\)\)/],
+    ["lib/app/Sidebar.svelte", "sidebar header", /\.bar \{[^}]*height: calc\(32px \* var\(--ui-scale\)\)/],
   ])("grows the %s's fixed height (%s) with the text", (path, _, pattern) => {
     expect(sources.find((s) => s.path === path)!.text).toMatch(pattern);
   });

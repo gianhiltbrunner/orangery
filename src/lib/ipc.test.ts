@@ -2,6 +2,7 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { errorKind, IpcError } from "./errors";
 import * as ipc from "./ipc";
 
 let calls: [string, Record<string, unknown>][];
@@ -20,7 +21,14 @@ describe("links", () => {
   it("open only http(s) addresses, through the opener plugin", async () => {
     await ipc.openLink("https://github.com/o/r/pull/82");
     await ipc.openLink("http://localhost:5173/");
-    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "ssh://h", "x-apple.systempreferences:", "https://", "not a url"]) {
+    for (const bad of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "ssh://h",
+      "x-apple.systempreferences:",
+      "https://",
+      "not a url",
+    ]) {
       expect(ipc.webLink(bad)).toBe(false);
       await ipc.openLink(bad);
     }
@@ -71,7 +79,13 @@ describe("ipc wrappers", () => {
     expect(id).toBe(7);
     const [cmd, args] = calls[0];
     expect(cmd).toBe("pty_spawn");
-    expect(args).toMatchObject({ session: 1, tabId: "00000000-0000-4000-8000-000000000001", cwd: "/r", cols: 100, rows: 30 });
+    expect(args).toMatchObject({
+      session: 1,
+      tabId: "00000000-0000-4000-8000-000000000001",
+      cwd: "/r",
+      cols: 100,
+      rows: 30,
+    });
     const channel = args.onData as Channel<ArrayBuffer>;
     channel.onmessage(new Uint8Array([104, 105]).buffer);
     expect(got).toEqual([[104, 105]]);
@@ -80,5 +94,35 @@ describe("ipc wrappers", () => {
   it("builds pwfile:// URLs", () => {
     mockConvertFileSrc("macos");
     expect(ipc.fileUrl("/r/a b.png")).toBe("pwfile://localhost/%2Fr%2Fa%20b.png");
+  });
+});
+
+describe("errors", () => {
+  it("become IpcErrors with the backend's kind and message", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "create_file") throw { kind: "exists", message: "File exists (os error 17)" };
+      if (cmd === "read_text") throw { kind: "outside_root", message: "path outside opened folder" };
+      if (cmd === "plugin:opener|open_url") throw "no browser";
+      return null;
+    });
+    const e = await ipc.createFile("/r/a.txt").catch((e: unknown) => e);
+    expect(e).toBeInstanceOf(IpcError);
+    expect(errorKind(e)).toBe("exists");
+    expect(String(e)).toBe("File exists (os error 17)");
+    expect(`${e}`).toBe("File exists (os error 17)");
+    await expect(ipc.readText("/etc/passwd")).rejects.toMatchObject({
+      kind: "outside_root",
+      message: "path outside opened folder",
+    });
+    const plugin = await ipc.openLink("https://example.com/").catch((e: unknown) => e);
+    expect(errorKind(plugin)).toBe("other");
+    expect(String(plugin)).toBe("no browser");
+  });
+
+  it("are dropped for acknowledgements", async () => {
+    mockIPC(() => {
+      throw { kind: "other", message: "gone" };
+    });
+    await expect(ipc.ptyAck(1, 10)).resolves.toBeUndefined();
   });
 });

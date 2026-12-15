@@ -50,9 +50,29 @@ const BALANCED = {
       provenance: { created_via: "added" },
     },
     // A sandbox's own rule: not one for all sandboxes.
-    { id: "s1", scope: "sandbox", resource_type: "network", decision: "allow", resources: ["only.me"], provenance: { created_via: "added" } },
-    { id: "default-fs-read-allow-all", scope: "global", resource_type: "filesystem:read", decision: "allow", resources: ["**"] },
-    { id: "default-deny-all", scope: "global", resource_type: "network", decision: "deny", resources: ["**"], status: "active" },
+    {
+      id: "s1",
+      scope: "sandbox",
+      resource_type: "network",
+      decision: "allow",
+      resources: ["only.me"],
+      provenance: { created_via: "added" },
+    },
+    {
+      id: "default-fs-read-allow-all",
+      scope: "global",
+      resource_type: "filesystem:read",
+      decision: "allow",
+      resources: ["**"],
+    },
+    {
+      id: "default-deny-all",
+      scope: "global",
+      resource_type: "network",
+      decision: "deny",
+      resources: ["**"],
+      status: "active",
+    },
   ],
 };
 
@@ -65,9 +85,27 @@ describe("parseRules", () => {
         { host: "ads.example.com", allow: false, active: true },
       ],
       groups: [
-        { id: "default-ai-services", title: "AI services", allow: true, hosts: ["api.anthropic.com:443", "**.chatgpt.com:443"], active: true },
-        { id: "default-os-packages", title: "OS packages", allow: true, hosts: ["archive.ubuntu.com:80"], active: true },
-        { id: "default-shiny-new-thing", title: "Shiny new thing", allow: true, hosts: ["x.example:443"], active: false },
+        {
+          id: "default-ai-services",
+          title: "AI services",
+          allow: true,
+          hosts: ["api.anthropic.com:443", "**.chatgpt.com:443"],
+          active: true,
+        },
+        {
+          id: "default-os-packages",
+          title: "OS packages",
+          allow: true,
+          hosts: ["archive.ubuntu.com:80"],
+          active: true,
+        },
+        {
+          id: "default-shiny-new-thing",
+          title: "Shiny new thing",
+          allow: true,
+          hosts: ["x.example:443"],
+          active: false,
+        },
       ],
       fallback: "deny",
     });
@@ -80,8 +118,18 @@ describe("parseRules", () => {
   });
 
   it("copes with missing fields and odd entries", () => {
-    const odd = { rules: [null, { resource_type: "network", decision: "maybe" }, { resource_type: "network", decision: "allow", resources: ["a.example", 7] }] };
-    expect(parseRules(JSON.stringify(odd))).toEqual({ own: [{ host: "a.example", allow: true, active: true }], groups: [], fallback: null });
+    const odd = {
+      rules: [
+        null,
+        { resource_type: "network", decision: "maybe" },
+        { resource_type: "network", decision: "allow", resources: ["a.example", 7] },
+      ],
+    };
+    expect(parseRules(JSON.stringify(odd))).toEqual({
+      own: [{ host: "a.example", allow: true, active: true }],
+      groups: [],
+      fallback: null,
+    });
     expect(parseRules('{"rules": []}')).toEqual({ own: [], groups: [], fallback: null });
   });
 });

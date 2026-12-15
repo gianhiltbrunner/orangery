@@ -6,9 +6,7 @@
 //   OSC 777 ; notify ; <title> ; <body>   rxvt/Ghostty-style notification
 //   OSC 99 ; <metadata> ; <payload>       kitty notification
 
-export type Signal =
-  | { kind: "notify"; message: string }
-  | { kind: "progress"; busy: boolean; error: boolean };
+export type Signal = { kind: "notify"; message: string } | { kind: "progress"; busy: boolean; error: boolean };
 
 export function parseOsc9(data: string): Signal | null {
   const progress = /^4;(\d)(?:;\d*)?$/.exec(data);

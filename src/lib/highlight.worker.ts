@@ -4,8 +4,7 @@
 import { langFor, prepare, toHtml } from "./highlight";
 
 export type Request =
-  | { id: number; path: string; code: string }
-  | { id: number; blocks: { code: string; lang: string }[] };
+  { id: number; path: string; code: string } | { id: number; blocks: { code: string; lang: string }[] };
 
 export type Response = { id: number; html?: string | null; htmls?: string[]; error?: string };
 

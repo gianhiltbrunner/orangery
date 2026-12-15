@@ -43,8 +43,33 @@ describe("Coalescer", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(run).toHaveBeenCalledTimes(1);
     finish();
-    await vi.advanceTimersByTimeAsync(100);
+    // That run took 500 ms, so the next one waits 1000 ms.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits twice as long as the last run took, never less than the delay", async () => {
+    const run = vi.fn(() => new Promise<void>((r) => setTimeout(r, 300)));
+    const c = new Coalescer(run, 400);
+    expect(c.delay).toBe(400);
+    c.schedule();
+    await vi.advanceTimersByTimeAsync(400 + 300);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(c.delay).toBe(600);
+    c.schedule();
+    await vi.advanceTimersByTimeAsync(599);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    // A fast run brings it back to the floor.
+    run.mockImplementation(() => Promise.resolve());
+    await vi.advanceTimersByTimeAsync(300);
+    c.schedule();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(c.delay).toBe(400);
   });
 
   it("cancel drops a pending run", async () => {

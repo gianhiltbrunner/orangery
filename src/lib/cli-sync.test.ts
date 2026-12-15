@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AGENT_KINDS } from "./agents";
 import { BUILTIN_PROFILES, FONT_SIZE, UI_SCALE } from "./settings.svelte";
 import { THEME_IDS } from "./themes";
 
@@ -8,12 +9,15 @@ import { THEME_IDS } from "./themes";
 // copies of the app's lists and limits. Keep them in step, or the CLI would
 // accept values the app drops (or refuse ones it takes).
 
-const cli = readFileSync(join(__dirname, "../../src-tauri/src/cli.rs"), "utf8");
+const cli = readFileSync(join(__dirname, "../../src-tauri/src/cli/settings.rs"), "utf8");
+// The agent adapters' lists live in agents.rs (cli.rs uses them from there).
+const agents = readFileSync(join(__dirname, "../../src-tauri/src/agents.rs"), "utf8");
 
-/** The strings in `pub const NAME: &[&str] = &[...]`. */
+/** The strings in `pub const NAME: &[&str] = &[...]` in cli.rs or agents.rs. */
 function strings(name: string) {
-  const m = cli.match(new RegExp(`pub const ${name}: &\\[&str\\] =\\s*&\\[([^\\]]*)\\]`));
-  if (!m) throw new Error(`${name} not found in cli.rs`);
+  const re = new RegExp(`pub const ${name}: &\\[&str\\] =\\s*&\\[([^\\]]*)\\]`);
+  const m = cli.match(re) ?? agents.match(re);
+  if (!m) throw new Error(`${name} not found in cli.rs or agents.rs`);
   return [...m[1].matchAll(/"([^"]*)"/g)].map((s) => s[1]);
 }
 
@@ -41,5 +45,9 @@ describe("CLI copies of settings limits", () => {
 
   it("knows the built-in profile ids", () => {
     expect(strings("BUILTIN_PROFILES")).toEqual(BUILTIN_PROFILES.map((p) => p.id));
+  });
+
+  it("knows the agents a profile's `agent` field can name", () => {
+    expect(strings("AGENTS")).toEqual([...AGENT_KINDS]);
   });
 });

@@ -8,7 +8,8 @@ import CodeView from "./CodeView.svelte";
 import DiffView from "./DiffView.svelte";
 import ImageView from "./ImageView.svelte";
 import MarkdownView from "./MarkdownView.svelte";
-import { installInlineWorker } from "../../test/inline-worker";
+import { InlineWorker, installInlineWorker } from "../../test/inline-worker";
+import { Changes } from "../changes.svelte";
 
 installInlineWorker();
 
@@ -148,7 +149,7 @@ describe("CodeView", () => {
     expect(Element.prototype.scrollTo).toHaveBeenCalledWith({ top: 5 * 19 });
     await new Promise((r) => setTimeout(r, 20));
     expect(container.querySelector(".shiki")).toBeNull();
-    await rerender({ path: "/r/big.ts", text: "x".repeat(300 * 1024 + 1) });
+    await rerender({ path: "/r/big.ts", text: "x".repeat(100 * 1024 + 1) });
     await new Promise((r) => setTimeout(r, 20));
     expect(container.querySelector(".shiki")).toBeNull();
     expect(container.querySelector("pre.plain")).not.toBeNull();
@@ -174,6 +175,43 @@ describe("MarkdownView", () => {
     const { container } = await md("```ts\nconst a = 1;\n```\n\n```\nplain\n```");
     await vi.waitFor(() => expect(container.querySelector(".shiki")).not.toBeNull());
     expect(container.textContent).toContain("plain");
+  });
+
+  it("reuses highlighted code blocks when only the prose changes", async () => {
+    const { container, rerender } = await md("# A\n\n```ts\nconst a = 1;\n```");
+    await vi.waitFor(() => expect(container.querySelector(".shiki")).not.toBeNull());
+    const posted = vi.spyOn(InlineWorker.prototype, "postMessage");
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(container.querySelector("article")!.innerHTML));
+    observer.observe(container.querySelector("article")!, { childList: true, subtree: true });
+    await rerender({ text: "# B\n\n```ts\nconst a = 1;\n```" });
+    await vi.waitFor(() => expect(container.querySelector("h1")!.textContent).toBe("B"));
+    await new Promise((r) => setTimeout(r, 20));
+    observer.disconnect();
+    expect(posted).not.toHaveBeenCalled();
+    // Rendered once, highlighted: no plain intermediate.
+    expect(seen.every((h) => h.includes("shiki"))).toBe(true);
+    posted.mockRestore();
+  });
+
+  it("keeps loaded images across edits and reloads only images whose file changed", async () => {
+    const changes = new Changes();
+    const onopen = vi.fn();
+    const r = render(MarkdownView, { path: "/r/README.md", text: "one ![a](a.png) ![b](b.png)", onopen, changes });
+    await vi.waitFor(() => expect(r.container.querySelectorAll("img")).toHaveLength(2));
+    const [a, b] = r.container.querySelectorAll("img");
+    await r.rerender({ text: "two ![a](a.png) ![b](b.png)" });
+    await vi.waitFor(() => expect(r.container.textContent).toContain("two"));
+    const after = r.container.querySelectorAll("img");
+    expect(after[0]).toBe(a);
+    expect(after[1]).toBe(b);
+    changes.apply(["/r/b.png"]);
+    await vi.waitFor(() => expect(b.getAttribute("src")).toMatch(/\?v=1$/));
+    expect(a.getAttribute("src")).not.toContain("?v=");
+    // Later renders keep the new version.
+    await r.rerender({ text: "three ![a](a.png) ![b](b.png)" });
+    await vi.waitFor(() => expect(r.container.textContent).toContain("three"));
+    expect(r.container.querySelectorAll("img")[1].getAttribute("src")).toMatch(/\?v=1$/);
   });
 
   it("serves relative images through pwfile:// and leaves external ones", async () => {

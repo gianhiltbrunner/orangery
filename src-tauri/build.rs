@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "read_text",
     "write_text",
     "create_file",
+    "delete_path",
     "git_status",
     "file_diff",
     "git_worktrees",
@@ -18,9 +19,9 @@ const COMMANDS: &[&str] = &[
     "sandbox_prepare",
     "sandbox_allow",
     "aws_profiles",
-    "claude_login_status",
-    "claude_login_set",
-    "claude_login_remove",
+    "agent_login_status",
+    "agent_login_set",
+    "agent_login_remove",
     "mcp_running",
     "set_app_icon",
     "load_state",
@@ -28,8 +29,10 @@ const COMMANDS: &[&str] = &[
     "set_selection",
     "resolve_folder",
     "quit_app",
+    "quit_cancelled",
     "pty_spawn",
     "pty_write",
+    "pty_ack",
     "pty_resize",
     "pty_kill",
     "perf_checkpoint",
@@ -39,8 +42,7 @@ const COMMANDS: &[&str] = &[
 fn main() {
     // Declaring the app's commands makes them deny-by-default; capabilities opt in.
     tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
     )
     .expect("failed to run tauri-build");
 }

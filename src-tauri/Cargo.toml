@@ -42,6 +42,8 @@ axum = { version = "=0.8.9", default-features = false, features = ["tokio", "htt
 tokio = { version = "=1.54.2", features = ["net", "sync"] }
 getrandom = "=0.4.4"
 similar = "=3.3.0"
+# Deleting from the file tree moves to the Trash / Recycle Bin, never removes.
+trash = { version = "=5.4.2", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded"] }
 # AWS signing proxy for sandboxes (aws.rs): the official SigV4 signer, and an
 # HTTPS client on the OS's own TLS (and trusted certificates).
 aws-sigv4 = "=1.7.0"
@@ -68,5 +70,12 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Unwind, not abort: a panic in one request of the MCP server, the AWS proxy
+# or the file watcher ends that request, not the app and every agent in it.
+panic = "unwind"
 strip = true
+
+# Stylistic lints that fight the code's plain tuples and spawn signatures.
+[lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"

@@ -71,7 +71,11 @@ export class EditSession {
    */
   save(write: Write, overwrite = false): Promise<boolean> {
     const text = this.text;
-    const expected = !overwrite ? this.token : this.conflict === "deleted" ? null : (this.conflict?.token ?? this.token);
+    const expected = !overwrite
+      ? this.token
+      : this.conflict === "deleted"
+        ? null
+        : (this.conflict?.token ?? this.token);
     this.saving = true;
     const done = write(this.path, text, expected).then((r) => {
       if (r.status === "conflict") return false;

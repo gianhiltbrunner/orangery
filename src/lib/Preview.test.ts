@@ -43,7 +43,7 @@ beforeEach(() => {
     const a = args as Record<string, unknown>;
     if (cmd === "read_text") {
       const f = disk[a.path as string];
-      if (f === undefined) throw `No such file or directory: ${a.path}`;
+      if (f === undefined) throw { kind: "not_found", message: `No such file or directory: ${a.path}` };
       if (typeof f === "string") throw f;
       return textFile(f.text ?? "", f);
     }
@@ -121,6 +121,23 @@ describe("Preview", () => {
     disk["/r/a.ts"] = { text: "two" };
     await rerender({ version: 1 });
     await vi.waitFor(() => expect(views.get("code")?.text).toBe("two"));
+  });
+
+  it("keeps the loaded file when a reload finds identical content", async () => {
+    disk["/r/a.ts"] = { text: "same", size: 1536 };
+    const { rerender } = setup("/r/a.ts");
+    await screen.findByText("1.5 KB");
+    const before = views.get("code");
+    // Same text and token: nothing is replaced (the size here only shows it).
+    disk["/r/a.ts"] = { text: "same", size: 3072 };
+    await rerender({ version: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(screen.getByText("1.5 KB")).toBeTruthy();
+    expect(views.get("code")).toBe(before);
+    // A new token is a real change.
+    disk["/r/a.ts"] = { text: "same", size: 3072, token: "t2" };
+    await rerender({ version: 2 });
+    await screen.findByText("3.0 KB");
   });
 
   it("toggles between file and changes for changed files", async () => {
@@ -270,7 +287,9 @@ describe("Preview editing", () => {
 
   it("drops edits when switching files and the user agrees, or when nothing is unsaved", async () => {
     const { change, rerender, component, onopen } = await startEditing();
+    expect(component.hasUnsavedEdits()).toBe(false);
     await change("mine");
+    expect(component.hasUnsavedEdits()).toBe(true);
     expect(await (askMock.mockResolvedValueOnce(false), component.canLeave())).toBe(false);
     disk["/r/b.ts"] = { text: "b" };
     askMock.mockResolvedValueOnce(true);
@@ -352,7 +371,9 @@ describe("Preview editing", () => {
     it("Escape does the same as Done", async () => {
       const { oneditdone } = await waitingEdit();
       await change("msg");
-      screen.getByTestId("view").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      screen
+        .getByTestId("view")
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(oneditdone).toHaveBeenCalledWith(7));
       expect(writes.map((w) => w.contents)).toEqual(["msg"]);
     });
@@ -464,7 +485,9 @@ describe("Preview editing", () => {
       await vi.waitFor(() => expect(shown()).toBe("code"));
       key("i");
       await vi.waitFor(() => expect(shown()).toBe("edit"));
-      screen.getByTestId("view").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      screen
+        .getByTestId("view")
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await tick();
       expect(shown()).toBe("edit");
     });

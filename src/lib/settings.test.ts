@@ -1,3 +1,4 @@
+import { isAgentKind } from "./agents";
 import { describe, expect, it } from "vitest";
 import {
   BUILTIN_PROFILES,
@@ -158,7 +159,15 @@ describe("settings", () => {
 
   it("adds a fresh-start fallback to resume commands saved without one", () => {
     const s = normalize({
-      profiles: [{ id: "pi", name: "pi", command: 'pi -e "$ORANGERY_PI_EXTENSION"', resume: 'pi --continue -e "$ORANGERY_PI_EXTENSION"', enabled: true }],
+      profiles: [
+        {
+          id: "pi",
+          name: "pi",
+          command: 'pi -e "$ORANGERY_PI_EXTENSION"',
+          resume: 'pi --continue -e "$ORANGERY_PI_EXTENSION"',
+          enabled: true,
+        },
+      ],
       builtins: ["claude", "codex", "opencode", "pi", "shell"],
     });
     expect(s.profiles[0]).toMatchObject({ command: "pi", resume: "pi --continue || pi", mcp: true, enabled: true });
@@ -185,9 +194,19 @@ describe("settings", () => {
     };
     expect(upgradeSnapshot(old)).toEqual({ ...old, command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN });
     // ...and the user's own commands keep working.
-    const mine = { name: "Mine", command: 'codex -c mcp_servers.pitwall.url="$PITWALL_MCP_URL" --x', resume: 'echo "$PITWALL_TAB_ID"' };
-    expect(upgradeSnapshot(mine)).toEqual({ name: "Mine", command: 'codex -c mcp_servers.orangery.url="$ORANGERY_MCP_URL" --x', resume: 'echo "$ORANGERY_TAB_ID"' });
-    const s = normalize({ profiles: [{ id: "x1", name: "Mine", command: 'my-agent --tab "$PITWALL_TAB_ID"', resume: "" }] });
+    const mine = {
+      name: "Mine",
+      command: 'codex -c mcp_servers.pitwall.url="$PITWALL_MCP_URL" --x',
+      resume: 'echo "$PITWALL_TAB_ID"',
+    };
+    expect(upgradeSnapshot(mine)).toEqual({
+      name: "Mine",
+      command: 'codex -c mcp_servers.orangery.url="$ORANGERY_MCP_URL" --x',
+      resume: 'echo "$ORANGERY_TAB_ID"',
+    });
+    const s = normalize({
+      profiles: [{ id: "x1", name: "Mine", command: 'my-agent --tab "$PITWALL_TAB_ID"', resume: "" }],
+    });
     expect(s.profiles[0].command).toBe('my-agent --tab "$ORANGERY_TAB_ID"');
   });
 
@@ -217,9 +236,7 @@ describe("settings", () => {
     });
 
     it("leaves current snapshots alone, with or without a tab id", () => {
-      for (const p of [
-        { name: "Claude", command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN },
-      ]) {
+      for (const p of [{ name: "Claude", command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN }]) {
         expect(upgradeSnapshot(p)).toEqual(p);
       }
     });
@@ -240,7 +257,8 @@ describe("settings", () => {
             id: "claude",
             name: "Claude",
             command: 'claude --mcp-config "$ORANGERY_MCP_CONFIG"',
-            resume: 'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG" || claude --mcp-config "$ORANGERY_MCP_CONFIG"',
+            resume:
+              'claude --continue --mcp-config "$ORANGERY_MCP_CONFIG" || claude --mcp-config "$ORANGERY_MCP_CONFIG"',
             enabled: true,
           },
         ],
@@ -348,13 +366,13 @@ describe("settings", () => {
       ["claude", "cd sub && claude", `cd sub && claude ${MCP}`],
       ["claude", "FOO=1 claude -p", `FOO=1 claude ${MCP} -p`],
       ["claude", "claude-dev", "claude-dev"],
-      ["claude", "/opt/bin/claude", "/opt/bin/claude"],
+      ["claude", "/opt/bin/claude", `/opt/bin/claude ${MCP}`],
       ["claude", "echo claude", "echo claude"],
       ["claude", "", ""],
       [
         "codex",
         "codex resume --last || codex",
-        'codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN resume --last || codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN',
+        "codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN resume --last || codex -c mcp_servers.orangery.url=$ORANGERY_MCP_URL -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN",
       ],
       ["opencode", "opencode --continue", 'OPENCODE_CONFIG_CONTENT="$ORANGERY_OPENCODE_CONFIG" opencode --continue'],
       ["pi", "pi --continue || pi", 'pi -e "$ORANGERY_PI_EXTENSION" --continue || pi -e "$ORANGERY_PI_EXTENSION"'],
@@ -362,7 +380,7 @@ describe("settings", () => {
       ["shell", "claude", "claude"],
       ["mine", "claude", "claude"],
     ])("%s: %s runs as %s", (id, command, run) => {
-      expect(withMcp(id, command)).toBe(run);
+      expect(withMcp(isAgentKind(id) ? id : null, command)).toBe(run);
     });
 
     it("adds the flags only while the toggle is on", () => {
@@ -376,13 +394,18 @@ describe("settings", () => {
         command: "pi",
         resume: "pi --continue",
       });
-      // Custom profiles never get flags, whatever the field says.
-      expect(sessionProfile(profile("mine", "claude", "", true)).command).toBe("claude");
+      // Profiles get flags for the agent they run, whatever their id.
+      expect(sessionProfile(profile("mine", "claude", "", true)).command).toBe(
+        `claude ${MCP} --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"`,
+      );
+      expect(sessionProfile(profile("mine", "aider", "", true)).command).toBe("aider");
     });
 
     it("shows built-ins without MCP flags and with the toggle on", () => {
       for (const p of BUILTIN_PROFILES) {
-        expect(p.command + p.resume, p.id).not.toMatch(/ORANGERY_MCP|ORANGERY_PI_EXTENSION|ORANGERY_OPENCODE|mcp_servers/);
+        expect(p.command + p.resume, p.id).not.toMatch(
+          /ORANGERY_MCP|ORANGERY_PI_EXTENSION|ORANGERY_OPENCODE|mcp_servers/,
+        );
         expect(p.mcp, p.id).toBe(MCP_AGENTS.includes(p.id));
       }
       expect(MCP_AGENTS).toEqual(["claude", "codex", "opencode", "pi"]);
@@ -391,7 +414,13 @@ describe("settings", () => {
     it("moves flags saved in commands into the toggle, also in customised commands", () => {
       const s = normalize({
         profiles: [
-          { id: "claude", name: "Claude", command: `claude ${MCP} --model opus`, resume: `claude --continue ${MCP}`, enabled: true },
+          {
+            id: "claude",
+            name: "Claude",
+            command: `claude ${MCP} --model opus`,
+            resume: `claude --continue ${MCP}`,
+            enabled: true,
+          },
           { id: "pi", name: "pi", command: "pi --verbose", resume: "", enabled: true },
         ],
       });
@@ -403,7 +432,14 @@ describe("settings", () => {
     it("keeps an explicit toggle", () => {
       const s = normalize({
         profiles: [
-          { id: "codex", name: "Codex", command: "codex", resume: "codex resume --last || codex", enabled: true, mcp: false },
+          {
+            id: "codex",
+            name: "Codex",
+            command: "codex",
+            resume: "codex resume --last || codex",
+            enabled: true,
+            mcp: false,
+          },
         ],
       });
       expect(s.profiles[0].mcp).toBe(false);
@@ -444,12 +480,19 @@ describe("settings", () => {
       expect(splitCommand(command)).toEqual(words);
     });
 
-    it.each(["claude && rm -rf ~", "claude | tee", "claude; ls", "claude > out", "claude $HOME", "claude `id`", "claude $(id)", 'claude "open', "claude *"])(
-      "refuses shell syntax in %j",
-      (command) => {
-        expect(splitCommand(command)).toBeNull();
-      },
-    );
+    it.each([
+      "claude && rm -rf ~",
+      "claude | tee",
+      "claude; ls",
+      "claude > out",
+      "claude $HOME",
+      "claude `id`",
+      "claude $(id)",
+      'claude "open',
+      "claude *",
+    ])("refuses shell syntax in %j", (command) => {
+      expect(splitCommand(command)).toBeNull();
+    });
 
     it("runs agents with their arguments, and resumes with --continue in the tab's own sandbox", () => {
       expect(sandboxRun(p("claude --model opus", "claude --resume"))).toEqual({
@@ -461,7 +504,10 @@ describe("settings", () => {
         deny: [],
         mounts: [],
       });
-      expect(sandboxRun(p("codex", "codex resume --last || codex"))).toMatchObject({ agent: "codex", resumeArgs: ["resume", "--last"] });
+      expect(sandboxRun(p("codex", "codex resume --last || codex"))).toMatchObject({
+        agent: "codex",
+        resumeArgs: ["resume", "--last"],
+      });
       expect(sandboxRun(p("opencode"))).toMatchObject({ agent: "opencode", args: [], resumeArgs: [] });
       expect(sandboxRun(p(""))).toMatchObject({ agent: "shell", args: [] });
     });
@@ -486,12 +532,22 @@ describe("settings", () => {
       expect(run.sandbox).toMatchObject({ agent: "claude", args: [], inject: true, mcp: true });
       expect(run.command).toBe("claude");
       // The agent's toggle off: Orangery still comes along, the agent isn't connected.
-      expect(sessionProfile({ ...claude, sandbox: "sbx", mcp: false }).sandbox).toMatchObject({ inject: true, mcp: false });
+      expect(sessionProfile({ ...claude, sandbox: "sbx", mcp: false }).sandbox).toMatchObject({
+        inject: true,
+        mcp: false,
+      });
       // The server off: nothing of Orangery goes in.
-      expect(sessionProfile({ ...claude, sandbox: "sbx" }, { mcp: false }).sandbox).toMatchObject({ inject: false, mcp: false });
+      expect(sessionProfile({ ...claude, sandbox: "sbx" }, { mcp: false }).sandbox).toMatchObject({
+        inject: false,
+        mcp: false,
+      });
       // A plain shell gets the editor and CLI, no agent to connect.
       const shell = BUILTIN_PROFILES.find((b) => b.id === "shell")!;
-      expect(sessionProfile({ ...shell, sandbox: "sbx" }).sandbox).toMatchObject({ agent: "shell", inject: true, mcp: false });
+      expect(sessionProfile({ ...shell, sandbox: "sbx" }).sandbox).toMatchObject({
+        agent: "shell",
+        inject: true,
+        mcp: false,
+      });
       expect(sessionProfile(claude).sandbox).toBeUndefined();
       expect(sessionProfile(claude).command).toBe(CLAUDE_RUN);
     });
@@ -529,9 +585,9 @@ describe("settings", () => {
         { path: "C:\\work\\x", write: false },
       ]);
       const claude = { ...BUILTIN_PROFILES.find((b) => b.id === "claude")!, sandbox: "sbx" as const };
-      expect(sessionProfile({ ...claude, sandboxMounts: [{ path: "/data/docs", write: false }] }).sandbox?.mounts).toEqual([
-        { path: "/data/docs", write: false },
-      ]);
+      expect(
+        sessionProfile({ ...claude, sandboxMounts: [{ path: "/data/docs", write: false }] }).sandbox?.mounts,
+      ).toEqual([{ path: "/data/docs", write: false }]);
     });
 
     it("keeps valid AWS settings and drops bad ones", () => {
@@ -553,8 +609,12 @@ describe("settings", () => {
       }
       expect(sessionProfile(shell, { requireSandbox: true }).sandbox).toBeUndefined();
       // A custom profile that starts an agent counts too.
-      expect(sessionProfile(p("claude --model x", "", { sandbox: "host", id: "mine" }), { requireSandbox: true }).sandbox).toBeDefined();
-      expect(sessionProfile(p("npm run dev", "", { sandbox: "host", id: "dev" }), { requireSandbox: true }).sandbox).toBeUndefined();
+      expect(
+        sessionProfile(p("claude --model x", "", { sandbox: "host", id: "mine" }), { requireSandbox: true }).sandbox,
+      ).toBeDefined();
+      expect(
+        sessionProfile(p("npm run dev", "", { sandbox: "host", id: "dev" }), { requireSandbox: true }).sandbox,
+      ).toBeUndefined();
     });
 
     it("mcp: false leaves the MCP flags off even where the toggle is on", () => {
@@ -562,20 +622,52 @@ describe("settings", () => {
       expect(sessionProfile(claude, { mcp: false }).command).toBe(`claude ${HOOK} --session-id "$ORANGERY_TAB_ID"`);
     });
 
-    it.each(["api.anthropic.com", "*.npmjs.org", "192.168.1.10", "192.168.1.10:1234", "localhost", "[::1]", "[::1]:8080"])(
-      "accepts the host %j",
-      (h) => expect(validHost(h)).toBe(true),
-    );
+    it.each([
+      "api.anthropic.com",
+      "*.npmjs.org",
+      "192.168.1.10",
+      "192.168.1.10:1234",
+      "localhost",
+      "[::1]",
+      "[::1]:8080",
+    ])("accepts the host %j", (h) => expect(validHost(h)).toBe(true));
 
-    it.each(["", "-rm", "--all", "a b", "a;b", "$(x)", "a/b", ".x", "x.", "a..b", "*", "*.", "x:", "x:abc", "x:123456", "[]", "[zz]", "[::1", "::1", "a:1:2", "*.*.x"])(
-      "refuses the host %j (same rules as Rust)",
-      (h) => expect(validHost(h)).toBe(false),
-    );
+    it.each([
+      "",
+      "-rm",
+      "--all",
+      "a b",
+      "a;b",
+      "$(x)",
+      "a/b",
+      ".x",
+      "x.",
+      "a..b",
+      "*",
+      "*.",
+      "x:",
+      "x:abc",
+      "x:123456",
+      "[]",
+      "[zz]",
+      "[::1",
+      "::1",
+      "a:1:2",
+      "*.*.x",
+    ])("refuses the host %j (same rules as Rust)", (h) => expect(validHost(h)).toBe(false));
 
     it("keeps valid, distinct saved hosts and the sandbox choice", () => {
       const s = normalize({
         profiles: [
-          { id: "claude", name: "Claude", command: "claude", resume: "claude --resume", sandbox: "sbx", sandboxAllow: ["a.com", "a.com", "--x", 3], sandboxDeny: "nope" },
+          {
+            id: "claude",
+            name: "Claude",
+            command: "claude",
+            resume: "claude --resume",
+            sandbox: "sbx",
+            sandboxAllow: ["a.com", "a.com", "--x", 3],
+            sandboxDeny: "nope",
+          },
           { id: "x", name: "X", command: "x", sandbox: "vm" },
         ],
       });
@@ -585,8 +677,14 @@ describe("settings", () => {
 
     it("loads requireSandbox (off by default) and mcpServer (on by default)", () => {
       expect(normalize({})).toMatchObject({ requireSandbox: false, mcpServer: true });
-      expect(normalize({ requireSandbox: true, mcpServer: false })).toMatchObject({ requireSandbox: true, mcpServer: false });
-      expect(normalize({ requireSandbox: "yes", mcpServer: 0 })).toMatchObject({ requireSandbox: false, mcpServer: true });
+      expect(normalize({ requireSandbox: true, mcpServer: false })).toMatchObject({
+        requireSandbox: true,
+        mcpServer: false,
+      });
+      expect(normalize({ requireSandbox: "yes", mcpServer: 0 })).toMatchObject({
+        requireSandbox: false,
+        mcpServer: true,
+      });
     });
   });
 });

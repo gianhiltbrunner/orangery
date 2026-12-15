@@ -38,11 +38,13 @@
     onfocus={show}
     onblur={() => (open = false)}
     onclick={(e) => (e.preventDefault(), open ? (open = false) : show())}
-    onkeydown={(e) => e.key === "Escape" && open && (e.stopPropagation(), (open = false))}>i</button
+    onkeydown={(e) => e.key === "Escape" && open && (e.stopPropagation(), (open = false))}
   >
-  <span role="tooltip" {id} class:open style:left="{pos.left}px" style:top="{pos.top}px" style:max-width="{WIDTH}px"
-    >{@render children()}</span
-  >
+    i
+  </button>
+  <span role="tooltip" {id} class:open style:left="{pos.left}px" style:top="{pos.top}px" style:max-width="{WIDTH}px">
+    {@render children()}
+  </span>
 </span>
 
 <style>

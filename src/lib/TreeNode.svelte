@@ -4,7 +4,9 @@
   import { git, statusLetter } from "./git-status.svelte";
   import { isInside, type Reveal } from "./reveal.svelte";
   import { listDir, type Entry } from "./ipc";
+  import { fitLimit, tree, TREE_PAGE } from "./tree-state.svelte";
   import TreeNode from "./TreeNode.svelte";
+  import ShowMore from "./TreeShowMore.svelte";
 
   let {
     entry,
@@ -25,19 +27,51 @@
   let row: HTMLButtonElement;
 
   let open = $state(false);
-  let children = $state<Entry[] | null>(null);
+  // Replaced whole on every listing: no deep proxy over thousands of entries.
+  let children = $state.raw<Entry[] | null>(null);
+  /** Children rendered: big folders mount in pages. */
+  let limit = $state(TREE_PAGE);
   const status = $derived(entry.isDir ? null : git.status(entry.path));
   const hasChanges = $derived(entry.isDir && git.dirs.has(entry.path));
   let error = $state<string | null>(null);
 
+  /** Bumped per listing, so a slower earlier one can't overwrite a newer one. */
+  let loads = 0;
   async function load() {
+    const n = ++loads;
     try {
-      children = await listDir(entry.path);
+      const list = await listDir(entry.path);
+      if (n !== loads) return;
+      children = list;
       error = null;
     } catch (e) {
+      if (n !== loads) return;
       error = String(e);
     }
   }
+
+  // Counted while expanded, for the Collapse all button.
+  $effect(() => {
+    if (!open) return;
+    untrack(() => tree.expanded++);
+    return () => untrack(() => tree.expanded--);
+  });
+
+  // Collapse all: close on every new generation (not on mount).
+  let generation = untrack(() => tree.generation);
+  $effect(() => {
+    const g = tree.generation;
+    if (g === generation) return;
+    generation = g;
+    untrack(() => (open = false));
+  });
+
+  // A revealed file beyond the rendered page: render up to it.
+  $effect(() => {
+    reveal.tick;
+    const list = children;
+    if (list) untrack(() => (limit = fitLimit(list, limit, reveal.path)));
+  });
 
   function toggle() {
     if (!entry.isDir) return onselect(entry.path);
@@ -72,7 +106,10 @@
     if (!changes.dirs.has(entry.path)) return;
     untrack(() => {
       if (open) load();
-      else children = null;
+      else {
+        loads++; // a listing still in flight is outdated too
+        children = null;
+      }
     });
   });
 </script>
@@ -88,10 +125,19 @@
 >
   <span class="twisty" class:open>
     {#if entry.isDir}
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M6 4l4 4-4 4"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
     {/if}
   </span>
-  <span class="name {status ?? ""}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
+  <span class="name {status ?? ''}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
   {#if status}
     <span class="git {status}" title={status}>{statusLetter[status]}</span>
   {:else if hasChanges}
@@ -102,9 +148,12 @@
   {#if error}
     <div class="note" style:padding-left="{24 + (depth + 1) * 14}px">{error}</div>
   {:else if children}
-    {#each children as child (child.path)}
+    {#each children.length > limit ? children.slice(0, limit) : children as child (child.path)}
       <TreeNode entry={child} depth={depth + 1} {selected} {changes} {reveal} {onselect} />
     {/each}
+    {#if children.length > limit}
+      <ShowMore hidden={children.length - limit} depth={depth + 1} onclick={() => (limit += TREE_PAGE)} />
+    {/if}
   {/if}
 {/if}
 

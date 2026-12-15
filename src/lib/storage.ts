@@ -12,5 +12,7 @@ export function save(key: string, value: unknown) {
   try {
     if (value === null || value === undefined) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
+  } catch {
+    // Storage full or unavailable: the value just isn't remembered.
+  }
 }

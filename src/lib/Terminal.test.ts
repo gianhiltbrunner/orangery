@@ -13,6 +13,9 @@ const xterm = vi.hoisted(() => {
     cols = 80;
     rows = 24;
     written: string[] = [];
+    /** Callbacks of writes xterm hasn't "parsed" yet; `parsed()` runs them. */
+    pending: (() => void)[] = [];
+    modes = { bracketedPasteMode: false };
     focused = 0;
     disposed = false;
     data?: (d: string) => void;
@@ -25,11 +28,27 @@ const xterm = vi.hoisted(() => {
       this.options = { ...options };
       FakeTerminal.all.push(this);
     }
-    loadAddon() {}
+    addons: unknown[] = [];
+    refreshed: [number, number][] = [];
+    loadAddon(a: unknown) {
+      this.addons.push(a);
+    }
+    refresh(start: number, end: number) {
+      this.refreshed.push([start, end]);
+    }
     open() {}
     attachCustomKeyEventHandler() {}
-    write(s: string | Uint8Array) {
+    write(s: string | Uint8Array, cb?: () => void) {
       this.written.push(typeof s === "string" ? s : new TextDecoder().decode(s));
+      if (cb) this.pending.push(cb);
+    }
+    parsed() {
+      for (const cb of this.pending.splice(0)) cb();
+    }
+    /** xterm resizing itself (e.g. on fit). */
+    resizeTo(cols: number, rows: number) {
+      [this.cols, this.rows] = [cols, rows];
+      this.resize?.({ cols, rows });
     }
     focus() {
       this.focused++;
@@ -56,7 +75,24 @@ const xterm = vi.hoisted(() => {
       fits.count++;
     }
   }
-  return { FakeTerminal, FakeFit, fits, webLinks: [] as unknown[][] };
+  /** The WebGL renderer: one per load; tests can lose its context or make it fail. */
+  class FakeWebgl {
+    static all: FakeWebgl[] = [];
+    static fail = false;
+    disposed = false;
+    lost?: () => void;
+    constructor() {
+      if (FakeWebgl.fail) throw new Error("no WebGL");
+      FakeWebgl.all.push(this);
+    }
+    onContextLoss(f: () => void) {
+      this.lost = f;
+    }
+    dispose() {
+      this.disposed = true;
+    }
+  }
+  return { FakeTerminal, FakeFit, FakeWebgl, fits, webLinks: [] as unknown[][] };
 });
 
 const ipc = vi.hoisted(() => ({
@@ -67,6 +103,8 @@ const ipc = vi.hoisted(() => ({
 
 const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>(), unlistened: 0 }));
 
+const observers = vi.hoisted(() => ({ callbacks: [] as (() => void)[] }));
+
 vi.mock("@xterm/xterm", () => ({ Terminal: xterm.FakeTerminal }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: xterm.FakeFit }));
 vi.mock("@xterm/addon-web-links", () => ({
@@ -76,15 +114,12 @@ vi.mock("@xterm/addon-web-links", () => ({
     }
   },
 }));
-vi.mock("@xterm/addon-webgl", () => ({
-  WebglAddon: class {
-    onContextLoss() {}
-  },
-}));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: xterm.FakeWebgl }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (name: string, f: (e: { payload: unknown }) => void) => {
     events.handlers.set(name, f);
+    ipc.calls.push(["listen", name]);
     return Promise.resolve(() => events.unlistened++);
   },
 }));
@@ -106,6 +141,7 @@ vi.mock("./ipc", () => ({
   ptyWrite: (id: number, data: string) => ipc.calls.push(["write", id, data]),
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
+  ptyAck: (id: number, bytes: number) => ipc.calls.push(["ack", id, bytes]),
   sandboxPrepare: () => Promise.resolve(),
   openLink: (url: string) => {
     ipc.calls.push(["open-link", url]);
@@ -124,6 +160,8 @@ const nord = themeById("nord")!.terminal;
 beforeEach(() => {
   xterm.FakeTerminal.all.length = 0;
   xterm.fits.count = 0;
+  xterm.FakeWebgl.all.length = 0;
+  xterm.FakeWebgl.fail = false;
   ipc.calls.length = 0;
   ipc.spawn.result = Promise.resolve(7);
   events.handlers.clear();
@@ -132,13 +170,27 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(f: () => void) {
+        observers.callbacks.push(f);
+      }
       observe() {}
       disconnect() {}
     },
   );
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  observers.callbacks.length = 0;
+});
+
+/** The terminal's box resizes (the observer's frame runs at once); it has a size. */
+function boxResized() {
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (f(0), 1));
+  Object.defineProperty(document.querySelector(".terminal")!, "clientWidth", { configurable: true, value: 640 });
+  for (const f of observers.callbacks) f();
+}
 
 type Props = {
   active?: boolean;
@@ -182,7 +234,12 @@ describe("Terminal colours", () => {
   it("opens clicked links (OSC 8 and plain addresses) in the browser, showing the address on hover", async () => {
     xterm.webLinks.length = 0;
     const { term } = await setup({ theme: nord });
-    type Handler = { activate: (e: MouseEvent, u: string) => void; hover: (e: MouseEvent, u: string) => void; leave: () => void; allowNonHttpProtocols: boolean };
+    type Handler = {
+      activate: (e: MouseEvent, u: string) => void;
+      hover: (e: MouseEvent, u: string) => void;
+      leave: () => void;
+      allowNonHttpProtocols: boolean;
+    };
     const handler = term.options.linkHandler as Handler;
     expect(handler.allowNonHttpProtocols).toBe(false);
     const host = document.querySelector<HTMLElement>(".terminal")!;
@@ -238,12 +295,34 @@ describe("Terminal colours", () => {
     expect(term.options.fontSize).toBe(16);
   });
 
-  it("focuses and refits when it becomes the active tab", async () => {
+  it("focuses when it becomes the active tab, refitting only if its box resized while hidden", async () => {
     const { term, set } = await hosted({ active: false, theme: light, fontSize: 13 });
     const [focused, fits] = [term.focused, xterm.fits.count];
     await set({ active: true });
     expect(term.focused).toBe(focused + 1);
+    expect(xterm.fits.count).toBe(fits);
+    await set({ active: false });
+    boxResized();
+    boxResized();
+    // Hidden: no refit on every frame of a window drag.
+    expect(xterm.fits.count).toBe(fits);
+    await set({ active: true });
     expect(xterm.fits.count).toBe(fits + 1);
+    await set({ active: false });
+    await set({ active: true });
+    expect(xterm.fits.count).toBe(fits + 1);
+  });
+
+  it("refits right away when the active tab's box resizes", async () => {
+    await hosted({ active: true, theme: light, fontSize: 13 });
+    const fits = xterm.fits.count;
+    boxResized();
+    expect(xterm.fits.count).toBe(fits + 1);
+  });
+
+  it("keeps 5000 lines of scrollback", async () => {
+    const { term } = await setup();
+    expect(term.options.scrollback).toBe(5_000);
   });
 });
 
@@ -251,7 +330,7 @@ describe("Terminal session", () => {
   it("spawns a pty in its folder at its size and types the command", async () => {
     await setup({ command: "claude" });
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["write", 7, "claude\r"]));
-    expect(ipc.calls[0]).toEqual(["spawn", 1, TAB, "/r", 80, 24]);
+    expect(ipc.calls.find((c) => c[0] === "spawn")).toEqual(["spawn", 1, TAB, "/r", 80, 24]);
     expect(ipc.calls).toContainEqual(["resize", 7, 80, 24]);
   });
 
@@ -271,15 +350,79 @@ describe("Terminal session", () => {
   it("sends keystrokes and resizes to the pty", async () => {
     const { term } = await setup();
     term.data!("ls\r");
-    term.resize!({ cols: 100, rows: 30 });
+    term.resizeTo(100, 30);
     expect(ipc.calls).toContainEqual(["write", 7, "ls\r"]);
-    expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]);
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]));
+  });
+
+  it("gives the pty only the final size of a resize storm", async () => {
+    const { term } = await setup();
+    vi.useFakeTimers();
+    const resizes = () => ipc.calls.filter((c) => c[0] === "resize");
+    const before = resizes().length;
+    for (let cols = 81; cols <= 100; cols++) {
+      term.resizeTo(cols, 30);
+      vi.advanceTimersByTime(16);
+    }
+    expect(resizes()).toHaveLength(before);
+    vi.advanceTimersByTime(100);
+    expect(resizes().slice(before)).toEqual([["resize", 7, 100, 30]]);
+  });
+
+  it("acknowledges output once xterm has parsed it, in batches", async () => {
+    const { term } = await setup();
+    vi.useFakeTimers();
+    const acks = () => ipc.calls.filter((c) => c[0] === "ack");
+    ipc.onData!(new Uint8Array(100));
+    ipc.onData!(new Uint8Array(50));
+    vi.advanceTimersByTime(50);
+    expect(acks()).toEqual([]);
+    term.parsed();
+    expect(acks()).toEqual([]);
+    vi.advanceTimersByTime(16);
+    expect(acks()).toEqual([["ack", 7, 150]]);
+    // A lot at once is acknowledged right away.
+    ipc.onData!(new Uint8Array(300 * 1024));
+    term.parsed();
+    expect(acks()).toEqual([
+      ["ack", 7, 150],
+      ["ack", 7, 300 * 1024],
+    ]);
+  });
+
+  it("acknowledges output of a hidden tab too", async () => {
+    const { term } = await setup({ active: false });
+    ipc.onData!(new Uint8Array(10));
+    term.parsed();
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["ack", 7, 10]));
+  });
+
+  it("acknowledges output from before the spawn resolved to the new pty", async () => {
+    let resolve!: (id: number) => void;
+    ipc.spawn.result = new Promise((r) => (resolve = r));
+    render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null });
+    await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "spawn")).toBe(true));
+    ipc.onData!(new Uint8Array(42));
+    xterm.FakeTerminal.all[0].parsed();
+    resolve(4);
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["ack", 4, 42]));
+  });
+
+  it("drops unacknowledged output of a pty that's gone", async () => {
+    const { term } = await setup();
+    ipc.onData!(new Uint8Array(10));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    term.parsed();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(ipc.calls.filter((c) => c[0] === "ack")).toEqual([]);
   });
 
   it("reports a failed spawn in the terminal", async () => {
     ipc.spawn.result = Promise.reject("no shell");
     render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null });
-    await vi.waitFor(() => expect(xterm.FakeTerminal.all[0]?.written.join("")).toContain("Failed to start shell: no shell"));
+    await vi.waitFor(() =>
+      expect(xterm.FakeTerminal.all[0]?.written.join("")).toContain("Failed to start shell: no shell"),
+    );
   });
 
   it("turns the bell, OSC notifications and title changes into callbacks", async () => {
@@ -320,6 +463,38 @@ describe("Terminal session", () => {
     expect(ipc.calls.filter((c) => c[0] === "sandbox-args")).toHaveLength(1);
   });
 
+  it("listens for exits before spawning, and handles one that beats the spawn", async () => {
+    let resolve!: (id: number) => void;
+    ipc.spawn.result = new Promise((r) => (resolve = r));
+    const onexit = vi.fn();
+    render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null, onexit });
+    await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "spawn")).toBe(true));
+    const order = ipc.calls.map((c) => c[0]);
+    expect(order.indexOf("listen")).toBeLessThan(order.indexOf("spawn"));
+    events.handlers.get("pty-exit")!({ payload: 3 });
+    events.handlers.get("pty-exit")!({ payload: 5 });
+    expect(onexit).not.toHaveBeenCalled();
+    resolve(5);
+    await vi.waitFor(() => expect(onexit).toHaveBeenCalledOnce());
+    expect(xterm.FakeTerminal.all[0].written.join("")).toContain("[process exited]");
+    expect(ipc.calls).not.toContainEqual(["resize", 5, 80, 24]);
+  });
+
+  it("types nothing while a sandbox's fresh start is spawning, then into the new pty", async () => {
+    const sandbox = { agent: "codex", args: ["resume", "--last"], fresh: [] };
+    const { component } = await setup({ sandbox });
+    let resolve!: (id: number) => void;
+    ipc.spawn.result = new Promise((r) => (resolve = r));
+    ipc.onData!(new TextEncoder().encode("No conversation found to continue\r\n"));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["sandbox-args", []]));
+    expect(component.type("@a.ts ")).toBe(false);
+    resolve(8);
+    await vi.waitFor(() => expect(component.type("@a.ts ")).toBe(true));
+    expect(ipc.calls).toContainEqual(["write", 8, "@a.ts "]);
+    expect(ipc.calls.filter((c) => c[0] === "write" && c[1] === 7)).toEqual([]);
+  });
+
   it("reports its own pty's exit only", async () => {
     const onexit = vi.fn();
     const { term } = await setup({ onexit });
@@ -338,6 +513,15 @@ describe("Terminal session", () => {
     expect(term.focused).toBe(focused + 1);
   });
 
+  it("types file names without control characters, as a paste when the program wants one", async () => {
+    const { component, term } = await setup();
+    component.type("@a\r\nrm -rf ~\x1b[201~\r.ts ");
+    expect(ipc.calls).toContainEqual(["write", 7, "@arm -rf ~[201~.ts "]);
+    term.modes.bracketedPasteMode = true;
+    component.type("@b\n.ts ");
+    expect(ipc.calls).toContainEqual(["write", 7, "\x1b[200~@b.ts \x1b[201~"]);
+  });
+
   it("kills the pty and disposes xterm when unmounted", async () => {
     const { term, unmount } = await setup();
     unmount();
@@ -349,10 +533,99 @@ describe("Terminal session", () => {
   it("kills a pty that finishes spawning after the terminal is gone", async () => {
     let resolve!: (id: number) => void;
     ipc.spawn.result = new Promise((r) => (resolve = r));
-    const { unmount } = render(Terminal, { active: true, theme: light, fontSize: 13, session: 1, tabId: TAB, cwd: null });
-    await vi.waitFor(() => expect(ipc.calls[0]?.[0]).toBe("spawn"));
+    const { unmount } = render(Terminal, {
+      active: true,
+      theme: light,
+      fontSize: 13,
+      session: 1,
+      tabId: TAB,
+      cwd: null,
+    });
+    await vi.waitFor(() => expect(ipc.calls.some((c) => c[0] === "spawn")).toBe(true));
     unmount();
     resolve(5);
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["kill", 5]));
+  });
+});
+
+describe("Terminal rendering", () => {
+  /** The WebGL addons not yet disposed. */
+  const live = () => xterm.FakeWebgl.all.filter((w) => !w.disposed);
+
+  it("loads WebGL for the active terminal only", async () => {
+    const { term } = await setup({ active: true });
+    expect(live()).toHaveLength(1);
+    expect(term.addons).toContain(live()[0]);
+  });
+
+  it("starts a hidden terminal on the DOM renderer", async () => {
+    await setup({ active: false });
+    expect(xterm.FakeWebgl.all).toEqual([]);
+  });
+
+  it("drops WebGL when hidden and loads it again when shown, redrawing", async () => {
+    const { term, set } = await hosted({ active: true, theme: light, fontSize: 13 });
+    const first = live()[0];
+    await set({ active: false });
+    expect(first.disposed).toBe(true);
+    expect(live()).toEqual([]);
+    const refreshed = term.refreshed.length;
+    await set({ active: true });
+    expect(live()).toHaveLength(1);
+    expect(live()[0]).not.toBe(first);
+    expect(term.refreshed.slice(refreshed)).toEqual([[0, term.rows - 1]]);
+  });
+
+  it("disposes WebGL with the terminal", async () => {
+    const { unmount } = await setup({ active: true });
+    const webgl = live()[0];
+    unmount();
+    expect(webgl.disposed).toBe(true);
+  });
+
+  it("retries once after a lost context, then stays on the DOM renderer", async () => {
+    const { set } = await hosted({ active: true, theme: light, fontSize: 13 });
+    live()[0].lost!();
+    expect(live()).toEqual([]);
+    // Not right away: on the next activation.
+    await set({ active: false });
+    await set({ active: true });
+    expect(live()).toHaveLength(1);
+    // Lost again on the retry: no more tries.
+    live()[0].lost!();
+    await set({ active: false });
+    await set({ active: true });
+    expect(live()).toEqual([]);
+    expect(xterm.FakeWebgl.all).toHaveLength(2);
+  });
+
+  it("keeps the DOM renderer where WebGL is unavailable", async () => {
+    xterm.FakeWebgl.fail = true;
+    const { term, set } = await hosted({ active: true, theme: light, fontSize: 13 });
+    xterm.FakeWebgl.fail = false;
+    await set({ active: false });
+    await set({ active: true });
+    expect(xterm.FakeWebgl.all).toEqual([]);
+    expect(term.focused).toBeGreaterThan(0);
+  });
+
+  it("keeps a hidden terminal running: output, notifications, bell, titles and acks", async () => {
+    const onoutput = vi.fn();
+    const onsignal = vi.fn();
+    const ontitle = vi.fn();
+    const { term } = await setup({ active: false, onoutput, onsignal, ontitle });
+    expect(xterm.FakeWebgl.all).toEqual([]);
+    ipc.onData!(new TextEncoder().encode("working\x1b]9;Build done\x07"));
+    expect(term.written.join("")).toContain("working");
+    expect(onoutput).toHaveBeenCalledOnce();
+    // xterm parses the hidden terminal's output like any other.
+    expect(term.osc.get(9)!("Build done")).toBe(true);
+    expect(onsignal).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "notify", message: "Build done" }));
+    term.bell!();
+    expect(onsignal).toHaveBeenLastCalledWith({ kind: "notify", message: "" });
+    term.title!("claude: done");
+    expect(ontitle).toHaveBeenCalledWith("claude: done");
+    term.parsed();
+    await vi.waitFor(() => expect(ipc.calls.filter((c) => c[0] === "ack")).toEqual([["ack", 7, 22]]));
   });
 });

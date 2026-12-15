@@ -49,12 +49,7 @@ describe("Workspaces", () => {
       store.notify(b.key, "", 0);
     });
     await fireEvent.click(button());
-    expect(items()).toEqual([
-      "app no sessions",
-      "api 3 sessions · 1 working · 1 needs you",
-      "old",
-      "Open folder…",
-    ]);
+    expect(items()).toEqual(["app no sessions", "api 3 sessions · 1 working · 1 needs you", "old", "Open folder…"]);
     const menu = screen.getByRole("menu");
     expect(within(menu).getByTitle("/w/app").classList.contains("on")).toBe(true);
     const dot = within(menu).getByTitle("/w/api").querySelector(".dot")!;

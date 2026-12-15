@@ -78,7 +78,9 @@ describe("Settings", () => {
 
     it("reports nothing when only settings or existing profiles changed", async () => {
       const s = new Settings();
-      const profiles = s.snapshot().profiles.map((p) => (p.id === "codex" ? { ...p, enabled: true, command: "codex -x" } : p));
+      const profiles = s
+        .snapshot()
+        .profiles.map((p) => (p.id === "codex" ? { ...p, enabled: true, command: "codex -x" } : p));
       file({ ...s.snapshot(), profiles, notifications: false });
       expect(await s.reload()).toEqual([]);
       expect(s.profile("codex")).toMatchObject({ enabled: true, command: "codex -x" });
@@ -180,7 +182,7 @@ describe("Settings", () => {
       throw "disk full";
     });
     const s = new Settings();
-    await expect(s.save({ ...s.snapshot(), theme: "dark" })).rejects.toBe("disk full");
+    await expect(s.save({ ...s.snapshot(), theme: "dark" })).rejects.toThrow("disk full");
     expect(s.theme).toBe("system");
   });
 
@@ -221,7 +223,9 @@ describe("built-in commands", () => {
     const { BUILTIN_PROFILES, sessionProfile } = await import("./settings.svelte");
     const byId = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, sessionProfile(p)]));
     const hook = '--settings "$env:ORANGERY_CLAUDE_SETTINGS"';
-    expect(byId.claude.command).toBe(`claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --session-id "$env:ORANGERY_TAB_ID"`);
+    expect(byId.claude.command).toBe(
+      `claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --session-id "$env:ORANGERY_TAB_ID"`,
+    );
     expect(byId.claude.resume).toBe(
       `claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --resume "$env:ORANGERY_CLAUDE_SESSION"; if (-not $?) { claude --mcp-config "$env:ORANGERY_MCP_CONFIG" ${hook} --session-id "$env:ORANGERY_TAB_ID" }`,
     );
@@ -229,8 +233,22 @@ describe("built-in commands", () => {
     expect(byId.codex.resume).toMatch(/ resume --last; if \(-not \$\?\) \{ codex .*\}$/);
     // Saved Windows profiles with the flags in their commands move them into the toggle.
     const { normalize } = await import("./settings.svelte");
-    const saved = normalize({ profiles: [{ id: "opencode", name: "opencode", command: byId.opencode.command, resume: byId.opencode.resume, enabled: true }] });
-    expect(saved.profiles[0]).toMatchObject({ command: "opencode", resume: "opencode --continue; if (-not $?) { opencode }", mcp: true });
+    const saved = normalize({
+      profiles: [
+        {
+          id: "opencode",
+          name: "opencode",
+          command: byId.opencode.command,
+          resume: byId.opencode.resume,
+          enabled: true,
+        },
+      ],
+    });
+    expect(saved.profiles[0]).toMatchObject({
+      command: "opencode",
+      resume: "opencode --continue; if (-not $?) { opencode }",
+      mcp: true,
+    });
     expect(byId.opencode.command).toBe("$env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode");
     expect(byId.opencode.resume).toBe(
       "$env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode --continue; if (-not $?) { $env:OPENCODE_CONFIG_CONTENT=$env:ORANGERY_OPENCODE_CONFIG; opencode }",

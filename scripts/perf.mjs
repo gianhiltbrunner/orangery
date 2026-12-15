@@ -54,7 +54,8 @@ function makeFixture() {
   fs.writeFileSync(path.join(fixture, "medium.ts"), code("medium.ts", 40));
   fs.writeFileSync(path.join(fixture, "big.ts"), code("big.ts", 290));
   let rs = "// lib.rs\nuse std::path::Path;\n\n";
-  while (rs.length < 20 * 1024) rs += "pub fn list(dir: &Path) -> std::io::Result<Vec<String>> {\n    Ok(vec![dir.display().to_string()])\n}\n\n";
+  while (rs.length < 20 * 1024)
+    rs += "pub fn list(dir: &Path) -> std::io::Result<Vec<String>> {\n    Ok(vec![dir.display().to_string()])\n}\n\n";
   fs.writeFileSync(path.join(fixture, "lib.rs"), rs);
   let md = "# notes.md\n\nSome *Markdown* with a [link](small.ts).\n\n";
   for (let i = 0; md.length < 30 * 1024; i++) {
@@ -62,14 +63,20 @@ function makeFixture() {
   }
   fs.writeFileSync(path.join(fixture, "notes.md"), md);
   const line = "2026-12-13T10:00:00Z INFO request handled path=/api/items status=200 took=12ms\n";
-  fs.writeFileSync(path.join(fixture, "huge.log"), "huge.log\n" + line.repeat(Math.ceil((5 * 1024 * 1024) / line.length)));
+  fs.writeFileSync(
+    path.join(fixture, "huge.log"),
+    "huge.log\n" + line.repeat(Math.ceil((5 * 1024 * 1024) / line.length)),
+  );
   // Build-log style output with colors, ~10 MB.
   const colored = "\x1b[32m   Compiling\x1b[0m some-crate v1.2.3 (/path/to/some/crate) \x1b[2m[build]\x1b[0m\n";
   fs.writeFileSync(path.join(fixture, "stream.log"), colored.repeat(Math.ceil((10 * 1024 * 1024) / colored.length)));
   // A 1x1 PNG.
   fs.writeFileSync(
     path.join(fixture, "image.png"),
-    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    ),
   );
   fs.writeFileSync(path.join(fixture, ".gitignore"), "target/\nnode_modules/\n");
   for (let i = 0; i < files; i++) {
@@ -84,10 +91,14 @@ function makeFixture() {
     fs.writeFileSync(path.join(dir, `m${i}.js`), "module.exports = 1;\n");
   }
   const git = (...a) =>
-    execFileSync("git", ["-c", "user.name=perf", "-c", "user.email=perf@example.invalid", "-c", "commit.gpgsign=false", ...a], {
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    execFileSync(
+      "git",
+      ["-c", "user.name=perf", "-c", "user.email=perf@example.invalid", "-c", "commit.gpgsign=false", ...a],
+      {
+        cwd: fixture,
+        stdio: "ignore",
+      },
+    );
   git("init", "-q");
   git("add", "-A");
   git("commit", "-q", "-m", "fixture");
@@ -116,7 +127,7 @@ function writeConfig(dir) {
 /** pid → { cpuMs, rssKb } for WebKit helper processes and `extra` pids. */
 function sample(pids) {
   if (!pids.length) return {};
-  let out = "";
+  let out;
   try {
     out = execFileSync("ps", ["-o", "pid=,time=,rss=,comm=", "-p", pids.join(",")], { encoding: "utf8" });
   } catch (e) {
@@ -213,7 +224,9 @@ function startupRow({ spawnAt, report }) {
 async function main() {
   if (!fs.existsSync(bin)) throw new Error(`no binary at ${bin}; run \`npm run tauri build -- --no-bundle\``);
   makeFixture();
-  console.log(`orangery perf: ${scenario} x${runs}, shell ${shell}, fixture ${fixture}${files ? ` (+${files} files)` : ""}${ignored ? ` (+${ignored} ignored)` : ""}`);
+  console.log(
+    `orangery perf: ${scenario} x${runs}, shell ${shell}, fixture ${fixture}${files ? ` (+${files} files)` : ""}${ignored ? ` (+${ignored} ignored)` : ""}`,
+  );
   const results = [];
   for (let i = 0; i < runs; i++) {
     const r = await runOnce(i);
@@ -226,7 +239,9 @@ async function main() {
   const rows = results.map(startupRow);
   console.log("\nstartup, ms after spawn (median of runs; each run listed)");
   for (const k of Object.keys(rows[0])) {
-    console.log(`  ${k.padEnd(18)} ${fmt(median(rows.map((r) => r[k])))}   [${rows.map((r) => r[k].toFixed(0)).join(", ")}]`);
+    console.log(
+      `  ${k.padEnd(18)} ${fmt(median(rows.map((r) => r[k])))}   [${rows.map((r) => r[k].toFixed(0)).join(", ")}]`,
+    );
   }
 
   if (scenario === "full") {
@@ -251,9 +266,13 @@ async function main() {
     const t = (sel) => median(fr.map((f) => sel(f.terminal ?? {})));
     console.log(`  echo (data arrives)       ${fmt(t((x) => x.echoMs?.median))} ms median`);
     console.log(`  echo (painted)            ${fmt(t((x) => x.echoPaintMs?.median))} ms median`);
-    console.log(`  10 MB stream parsed       ${fmt(t((x) => x.stream?.parsedMs))} ms (${fmt(t((x) => x.stream?.mbPerSec))} MB/s)`);
+    console.log(
+      `  10 MB stream parsed       ${fmt(t((x) => x.stream?.parsedMs))} ms (${fmt(t((x) => x.stream?.mbPerSec))} MB/s)`,
+    );
     console.log(`  10 MB stream batches      ${fmt(t((x) => x.stream?.batches))}`);
-    console.log(`  worst UI stall            ${fmt(t((x) => x.stream?.worstGapMs))} ms (p95 gap ${fmt(t((x) => x.stream?.p95GapMs))} ms, >50 ms: ${fmt(t((x) => x.stream?.gapsOver50ms))})`);
+    console.log(
+      `  worst UI stall            ${fmt(t((x) => x.stream?.worstGapMs))} ms (p95 gap ${fmt(t((x) => x.stream?.p95GapMs))} ms, >50 ms: ${fmt(t((x) => x.stream?.gapsOver50ms))})`,
+    );
   }
 
   if (scenario === "idle") {
@@ -271,21 +290,30 @@ async function main() {
       const oneEnd = r.samples.one_session_end;
       if (one && oneEnd) {
         const w = oneEnd.at - one.at;
-        console.log(`  1 tab: CPU ${(((total(oneEnd) - total(one)) / w) * 100).toFixed(2)}% of one core over ${(w / 1000).toFixed(1)} s`);
+        console.log(
+          `  1 tab: CPU ${(((total(oneEnd) - total(one)) / w) * 100).toFixed(2)}% of one core over ${(w / 1000).toFixed(1)} s`,
+        );
       }
       const rss = (s) => Object.values(s.usage).reduce((acc, u) => acc + u.rssKb, 0) / 1024;
       const app = (s) => s.usage[s.pids[0]]?.cpuMs ?? 0;
       console.log(
         `  CPU ${(((total(b) - total(a)) / wall) * 100).toFixed(2)}% of one core over ${(wall / 1000).toFixed(1)} s` +
-          ` (app process ${(((app(b) - app(a)) / wall) * 100).toFixed(2)}%, WebKit ${((((total(b) - app(b)) - (total(a) - app(a))) / wall) * 100).toFixed(2)}%)`,
+          ` (app process ${(((app(b) - app(a)) / wall) * 100).toFixed(2)}%, WebKit ${(((total(b) - app(b) - (total(a) - app(a))) / wall) * 100).toFixed(2)}%)`,
       );
       const byKind = (s) =>
         Object.values(s.usage).reduce((acc, u) => ((acc[u.kind] = (acc[u.kind] ?? 0) + u.rssKb / 1024), acc), {});
       if (one) {
         const [k1, k6] = [byKind(one), byKind(a)];
-        console.log(`  RSS by process, 1 → 6 tabs: ${Object.keys(k6).map((k) => `${k} ${(k1[k] ?? 0).toFixed(0)} → ${k6[k].toFixed(0)} MB`).join(", ")}`);
+        console.log(
+          `  RSS by process, 1 → 6 tabs: ${Object.keys(k6)
+            .map((k) => `${k} ${(k1[k] ?? 0).toFixed(0)} → ${k6[k].toFixed(0)} MB`)
+            .join(", ")}`,
+        );
       }
-      if (one) console.log(`  RSS 1 tab ${rss(one).toFixed(0)} MB → 6 tabs ${rss(a).toFixed(0)} MB (${((rss(a) - rss(one)) / 5).toFixed(1)} MB per extra tab)`);
+      if (one)
+        console.log(
+          `  RSS 1 tab ${rss(one).toFixed(0)} MB → 6 tabs ${rss(a).toFixed(0)} MB (${((rss(a) - rss(one)) / 5).toFixed(1)} MB per extra tab)`,
+        );
     }
   }
   fs.rmSync(work, { recursive: true, force: true });

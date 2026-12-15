@@ -79,7 +79,7 @@
               <td class="num"></td>
               <td class="text">@@ -{h.oldStart},{h.oldLines} +{h.newStart},{h.newLines} @@</td>
             </tr>
-            {#each h.lines as l}
+            {#each h.lines as l, i (i)}
               <tr class={l.kind}>
                 <td class="num">{l.old ?? ""}</td>
                 <td class="num">{l.new ?? ""}</td>
@@ -120,7 +120,12 @@
   .diff {
     border-collapse: collapse;
     min-width: 100%;
-    font: calc(12.5px * var(--ui-scale))/1.5 Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font:
+      calc(12.5px * var(--ui-scale))/1.5 Menlo,
+      "SF Mono",
+      Consolas,
+      "DejaVu Sans Mono",
+      monospace;
     tab-size: 4;
   }
   td {

@@ -1,24 +1,38 @@
 //! PTY sessions: spawn a login shell, stream its output to the UI in batches,
 //! forward keystrokes and resizes, and kill everything on exit.
+//!
+//! Nothing here blocks the caller: keystrokes go to a writer thread per
+//! session, and output flows back through a reader and a flush thread. The
+//! flush thread pauses once the UI is [`FLOW_HIGH`] bytes behind (see
+//! [`PtyManager::ack`]), which in turn stops the reader, so a flood of output
+//! ends up blocking the child in the kernel rather than piling up in memory.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 /// Flush at least this often while output is pending.
-pub const FLUSH_INTERVAL: Duration = Duration::from_millis(4);
+pub const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 /// Flush immediately once this much output is buffered.
 pub const FLUSH_BYTES: usize = 64 * 1024;
+/// Output the UI may be behind on (sent, not yet acknowledged) before the
+/// flush thread waits for it...
+pub const FLOW_HIGH: usize = 2 * 1024 * 1024;
+/// ...until it is back below this.
+pub const FLOW_LOW: usize = 512 * 1024;
+/// Reads (of up to 16 KB) queued between the reader and the flush thread.
+/// Bounded, so a paused flush thread stops the reader too.
+const READ_QUEUE: usize = 64;
 
 /// Coalesces PTY reads into larger chunks so the UI gets one message per
-/// ~4 ms or per 64 KB instead of one per read.
+/// ~8 ms or per 64 KB instead of one per read.
 pub struct Batcher {
     buf: Vec<u8>,
     max_bytes: usize,
@@ -72,8 +86,8 @@ pub fn run_batcher(rx: mpsc::Receiver<Vec<u8>>, mut batcher: Batcher, mut emit: 
         let out = match msg {
             Ok(chunk) => {
                 let now = Instant::now();
-                let quiet = batcher.deadline().is_none()
-                    && last_emit.is_none_or(|t| now.duration_since(t) >= batcher.interval);
+                let quiet =
+                    batcher.deadline().is_none() && last_emit.is_none_or(|t| now.duration_since(t) >= batcher.interval);
                 if quiet && !chunk.is_empty() { Some(chunk) } else { batcher.push(&chunk, now) }
             }
             Err(RecvTimeoutError::Timeout) => None,
@@ -84,7 +98,8 @@ pub fn run_batcher(rx: mpsc::Receiver<Vec<u8>>, mut batcher: Batcher, mut emit: 
                 return;
             }
         };
-        let out = out.or_else(|| batcher.deadline().is_some_and(|d| Instant::now() >= d).then(|| batcher.take()).flatten());
+        let out =
+            out.or_else(|| batcher.deadline().is_some_and(|d| Instant::now() >= d).then(|| batcher.take()).flatten());
         if let Some(out) = out {
             last_emit = Some(Instant::now());
             emit(out);
@@ -92,23 +107,75 @@ pub fn run_batcher(rx: mpsc::Receiver<Vec<u8>>, mut batcher: Batcher, mut emit: 
     }
 }
 
-/// Set by a running Claude Code for its own children. If the app was launched
-/// from inside a Claude session they would leak into ours and make `claude`
-/// think it is a sub-session. User config like `CLAUDE_CODE_USE_BEDROCK` stays.
-const INHERITED_SESSION_VARS: &[&str] = &[
-    "CLAUDECODE",
-    "CLAUDE_PID",
-    "CLAUDE_EFFORT",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-];
+/// Output sent to the UI but not yet acknowledged by it.
+pub struct Flow {
+    high: usize,
+    low: usize,
+    state: Mutex<FlowState>,
+    changed: Condvar,
+}
 
-/// The user's shell as an argv, started as a login shell so `claude` is on PATH.
+#[derive(Default)]
+struct FlowState {
+    unacked: usize,
+    /// The session ended: nobody waits any more.
+    closed: bool,
+}
+
+impl Flow {
+    pub fn new(high: usize, low: usize) -> Self {
+        Self { high, low, state: Mutex::default(), changed: Condvar::new() }
+    }
+
+    /// Counts `n` bytes as sent.
+    pub fn sent(&self, n: usize) {
+        self.state.lock().unwrap().unacked += n;
+    }
+
+    /// The UI has processed `n` bytes.
+    pub fn ack(&self, n: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.unacked = s.unacked.saturating_sub(n);
+        if s.unacked < self.low {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Wakes any waiter for good (kill or exit).
+    pub fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.changed.notify_all();
+    }
+
+    /// Once more than `high` bytes are unacknowledged, blocks until fewer
+    /// than `low` are (or the session is closed).
+    pub fn wait(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.unacked > self.high {
+            while s.unacked >= self.low && !s.closed {
+                s = self.changed.wait(s).unwrap();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn unacked(&self) -> usize {
+        self.state.lock().unwrap().unacked
+    }
+}
+
+/// [`run_batcher`] with flow control: each batch counts against `flow`, and
+/// the next one waits while the UI is too far behind.
+pub fn run_flow_batcher(rx: mpsc::Receiver<Vec<u8>>, batcher: Batcher, flow: &Flow, mut emit: impl FnMut(Vec<u8>)) {
+    run_batcher(rx, batcher, |b| {
+        let n = b.len();
+        emit(b);
+        flow.sent(n);
+        flow.wait();
+    });
+}
+
+/// The user's shell as an argv, started as a login shell so agents are on PATH.
 pub fn default_shell() -> Vec<String> {
     #[cfg(windows)]
     {
@@ -121,7 +188,7 @@ pub fn default_shell() -> Vec<String> {
     }
 }
 
-/// The command for `argv` in `cwd`: inherited Claude session vars removed,
+/// The command for `argv` in `cwd`: inherited agent session vars removed,
 /// then `env`, then the terminal's own variables.
 fn build_command(argv: &[String], cwd: &Path, env: &[(String, String)]) -> anyhow::Result<CommandBuilder> {
     let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("empty argv"))?;
@@ -143,26 +210,37 @@ fn build_command(argv: &[String], cwd: &Path, env: &[(String, String)]) -> anyho
 }
 
 fn strip_inherited_session_vars(cmd: &mut CommandBuilder) {
-    for var in INHERITED_SESSION_VARS {
+    for var in crate::agents::INHERITED_VARS {
         cmd.env_remove(var);
     }
 }
 
 struct Session {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Shared so a resize needn't hold the sessions lock.
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    /// Keystrokes for the session's writer thread.
+    input: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
+    flow: Arc<Flow>,
 }
+
+type Sessions = Arc<Mutex<HashMap<u32, Session>>>;
 
 #[derive(Default)]
 pub struct PtyManager {
     next_id: AtomicU32,
-    sessions: Mutex<HashMap<u32, Session>>,
+    sessions: Sessions,
 }
 
 impl PtyManager {
-    /// Spawns `argv` in a new PTY. `on_data` receives output batches; `on_exit`
-    /// runs once the output stream ends.
+    /// A fresh id for [`Self::spawn_with_id`], so callers can record what
+    /// belongs to a session before its child can possibly exit.
+    pub fn reserve_id(&self) -> u32 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// [`Self::spawn_with_id`] with a new id.
+    #[cfg(test)]
     pub fn spawn(
         &self,
         argv: &[String],
@@ -173,410 +251,160 @@ impl PtyManager {
         on_data: impl FnMut(Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<u32> {
-        let cmd = build_command(argv, cwd, env)?;
-        let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
-        let child = pair.slave.spawn_command(cmd)?;
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
-
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        thread::Builder::new().name("pty-read".into()).spawn(move || {
-            let mut buf = vec![0u8; 16 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })?;
-        thread::Builder::new().name("pty-flush".into()).spawn(move || {
-            run_batcher(rx, Batcher::new(FLUSH_BYTES, FLUSH_INTERVAL), on_data);
-            on_exit();
-        })?;
-
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.sessions.lock().unwrap().insert(id, Session { master: pair.master, writer, child });
+        let id = self.reserve_id();
+        self.spawn_with_id(id, argv, cwd, env, cols, rows, on_data, on_exit)?;
         Ok(id)
     }
 
-    pub fn write(&self, id: u32, data: &[u8]) -> anyhow::Result<()> {
-        let mut sessions = self.sessions.lock().unwrap();
-        let s = sessions.get_mut(&id).ok_or_else(|| anyhow::anyhow!("no pty {id}"))?;
-        s.writer.write_all(data)?;
-        s.writer.flush()?;
+    /// Spawns `argv` in a new PTY as session `id` (from [`Self::reserve_id`]).
+    /// `on_data` receives output batches (acknowledge them with [`Self::ack`]);
+    /// `on_exit` runs once the output stream ends, after the session is gone
+    /// from the manager and its child reaped. On error nothing runs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_id(
+        &self,
+        id: u32,
+        argv: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        on_data: impl FnMut(Vec<u8>) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> anyhow::Result<()> {
+        let cmd = build_command(argv, cwd, env)?;
+        let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        let child = pair.slave.spawn_command(cmd)?;
+        drop(pair.slave);
+
+        let (input, keys) = mpsc::channel::<Vec<u8>>();
+        let flow = Arc::new(Flow::new(FLOW_HIGH, FLOW_LOW));
+        // In the map before any thread runs, so an instant exit finds it.
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(id, Session { master: Arc::new(Mutex::new(pair.master)), input, child, flow: flow.clone() });
+        let started = (|| -> std::io::Result<()> {
+            thread::Builder::new().name("pty-write".into()).spawn(move || {
+                // Blocks here, never in the UI, when the child doesn't read.
+                for data in keys {
+                    if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_QUEUE);
+            thread::Builder::new().name("pty-read".into()).spawn(move || {
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })?;
+            let sessions = self.sessions.clone();
+            let flow = flow.clone();
+            thread::Builder::new().name("pty-flush".into()).spawn(move || {
+                run_flow_batcher(rx, Batcher::new(FLUSH_BYTES, FLUSH_INTERVAL), &flow, on_data);
+                flow.close();
+                // Gone by itself (not killed): forget it and reap the child.
+                let ended = sessions.lock().unwrap().remove(&id);
+                if let Some(s) = ended {
+                    reap(s);
+                }
+                on_exit();
+            })?;
+            Ok(())
+        })();
+        if let Err(e) = started {
+            // A thread that did start ends once the session is killed.
+            self.kill(id);
+            return Err(e.into());
+        }
         Ok(())
+    }
+
+    /// Queues `data` for the child; never blocks on it.
+    pub fn write(&self, id: u32, data: &[u8]) -> anyhow::Result<()> {
+        let sessions = self.sessions.lock().unwrap();
+        let s = sessions.get(&id).ok_or_else(|| anyhow::anyhow!("no pty {id}"))?;
+        s.input.send(data.to_vec()).map_err(|_| anyhow::anyhow!("pty {id} is closed"))
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> anyhow::Result<()> {
-        let sessions = self.sessions.lock().unwrap();
-        let s = sessions.get(&id).ok_or_else(|| anyhow::anyhow!("no pty {id}"))?;
-        s.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+        let master = {
+            let sessions = self.sessions.lock().unwrap();
+            sessions.get(&id).ok_or_else(|| anyhow::anyhow!("no pty {id}"))?.master.clone()
+        };
+        master.lock().unwrap().resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
         Ok(())
     }
 
+    /// The UI has processed `bytes` of session `id`'s output. Unknown ids
+    /// (ended sessions) are ignored.
+    pub fn ack(&self, id: u32, bytes: usize) {
+        let flow = self.sessions.lock().unwrap().get(&id).map(|s| s.flow.clone());
+        if let Some(flow) = flow {
+            flow.ack(bytes);
+        }
+    }
+
     pub fn kill(&self, id: u32) {
-        if let Some(s) = self.sessions.lock().unwrap().remove(&id) {
+        let s = self.sessions.lock().unwrap().remove(&id);
+        if let Some(s) = s {
             kill_session(s);
         }
     }
 
     pub fn kill_all(&self) {
-        for (_, s) in self.sessions.lock().unwrap().drain() {
+        let all: Vec<Session> = self.sessions.lock().unwrap().drain().map(|(_, s)| s).collect();
+        for s in all {
             kill_session(s);
         }
     }
+
+    #[cfg(test)]
+    fn has(&self, id: u32) -> bool {
+        self.sessions.lock().unwrap().contains_key(&id)
+    }
 }
 
-fn kill_session(mut s: Session) {
-    // Hang up the whole process group first so children like `claude` exit too.
+/// Reaps a session whose output ended: at once if the child is gone (the
+/// usual case), else in the background so the exit is reported right away.
+fn reap(s: Session) {
+    let Session { mut child, flow, .. } = s;
+    flow.close();
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        thread::spawn(move || drop(child.wait()));
+    }
+}
+
+fn kill_session(s: Session) {
+    let Session { master, input, mut child, flow } = s;
+    flow.close();
+    // Hang up the whole process group first so children like agents exit too.
     #[cfg(unix)]
-    if let Some(pid) = s.child.process_id() {
+    if let Some(pid) = child.process_id() {
         unsafe {
             libc::killpg(pid as libc::pid_t, libc::SIGHUP);
         }
     }
-    let _ = s.child.kill();
-    drop(s.writer);
-    drop(s.master);
-    // Reap in the background so we never block the UI thread.
+    drop(input);
+    drop(master);
+    // Kill (which waits up to 200 ms for SIGHUP to work) and reap in the
+    // background, so we never block the UI thread.
     thread::spawn(move || {
-        let _ = s.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     });
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn batches_small_reads_until_deadline() {
-        let mut b = Batcher::new(1024, Duration::from_millis(4));
-        let t0 = Instant::now();
-        assert!(b.deadline().is_none());
-        assert_eq!(b.push(b"ab", t0), None);
-        assert_eq!(b.push(b"cd", t0 + Duration::from_millis(1)), None);
-        assert_eq!(b.deadline(), Some(t0 + Duration::from_millis(4)));
-        assert_eq!(b.take().as_deref(), Some(&b"abcd"[..]));
-        assert!(b.deadline().is_none());
-        assert_eq!(b.take(), None);
-    }
-
-    #[test]
-    fn flushes_on_size_threshold() {
-        let mut b = Batcher::new(4, Duration::from_secs(1));
-        let now = Instant::now();
-        assert_eq!(b.push(b"abc", now), None);
-        assert_eq!(b.push(b"de", now).as_deref(), Some(&b"abcde"[..]));
-        assert!(b.deadline().is_none());
-    }
-
-    #[test]
-    fn ignores_empty_pushes() {
-        let mut b = Batcher::new(4, Duration::from_secs(1));
-        assert_eq!(b.push(b"", Instant::now()), None);
-        assert!(b.deadline().is_none());
-    }
-
-    #[test]
-    fn run_batcher_coalesces_and_drains_on_hangup() {
-        let (tx, rx) = mpsc::channel();
-        for _ in 0..1000 {
-            tx.send(vec![b'x'; 10]).unwrap();
-        }
-        drop(tx);
-        let mut batches = Vec::new();
-        run_batcher(rx, Batcher::new(FLUSH_BYTES, FLUSH_INTERVAL), |b| batches.push(b));
-        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 10_000);
-        assert!(batches.len() < 10, "expected coalescing, got {} batches", batches.len());
-    }
-
-    #[test]
-    fn run_batcher_sends_output_after_a_quiet_spell_at_once() {
-        let (tx, rx) = mpsc::channel();
-        let (out_tx, out_rx) = mpsc::channel();
-        let interval = Duration::from_millis(200);
-        let worker = std::thread::spawn(move || {
-            run_batcher(rx, Batcher::new(FLUSH_BYTES, interval), |b| out_tx.send((Instant::now(), b)).unwrap())
-        });
-        // A keystroke echo after silence isn't held for the interval.
-        let sent = Instant::now();
-        tx.send(b"a".to_vec()).unwrap();
-        let (at, batch) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(batch, b"a");
-        assert!(at - sent < interval / 2, "echo waited {:?}", at - sent);
-        // Output right behind it is batched as before.
-        tx.send(b"b".to_vec()).unwrap();
-        tx.send(b"c".to_vec()).unwrap();
-        let (at, batch) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(batch, b"bc");
-        assert!(at - sent >= interval / 2);
-        drop(tx);
-        worker.join().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn spawns_and_streams_output() {
-        let mgr = PtyManager::default();
-        let (tx, rx) = mpsc::channel();
-        let out = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sink = out.clone();
-        mgr.spawn(
-            // The short sleep avoids racing the reader against an instant exit under load.
-            &["/bin/sh".into(), "-c".into(), "printf hello-pty:${CLAUDECODE:-unset}; sleep 0.2".into()],
-            Path::new("/"),
-            &[],
-            80,
-            24,
-            move |b| sink.lock().unwrap().extend(b),
-            move || tx.send(()).unwrap(),
-        )
-        .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        // CLAUDECODE is stripped even when the test itself runs under Claude Code.
-        assert!(String::from_utf8_lossy(&out.lock().unwrap()).contains("hello-pty:unset"));
-    }
-
-    /// Generous: CI machines can be slow, and passing tests never wait this long.
-    const WAIT: Duration = Duration::from_secs(10);
-
-    /// Runs `run_batcher` on a thread; batches come out of the returned receiver.
-    fn spawn_batcher(max_bytes: usize, interval: Duration) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
-        let (in_tx, in_rx) = mpsc::channel();
-        let (out_tx, out_rx) = mpsc::channel();
-        thread::spawn(move || {
-            run_batcher(in_rx, Batcher::new(max_bytes, interval), move |b| {
-                let _ = out_tx.send(b);
-            })
-        });
-        (in_tx, out_rx)
-    }
-
-    #[test]
-    fn run_batcher_flushes_at_the_deadline_while_the_sender_lives() {
-        let (tx, out) = spawn_batcher(1024, Duration::from_millis(20));
-        // The first output after a quiet spell goes out at once...
-        tx.send(b"ab".to_vec()).unwrap();
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"ab");
-        // ...what follows right behind it waits for the deadline.
-        tx.send(b"cd".to_vec()).unwrap();
-        tx.send(b"ef".to_vec()).unwrap();
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"cdef");
-        // Nothing pending: no empty batches while idle.
-        assert!(out.recv_timeout(Duration::from_millis(100)).is_err());
-        tx.send(b"e".to_vec()).unwrap();
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"e");
-        drop(tx);
-        assert!(out.recv_timeout(WAIT).is_err(), "hangup with nothing pending emits nothing");
-    }
-
-    #[test]
-    fn run_batcher_flushes_on_size_without_waiting_for_the_deadline() {
-        // An interval far longer than the test: only the size can trigger a flush.
-        let (tx, out) = spawn_batcher(4, Duration::from_secs(3600));
-        // The first chunk goes out at once (nothing was sent before it).
-        tx.send(b"x".to_vec()).unwrap();
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"x");
-        tx.send(b"abc".to_vec()).unwrap();
-        tx.send(b"de".to_vec()).unwrap();
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"abcde");
-        tx.send(b"f".to_vec()).unwrap();
-        assert!(out.recv_timeout(Duration::from_millis(100)).is_err(), "below the size: held back");
-        drop(tx);
-        assert_eq!(out.recv_timeout(WAIT).unwrap(), b"f", "drained on hangup");
-    }
-
-    #[test]
-    fn run_batcher_with_nothing_sent_returns_on_hangup() {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        drop(tx);
-        let mut emitted = 0;
-        run_batcher(rx, Batcher::new(16, Duration::from_millis(4)), |_| emitted += 1);
-        assert_eq!(emitted, 0);
-    }
-
-    #[test]
-    fn strips_inherited_claude_session_vars_but_keeps_user_config() {
-        let mut cmd = CommandBuilder::new("x");
-        for var in INHERITED_SESSION_VARS {
-            cmd.env(var, "1");
-        }
-        cmd.env("CLAUDE_CODE_USE_BEDROCK", "1");
-        strip_inherited_session_vars(&mut cmd);
-        for var in INHERITED_SESSION_VARS {
-            assert!(cmd.get_env(var).is_none(), "{var}");
-        }
-        assert_eq!(cmd.get_env("CLAUDE_CODE_USE_BEDROCK").unwrap(), "1");
-    }
-
-    #[test]
-    fn builds_commands_with_session_env_and_terminal_vars() {
-        let env = [("ORANGERY_MCP_TOKEN".to_string(), "t".to_string()), ("TERM".to_string(), "dumb".to_string())];
-        let cmd = build_command(&["prog".into(), "-a".into(), "b c".into()], Path::new("/tmp"), &env).unwrap();
-        assert_eq!(cmd.get_argv(), &["prog", "-a", "b c"]);
-        assert_eq!(cmd.get_cwd().unwrap(), "/tmp");
-        assert_eq!(cmd.get_env("ORANGERY_MCP_TOKEN").unwrap(), "t");
-        // The terminal's own variables win over the session env.
-        assert_eq!(cmd.get_env("TERM").unwrap(), "xterm-256color");
-        assert_eq!(cmd.get_env("COLORTERM").unwrap(), "truecolor");
-        assert_eq!(cmd.get_env("TERM_PROGRAM").unwrap(), "orangery");
-        assert!(cmd.get_env("LANG").is_some());
-        assert!(build_command(&[], Path::new("/"), &[]).is_err());
-    }
-
-    #[test]
-    fn operations_on_unknown_ids_fail_or_do_nothing() {
-        let mgr = PtyManager::default();
-        assert!(mgr.write(42, b"x").unwrap_err().to_string().contains("no pty 42"));
-        assert!(mgr.resize(42, 80, 24).is_err());
-        mgr.kill(42);
-        mgr.kill_all();
-    }
-
-    #[test]
-    fn empty_argv_is_an_error() {
-        let mgr = PtyManager::default();
-        assert!(mgr.spawn(&[], Path::new("/"), &[], 80, 24, |_| {}, || {}).is_err());
-    }
-
-    /// A PTY whose output goes to a channel and whose exit is counted.
-    #[cfg(unix)]
-    struct Probe {
-        id: u32,
-        out: mpsc::Receiver<Vec<u8>>,
-        exited: mpsc::Receiver<()>,
-        exits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        seen: Vec<u8>,
-    }
-
-    #[cfg(unix)]
-    impl Probe {
-        fn spawn(mgr: &PtyManager, script: &str, env: &[(String, String)]) -> Self {
-            let (out_tx, out) = mpsc::channel();
-            let (exit_tx, exited) = mpsc::channel();
-            let exits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let counter = exits.clone();
-            let argv = ["/bin/sh".to_string(), "-c".into(), script.into()];
-            let id = mgr
-                .spawn(
-                    &argv,
-                    Path::new("/"),
-                    env,
-                    80,
-                    24,
-                    move |b| {
-                        let _ = out_tx.send(b);
-                    },
-                    move || {
-                        counter.fetch_add(1, Ordering::SeqCst);
-                        let _ = exit_tx.send(());
-                    },
-                )
-                .unwrap();
-            Self { id, out, exited, exits, seen: Vec::new() }
-        }
-
-        /// Waits until the output so far contains `needle`.
-        fn expect(&mut self, needle: &str) {
-            let deadline = Instant::now() + WAIT;
-            while !String::from_utf8_lossy(&self.seen).contains(needle) {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match self.out.recv_timeout(left) {
-                    Ok(b) => self.seen.extend(b),
-                    Err(_) => panic!("no {needle:?} in {:?}", String::from_utf8_lossy(&self.seen)),
-                }
-            }
-        }
-
-        fn expect_exit(&self) {
-            self.exited.recv_timeout(WAIT).expect("exit callback");
-            assert_eq!(self.exits.load(Ordering::SeqCst), 1);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn writes_reach_the_child_and_exit_is_reported_once() {
-        let mgr = PtyManager::default();
-        let mut p = Probe::spawn(&mgr, "read line; echo \"got:$line\"; sleep 0.2", &[]);
-        mgr.write(p.id, b"abc\n").unwrap();
-        p.expect("got:abc");
-        p.expect_exit();
-        assert!(p.exited.recv_timeout(Duration::from_millis(100)).is_err(), "exit reported once");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resize_reaches_the_child() {
-        let mgr = PtyManager::default();
-        let mut p = Probe::spawn(&mgr, "stty size; read l; stty size; sleep 0.2", &[]);
-        p.expect("24 80");
-        mgr.resize(p.id, 100, 40).unwrap();
-        mgr.write(p.id, b"\n").unwrap();
-        p.expect("40 100");
-        p.expect_exit();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn session_env_reaches_the_child() {
-        let mgr = PtyManager::default();
-        let env = [("ORANGERY_TEST_VAR".to_string(), "v 1".to_string())];
-        let mut p = Probe::spawn(&mgr, "printf \"[$ORANGERY_TEST_VAR|$TERM|$TERM_PROGRAM]\"; sleep 0.2", &env);
-        p.expect("[v 1|xterm-256color|orangery]");
-        p.expect_exit();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kill_ends_the_child_and_forgets_the_session() {
-        let mgr = PtyManager::default();
-        let mut p = Probe::spawn(&mgr, "echo ready; exec sleep 60", &[]);
-        p.expect("ready");
-        mgr.kill(p.id);
-        p.expect_exit();
-        assert!(mgr.write(p.id, b"x").is_err());
-        assert!(mgr.resize(p.id, 80, 24).is_err());
-        mgr.kill(p.id);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kill_hangs_up_the_whole_process_group() {
-        let mgr = PtyManager::default();
-        // The background `sleep` must get the group's SIGHUP too; otherwise it
-        // would hold the PTY open and the exit would never be reported.
-        let mut p = Probe::spawn(&mgr, "sleep 60 & echo ready; wait", &[]);
-        p.expect("ready");
-        mgr.kill(p.id);
-        p.expect_exit();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kill_all_ends_every_session() {
-        let mgr = PtyManager::default();
-        let mut a = Probe::spawn(&mgr, "echo ready; exec sleep 60", &[]);
-        let mut b = Probe::spawn(&mgr, "echo ready; exec sleep 60", &[]);
-        assert_ne!(a.id, b.id);
-        a.expect("ready");
-        b.expect("ready");
-        mgr.kill_all();
-        a.expect_exit();
-        b.expect_exit();
-        assert!(mgr.write(a.id, b"x").is_err() && mgr.write(b.id, b"x").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn missing_program_is_an_error() {
-        let mgr = PtyManager::default();
-        let argv = ["/nonexistent/orangery-test-binary".to_string()];
-        assert!(mgr.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, || {}).is_err());
-    }
-}
+mod tests;

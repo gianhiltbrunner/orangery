@@ -51,6 +51,20 @@ describe("appearance", () => {
     expect("theme" in html.dataset).toBe(false);
   });
 
+  it("caches the theme for the next start, system as no entry", async () => {
+    fakeMedia(false);
+    const { appearance, cachedTheme } = await import("./theme.svelte");
+    localStorage.removeItem("theme");
+    expect(cachedTheme()).toBe("system");
+    appearance.set("nord");
+    expect(cachedTheme()).toBe("nord");
+    appearance.set("system");
+    expect(localStorage.getItem("theme")).toBeNull();
+    localStorage.setItem("theme", JSON.stringify("no-such-theme"));
+    expect(cachedTheme()).toBe("system");
+    localStorage.removeItem("theme");
+  });
+
   it("writes the theme's colours and scheme onto <html>", async () => {
     fakeMedia(false);
     const { appearance } = await import("./theme.svelte");

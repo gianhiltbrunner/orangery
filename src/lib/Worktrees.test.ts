@@ -127,12 +127,7 @@ describe("Worktrees", () => {
       "feat/auth repo-auth · no sessions",
     ]);
     expect(items().map((b) => b.classList.contains("active"))).toEqual([true, true, false, false]);
-    expect(items().map((b) => b.querySelector(".dot")!.classList.contains("live"))).toEqual([
-      true,
-      true,
-      false,
-      false,
-    ]);
+    expect(items().map((b) => b.querySelector(".dot")!.classList.contains("live"))).toEqual([true, true, false, false]);
     const menu = screen.getByRole("menu");
     const hr = menu.querySelector("hr")!;
     expect(hr.previousElementSibling).toBe(items()[1]);

@@ -44,10 +44,19 @@ function lineIndex(lines: Element[], node: Node, offset: number, isEnd: boolean)
   return [el ? lines.indexOf(el as Element) : -1, false];
 }
 
+/**
+ * `text` without C0/C1 control characters or DEL: typed into a terminal, a
+ * CR/LF or escape sequence (e.g. in a file name) could run commands.
+ */
+export function stripControls(text: string) {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  return text.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+}
+
 /** `@path#L3-5` style mention, relative to `folder` when inside it. */
 export function mention(path: string, folder: string | null, start?: number | null, end?: number | null) {
   const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
-  const rel = folder && path.startsWith(folder + sep) ? path.slice(folder.length + 1) : path;
+  const rel = stripControls(folder && path.startsWith(folder + sep) ? path.slice(folder.length + 1) : path);
   // Paths with spaces would end the mention early.
   const shown = /\s/.test(rel) ? `"${rel}"` : rel;
   if (!start) return `@${shown}`;

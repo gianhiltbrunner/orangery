@@ -2,6 +2,7 @@
   import { ask } from "@tauri-apps/plugin-dialog";
   import { untrack } from "svelte";
   import { EditSession } from "./edit-session.svelte";
+  import { errorKind } from "./errors";
   import { git } from "./git-status.svelte";
   import { readText, writeText, type TextFile } from "./ipc";
   import { basename, kindOf, relativeTo } from "./paths";
@@ -25,6 +26,7 @@
     oneditdone,
     vim = false,
     autoEdit = null,
+    changes = null,
   }: {
     root: string;
     path: string;
@@ -45,6 +47,8 @@
     vim?: boolean;
     /** Open this file in the editor once it's loaded (e.g. a file just created); `n` per request. */
     autoEdit?: { path: string; n: number } | null;
+    /** The watcher's latest batch (Markdown reloads the images that changed). */
+    changes?: { tick: number; paths: Set<string> } | null;
   } = $props();
 
   const isMac = navigator.userAgent.includes("Mac");
@@ -52,6 +56,8 @@
   let host: HTMLDivElement;
   let file = $state<TextFile | null>(null);
   let error = $state<string | null>(null);
+  /** The error is that the file is gone (deleted or moved away). */
+  let missing = $state(false);
   let shownPath = "";
   /** Shown view: follows `mode` on every new file or request; the toggle overrides it. */
   let view = $derived.by(() => {
@@ -86,14 +92,17 @@
     readText(p).then(
       (f) => {
         if (stale) return;
-        file = f;
+        // Unchanged content (e.g. only touched): keep it, nothing re-renders.
+        const same = file && !error && f.token === file.token && f.text === file.text;
+        if (!same) file = f;
         error = null;
         if (edit?.path === p) edit.diskChanged(f);
       },
       (e) => {
         if (stale) return;
         error = String(e);
-        if (edit?.path === p && error.includes("No such file")) edit.diskChanged("deleted");
+        missing = errorKind(e) === "not_found";
+        if (edit?.path === p && missing) edit.diskChanged("deleted");
       },
     );
     return () => (stale = true);
@@ -110,7 +119,7 @@
     untrack(() => {
       startedId = r.id;
       agentEdit = { id: r.id, path: r.path };
-      if (file!.binary || file!.truncated) return void (agentEdit = null), oneditdone?.(r.id);
+      if (file!.binary || file!.truncated) return (void (agentEdit = null), oneditdone?.(r.id));
       view = "file";
       edit = new EditSession(path, file!);
       saveError = null;
@@ -169,6 +178,16 @@
       okLabel: "Discard",
       cancelLabel: "Keep editing",
     });
+  }
+
+  /** For the parent: the element selections are tracked in. */
+  export function scrollHost(): HTMLElement | undefined {
+    return host;
+  }
+
+  /** For the parent: the shown file has edits that aren't saved. */
+  export function hasUnsavedEdits() {
+    return !!edit?.dirty;
   }
 
   /** For the parent: true if nothing is unsaved or the user agreed to drop it. */
@@ -314,19 +333,29 @@
     {/if}
     {#if editing}
       <span class="history" role="group" aria-label="History">
-        <button class="action icon" onclick={() => editor?.undo()} disabled={!history.undo} title="Undo ({undoKey})"
-          >↶</button
-        >
-        <button class="action icon" onclick={() => editor?.redo()} disabled={!history.redo} title="Redo ({redoKey})"
-          >↷</button
-        >
+        <button class="action icon" onclick={() => editor?.undo()} disabled={!history.undo} title="Undo ({undoKey})">
+          ↶
+        </button>
+        <button class="action icon" onclick={() => editor?.redo()} disabled={!history.redo} title="Redo ({redoKey})">
+          ↷
+        </button>
       </span>
-      <button class="action" onclick={() => save()} disabled={!editing.dirty || editing.saving} title="Save ({saveKey})"
-        >Save</button
+      <button
+        class="action"
+        onclick={() => save()}
+        disabled={!editing.dirty || editing.saving}
+        title="Save ({saveKey})"
       >
-      <button class="action" class:primary={!!waiting} onclick={stopEdit} title={waiting ? "Save and hand back (Esc)" : "Stop editing (Esc)"}
-        >Done</button
+        Save
+      </button>
+      <button
+        class="action"
+        class:primary={!!waiting}
+        onclick={stopEdit}
+        title={waiting ? "Save and hand back (Esc)" : "Stop editing (Esc)"}
       >
+        Done
+      </button>
     {:else if editable}
       <button class="action" onclick={startEdit} title="Edit this file ({editKey}{vim ? ' or i' : ''})">Edit</button>
     {/if}
@@ -365,7 +394,7 @@
     {:else if view === "diff"}
       <DiffView {root} {path} {version} />
     {:else if error}
-      <p class="note">{error.includes("No such file") ? "This file no longer exists." : error}</p>
+      <p class="note">{missing ? "This file no longer exists." : error}</p>
     {:else if kind === "image"}
       <ImageView {path} {version} />
     {:else if kind === "pdf"}
@@ -373,7 +402,7 @@
     {:else if file?.binary}
       <p class="note">Binary file ({formatSize(file.size)}), not shown.</p>
     {:else if file && kind === "markdown"}
-      <MarkdownView {path} text={file.text} {onopen} />
+      <MarkdownView {path} text={file.text} {onopen} {changes} />
     {:else if file}
       <CodeView {path} text={file.text} {lines} />
     {/if}

@@ -8,7 +8,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { ptyWrite, readText, writeText } from "./ipc";
 import { mark, marks, now, outputTaps, terminals } from "./perf";
 
-const config = (window as unknown as { __ORANGERY_PERF__: { scenario?: string; idleMs?: number; fill?: number } }).__ORANGERY_PERF__;
+const config = (window as unknown as { __ORANGERY_PERF__: { scenario?: string; idleMs?: number; fill?: number } })
+  .__ORANGERY_PERF__;
 const scenario = config.scenario ?? "startup";
 
 mark("perf_run_loaded");
@@ -92,15 +93,15 @@ async function previewTiming(path: string, expect: string) {
   const isImage = /\.(png|jpe?g|gif|svg|webp)$/i.test(name);
   const shown = await until(() =>
     isImage
-      ? !!document.querySelector<HTMLImageElement>(".preview .scroll-host img")?.complete &&
-        previewText(path) !== null
+      ? !!document.querySelector<HTMLImageElement>(".preview .scroll-host img")?.complete && previewText(path) !== null
       : (previewText(path) ?? "").trimStart().startsWith(expect),
   );
   const painted = await frame();
   let highlighted: number | null = null;
   if (/\.(ts|rs|md)$/.test(name)) {
     highlighted = await until(
-      () => previewText(path) !== null && !!document.querySelector(".preview .scroll-host .shiki, .preview .markdown h1"),
+      () =>
+        previewText(path) !== null && !!document.querySelector(".preview .scroll-host .shiki, .preview .markdown h1"),
       5000,
     ).catch(() => null);
   }
@@ -192,7 +193,12 @@ async function watcher(dir: string) {
     await writeText(file, `${marker}\nexport const x = ${i};\n`, null);
     preview.push((await until(() => (previewText(file) ?? "").includes(marker), 5000)) - t0);
   }
-  return { treeMs: tree.map(round), treeMedianMs: round(median(tree)), previewMs: preview.map(round), previewMedianMs: round(median(preview)) };
+  return {
+    treeMs: tree.map(round),
+    treeMedianMs: round(median(tree)),
+    previewMs: preview.map(round),
+    previewMedianMs: round(median(preview)),
+  };
 }
 
 /** Waits until a terminal's output contains `needle`, returning the arrival time. */
@@ -213,7 +219,10 @@ function waitOutput(session: number, needle: string, timeout = 60_000) {
         resolve({ at: now(), bytes, batches });
       }
     };
-    const limit = setTimeout(() => (outputTaps.delete(tap), reject(new Error(`timeout waiting for ${needle}`))), timeout);
+    const limit = setTimeout(
+      () => (outputTaps.delete(tap), reject(new Error(`timeout waiting for ${needle}`))),
+      timeout,
+    );
     outputTaps.add(tap);
   });
 }
@@ -236,7 +245,12 @@ async function responsiveness<T>(work: Promise<T>) {
   const result = await work;
   running = false;
   const over50 = gaps.filter((g) => g > 50).length;
-  return { result, worstGapMs: round(worst), gapsOver50ms: over50, p95GapMs: round(gaps.sort((a, b) => a - b)[Math.floor(gaps.length * 0.95)] ?? 0) };
+  return {
+    result,
+    worstGapMs: round(worst),
+    gapsOver50ms: over50,
+    p95GapMs: round(gaps.sort((a, b) => a - b)[Math.floor(gaps.length * 0.95)] ?? 0),
+  };
 }
 
 async function terminal(dir: string) {
@@ -246,9 +260,10 @@ async function terminal(dir: string) {
   if (session === null || !entry || id == null) return { error: "no terminal" };
   const term = entry.term;
   const parsed = () => new Promise<number>((r) => term.write("", () => r(now())));
-  const rendered = () => new Promise<number>((r) => {
-    const sub = term.onRender(() => (sub.dispose(), r(now())));
-  });
+  const rendered = () =>
+    new Promise<number>((r) => {
+      const sub = term.onRender(() => (sub.dispose(), r(now())));
+    });
 
   // Keystroke echo at the shell prompt: PTY round trip, parse, paint.
   await sleep(300);
@@ -273,9 +288,7 @@ async function terminal(dir: string) {
   const t0 = now();
   const arrived = waitOutput(session, done, 120_000);
   await ptyWrite(id, `cat '${dir}/stream.log'; printf '__PERF_%s__\\n' DONE\r`);
-  const r = await responsiveness(
-    arrived.then(async (a) => ({ ...a, parsed: await parsed() })),
-  );
+  const r = await responsiveness(arrived.then(async (a) => ({ ...a, parsed: await parsed() })));
   const painted = await frame();
   const out = r.result;
   return {
@@ -301,7 +314,14 @@ async function openSessions(total: number) {
   while (terminals.size < total) {
     const before = terminals.size;
     window.dispatchEvent(
-      new KeyboardEvent("keydown", { code: "KeyT", key: "t", metaKey: isMac, ctrlKey: !isMac, shiftKey: !isMac, bubbles: true }),
+      new KeyboardEvent("keydown", {
+        code: "KeyT",
+        key: "t",
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        shiftKey: !isMac,
+        bubbles: true,
+      }),
     );
     await until(() => terminals.size > before, 5000);
     await sleep(300);
@@ -322,9 +342,11 @@ async function main() {
       };
     }
     result.timeOrigin = performance.timeOrigin;
-    result.resources = performance
-      .getEntriesByType("resource")
-      .map((e) => ({ name: e.name.replace(/^.*\//, ""), start: round(e.startTime), end: round((e as PerformanceResourceTiming).responseEnd) }));
+    result.resources = performance.getEntriesByType("resource").map((e) => ({
+      name: e.name.replace(/^.*\//, ""),
+      start: round(e.startTime),
+      end: round((e as PerformanceResourceTiming).responseEnd),
+    }));
     await sleep(500);
     const dir = root();
     if (scenario === "full") {

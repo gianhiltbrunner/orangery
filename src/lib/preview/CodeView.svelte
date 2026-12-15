@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Files larger than this are shown as plain text. */
-  const MAX_HIGHLIGHT_BYTES = 300 * 1024;
+  const MAX_HIGHLIGHT_BYTES = 100 * 1024;
 
   let {
     path,
@@ -57,6 +57,7 @@
 
 <div bind:this={root} class="code">
   {#if html}
+    <!-- eslint-disable-next-line svelte/no-at-html-tags -- Shiki output: the source text is escaped -->
     {@html html}
   {:else}
     <pre class="plain">{text}</pre>

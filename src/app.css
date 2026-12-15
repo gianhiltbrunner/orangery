@@ -19,7 +19,12 @@
   --diff-added-bg: rgba(46, 160, 67, 0.15);
   --diff-removed-bg: rgba(248, 81, 73, 0.15);
   color-scheme: light;
-  font-family: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family:
+    "Geist Variable",
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
   /* Tabular digits keep counts and sizes from jittering. */
   font-feature-settings: "tnum";
   font-size: calc(13px * var(--ui-scale));
@@ -59,7 +64,11 @@
 
 /* Interface font choice (Settings > Appearance); Geist is the default. */
 :root[data-font="system"] {
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
 }
 :root[data-font="mono"] {
   font-family: var(--mono);

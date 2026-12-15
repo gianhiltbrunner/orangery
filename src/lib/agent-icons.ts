@@ -58,7 +58,11 @@ export function programOf(command: string): string {
     i++;
   }
   const word = (words[i] ?? "").replace(/^["']|["']$/g, "");
-  return word.split(/[\\/]/).pop()!.replace(/\.exe$/i, "").toLowerCase();
+  return word
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/\.exe$/i, "")
+    .toLowerCase();
 }
 
 export function iconFor(profile: { command: string }): IconId {

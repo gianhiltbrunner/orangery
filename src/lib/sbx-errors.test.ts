@@ -16,8 +16,12 @@ describe("explainSbx", () => {
   });
 
   it("explains a missing sbx and an unreachable background service", () => {
-    expect(explainSbx("Docker Sandboxes (sbx) isn't installed. See Settings > Sessions.")).toMatch(/isn't installed.*Settings > Sandbox/);
-    expect(explainSbx("error: cannot connect to sandboxd")).toMatch(/background service isn't answering.*cannot connect to sandboxd/);
+    expect(explainSbx("Docker Sandboxes (sbx) isn't installed. See Settings > Sessions.")).toMatch(
+      /isn't installed.*Settings > Sandbox/,
+    );
+    expect(explainSbx("error: cannot connect to sandboxd")).toMatch(
+      /background service isn't answering.*cannot connect to sandboxd/,
+    );
   });
 
   it("passes other errors through without sbx's prefix", () => {

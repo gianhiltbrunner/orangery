@@ -8,7 +8,7 @@
   type Props = { active: boolean; theme: TerminalColors; fontSize: number };
   let { initial }: { initial: Props } = $props();
   // svelte-ignore state_referenced_locally
-  let p = $state({ ...initial });
+  const p = $state({ ...initial });
 
   // Assigning property by property gives each prop its own signal.
   export function set(next: Partial<Props>) {
@@ -16,4 +16,11 @@
   }
 </script>
 
-<Terminal active={p.active} theme={p.theme} fontSize={p.fontSize} session={1} tabId="00000000-0000-4000-8000-000000000001" cwd="/r" />
+<Terminal
+  active={p.active}
+  theme={p.theme}
+  fontSize={p.fontSize}
+  session={1}
+  tabId="00000000-0000-4000-8000-000000000001"
+  cwd="/r"
+/>

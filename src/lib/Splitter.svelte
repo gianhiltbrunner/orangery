@@ -1,10 +1,6 @@
 <script lang="ts">
   // Drag handle that reports the pointer delta along one axis.
-  let {
-    axis,
-    ondrag,
-    ondone,
-  }: { axis: "x" | "y"; ondrag: (delta: number) => void; ondone?: () => void } = $props();
+  let { axis, ondrag, ondone }: { axis: "x" | "y"; ondrag: (delta: number) => void; ondone?: () => void } = $props();
 
   let last = 0;
 

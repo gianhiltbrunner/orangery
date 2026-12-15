@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-login-remove"
+description = "Enables the agent_login_remove command without any pre-configured scope."
+commands.allow = ["agent_login_remove"]
+
+[[permission]]
+identifier = "deny-agent-login-remove"
+description = "Denies the agent_login_remove command without any pre-configured scope."
+commands.deny = ["agent_login_remove"]

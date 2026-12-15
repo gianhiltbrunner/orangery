@@ -4,6 +4,9 @@
 
   let { path, version }: { path: string; version: number } = $props();
 
+  /** Quiet time after the last resize before pages re-render at the new width. */
+  const RESIZE_SETTLE_MS = 120;
+
   let pages: HTMLDivElement;
   let doc = $state<PDFDocumentProxy | null>(null);
   let task: PDFDocumentLoadingTask | null = null;
@@ -34,10 +37,24 @@
 
   $effect(() => () => task?.destroy());
 
+  // The first size applies at once; later ones (a splitter drag) once the
+  // width has settled, so pages aren't re-rendered on every frame.
   $effect(() => {
-    const ro = new ResizeObserver(([e]) => (available = e.contentRect.width));
+    let first = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ro = new ResizeObserver(([e]) => {
+      const width = e.contentRect.width;
+      clearTimeout(timer);
+      if (first) {
+        first = false;
+        available = width;
+      } else timer = setTimeout(() => (available = width), RESIZE_SETTLE_MS);
+    });
     ro.observe(pages);
-    return () => ro.disconnect();
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
   });
 
   // Render pages only as they approach the viewport; re-render on zoom/reload.

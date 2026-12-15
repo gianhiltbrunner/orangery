@@ -6,11 +6,12 @@
   import { WebglAddon } from "@xterm/addon-webgl";
   import { WebLinksAddon } from "@xterm/addon-web-links";
   import "@xterm/xterm/css/xterm.css";
-  import { openLink, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
+  import { openLink, ptyAck, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
+  import { stripControls } from "./selection";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
-  import { explainSbx } from "./sbx-errors";
+  import { DEFAULT_PROVIDER, providerOf, type ProviderId } from "./sandbox-providers";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
   let {
@@ -19,7 +20,7 @@
     fontSize,
     session,
     tabId,
-    claudeSession,
+    legacyConversation,
     cwd,
     sandbox = null,
     command = null,
@@ -37,10 +38,12 @@
     session: number;
     /** `$ORANGERY_TAB_ID` in the shell; names the tab's sandbox. */
     tabId: string;
-    /** `$ORANGERY_CLAUDE_SESSION`: the conversation a resume picks up (else the tab id). */
-    claudeSession?: string;
-    /** Run in a Docker Sandbox instead of a login shell (args already chosen for start or resume). */
+    /** A conversation id earlier versions saved for the tab (see `Session.legacyConversation`). */
+    legacyConversation?: string;
+    /** Run in a sandbox instead of a login shell (args already chosen for start or resume). */
     sandbox?: {
+      /** Which provider runs it; missing: the default one. */
+      provider?: ProviderId;
       agent: string;
       args: string[];
       allow?: string[];
@@ -72,11 +75,69 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let ptyId: number | null = null;
+  /** The size changed while hidden: refit when shown. */
+  let needsFit = false;
+  /**
+   * The GPU renderer, loaded for the active tab only: hidden tabs fall back to
+   * xterm's DOM renderer, which is paused while off-screen, so they hold no
+   * WebGL context (WebKit allows ~16) and redraw nothing.
+   */
+  let webgl: WebglAddon | null = null;
+  /** The last context was lost: the next one is the retry. */
+  let webglLost = false;
+  /** WebGL failed for good (unavailable, or lost again on the retry): DOM renderer only. */
+  let webglOff = false;
 
-  /** Types `text` at the prompt (no Enter) and focuses the terminal. */
+  function attachWebgl(t: Terminal) {
+    if (webgl || webglOff) return;
+    try {
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => {
+        if (webgl === addon) webgl = null;
+        addon.dispose();
+        // Lost twice in a row: stay on the DOM renderer.
+        if (webglLost) webglOff = true;
+        webglLost = true;
+      });
+      t.loadAddon(addon);
+      webgl = addon;
+    } catch {
+      // WebGL unavailable: xterm keeps its DOM renderer.
+      webglOff = true;
+    }
+  }
+
+  function detachWebgl() {
+    if (!webgl) return;
+    const addon = webgl;
+    webgl = null;
+    // It lasted until hidden: a later loss gets its retry again.
+    webglLost = false;
+    addon.dispose();
+  }
+
+  /** Unacknowledged output above which the ack goes out right away. */
+  const ACK_NOW = 256 * 1024;
+  /** Otherwise acks are batched this long (ms). */
+  const ACK_DELAY = 16;
+  /** The pty gets the final size this long (ms) after the last change. */
+  const RESIZE_DELAY = 100;
+
+  /**
+   * Types `text` at the prompt (no Enter) and focuses the terminal. Control
+   * characters are dropped, and a terminal in bracketed paste mode gets it as
+   * a paste, so a file name can't run commands.
+   */
   export function type(text: string) {
     if (ptyId === null) return false;
-    ptyWrite(ptyId, text);
+    let safe = stripControls(text);
+    if (term?.modes.bracketedPasteMode) {
+      // Can't survive the stripping above (no ESC left), but never let the
+      // payload end the paste early.
+      while (safe.includes("\x1b[201~")) safe = safe.replaceAll("\x1b[201~", "");
+      safe = `\x1b[200~${safe}\x1b[201~`;
+    }
+    ptyWrite(ptyId, safe);
     term?.focus();
     return true;
   }
@@ -93,11 +154,24 @@
     }
   });
 
-  // Hidden tabs keep their size, but refit and focus when shown.
+  // Hidden tabs keep their size, but refit (if it changed) and focus when
+  // shown. Only the active tab renders with WebGL; a hidden one keeps parsing
+  // its output (notifications, acks) but draws nothing until shown.
   $effect(() => {
-    if (active && term && fit) {
-      fit.fit();
+    // Read `active` first: it's what re-runs this (term isn't reactive).
+    const shown = active;
+    if (!term || !fit) return;
+    if (shown) {
+      attachWebgl(term);
+      if (needsFit && host?.clientWidth > 0) {
+        needsFit = false;
+        fit.fit();
+      }
+      // Draw what came in while hidden (xterm also does on becoming visible).
+      term.refresh(0, term.rows - 1);
       term.focus();
+    } else {
+      detachWebgl();
     }
   });
 
@@ -131,7 +205,7 @@
       fontSize,
       cursorBlink: true,
       allowProposedApi: true,
-      scrollback: 10_000,
+      scrollback: 5_000,
       macOptionIsMeta: true,
       theme: { ...theme },
       // Links programs print (OSC 8, e.g. Claude Code's): xterm's own handler
@@ -145,14 +219,7 @@
     t.loadAddon(new WebLinksAddon(links.activate, { hover: links.hover, leave: links.leave }));
     t.open(host);
     t.attachCustomKeyEventHandler((e) => !isShortcut(e));
-
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
-      t.loadAddon(webgl);
-    } catch {
-      // WebGL unavailable: xterm keeps its DOM renderer.
-    }
+    if (active) attachWebgl(t);
 
     f.fit();
     term = t;
@@ -160,7 +227,6 @@
 
     let id: number | null = null;
     let disposed = false;
-
 
     if (perfOn) {
       perfTerminals.set(session, { term: t, ptyId: () => id });
@@ -170,9 +236,11 @@
       t.write(`\x1b[31mCan't start in a sandbox: ${sandbox.error}\x1b[0m\r\n`);
       return () => t.dispose();
     }
+    /** The sandbox provider's errors, explained. */
+    const explain = (e: unknown) => providerOf(sandbox?.provider)?.explainError(e) ?? String(e);
     const spec = sandbox
       ? {
-          provider: "sbx" as const,
+          provider: sandbox.provider ?? DEFAULT_PROVIDER,
           agent: sandbox.agent,
           args: sandbox.args,
           name: sandbox.name ?? sandboxName(tabId),
@@ -193,9 +261,43 @@
     let startedAt = 0;
     let early = "";
     let fellBack = false;
+
+    // Flow control: each spawn is a run; the bytes xterm has parsed are acked
+    // to its pty in batches. Hidden tabs ack too (xterm parses their output all
+    // the same), so background agents run at full speed. A run that's over
+    // (exited, replaced, unmounted) drops what it hadn't acked.
+    type Run = { id: number | null; pending: number; timer?: ReturnType<typeof setTimeout> };
+    let run: Run | null = null;
+    const flushAck = (r: Run) => {
+      clearTimeout(r.timer);
+      r.timer = undefined;
+      // Not spawned yet: the spawn flushes once the id is known.
+      if (r !== run || r.id === null || r.pending === 0) return;
+      void ptyAck(r.id, r.pending);
+      r.pending = 0;
+    };
+    const consumed = (r: Run, bytes: number) => {
+      if (r !== run) return;
+      r.pending += bytes;
+      if (r.pending >= ACK_NOW) flushAck(r);
+      else r.timer ??= setTimeout(() => flushAck(r), ACK_DELAY);
+    };
+    const endRun = () => {
+      if (run) clearTimeout(run.timer);
+      run = null;
+    };
+
+    // Exits that come in while a spawn is pending: a process that exits at
+    // once can report it before its spawn resolves.
+    let spawning = false;
+    const exitedEarly = new Set<number>();
+
     const spawn = (s = spec) => {
       startedAt = performance.now();
       early = "";
+      const r: Run = { id: null, pending: 0 };
+      run = r;
+      spawning = true;
       return ptySpawn(
         session,
         tabId,
@@ -203,25 +305,38 @@
         t.cols,
         t.rows,
         (bytes) => {
-          t.write(bytes);
+          const n = bytes.length;
+          t.write(bytes, () => consumed(r, n));
           if (early.length < 8192) early += new TextDecoder().decode(bytes);
           onoutput?.();
           if (perfOn) for (const tap of outputTaps) tap(session, bytes);
         },
         s,
-        claudeSession,
+        legacyConversation,
       ).then(
         (spawned) => {
+          spawning = false;
+          const exited = exitedEarly.has(spawned);
+          exitedEarly.clear();
           if (disposed) return void ptyKill(spawned);
-          id = ptyId = spawned;
+          id = ptyId = r.id = spawned;
           mark("pty_spawned");
+          flushAck(r);
+          if (exited) return exit();
           // Catch up if the size changed while spawning.
           ptyResize(spawned, t.cols, t.rows);
           // The PTY buffers this until the shell reads its first line. A
           // sandbox runs its agent itself: nothing to type.
           if (command && !spec) ptyWrite(spawned, `${command}\r`);
         },
-        (e) => t.write(`\x1b[31m${spec ? `Can't start the sandbox: ${explainSbx(e)}` : `Failed to start shell: ${e}`}\x1b[0m\r\n`),
+        (e) => {
+          spawning = false;
+          exitedEarly.clear();
+          if (r === run) endRun();
+          t.write(
+            `\x1b[31m${spec ? `Can't start the sandbox: ${explain(e)}` : `Failed to start shell: ${e}`}\x1b[0m\r\n`,
+          );
+        },
       );
     };
     /** Whether the run that just ended was a resume with nothing to resume. */
@@ -232,35 +347,56 @@
       performance.now() - startedAt < 60_000 &&
       /no conversation found|no (previous )?(session|conversation)s? (found|to (continue|resume))/i.test(early);
 
-    // Before attaching: the sandbox is created (with Orangery's files) and
-    // gets its network rules; the terminal then attaches to it by name.
-    if (spec) {
-      t.write("\x1b[2mPreparing the sandbox…\x1b[0m\r\n");
-      sandboxPrepare(spec, cwd!).then(
-        () => {
-          if (!disposed) spawn();
-        },
-        (e) => t.write(`\x1b[31mCan't prepare the sandbox: ${explainSbx(e)}\x1b[0m\r\n`),
-      );
-    } else {
-      spawn();
-    }
-
-    const unlistenExit = listen<number>("pty-exit", (e) => {
-      if (e.payload !== id) return;
+    /** This terminal's pty (`id`) exited. */
+    const exit = () => {
+      endRun();
       if (nothingToResume()) {
         fellBack = true;
-        id = null;
+        // Nothing to type into until the fresh run has spawned.
+        id = ptyId = null;
         t.write("\r\n\x1b[2mNothing to resume in this sandbox yet: starting a new conversation.\x1b[0m\r\n");
         void spawn({ ...spec!, args: sandbox!.fresh! });
         return;
       }
       t.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
       onexit?.();
+    };
+
+    // Listening before spawning, so no exit is missed.
+    const unlistenExit = listen<number>("pty-exit", (e) => {
+      if (disposed) return;
+      if (id !== null && e.payload === id) exit();
+      else if (spawning) exitedEarly.add(e.payload);
     });
 
+    unlistenExit.then(
+      () => {
+        if (disposed) return;
+        // Before attaching: the sandbox is created (with Orangery's files) and
+        // gets its network rules; the terminal then attaches to it by name.
+        if (spec) {
+          t.write("\x1b[2mPreparing the sandbox…\x1b[0m\r\n");
+          sandboxPrepare(spec, cwd!).then(
+            () => {
+              if (!disposed) spawn();
+            },
+            (e) => t.write(`\x1b[31mCan't prepare the sandbox: ${explain(e)}\x1b[0m\r\n`),
+          );
+        } else {
+          spawn();
+        }
+      },
+      (e) => t.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`),
+    );
+
+    // xterm refits every frame of a drag; the pty (and the program redrawing
+    // for it) gets only the final size.
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     t.onData((data) => id !== null && ptyWrite(id, data));
-    t.onResize(({ cols, rows }) => id !== null && ptyResize(id, cols, rows));
+    t.onResize(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => id !== null && ptyResize(id, t.cols, t.rows), RESIZE_DELAY);
+    });
     t.onBell(() => onsignal?.({ kind: "notify", message: "" }));
     for (const [code, parse] of [
       [9, parseOsc9],
@@ -278,19 +414,30 @@
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      // Hidden or detached terminals have no size to fit to.
-      frame = requestAnimationFrame(() => host?.clientWidth > 0 && f.fit());
+      frame = requestAnimationFrame(() => {
+        // Hidden or detached terminals have no size to fit to.
+        if (!(host?.clientWidth > 0)) return;
+        // Hidden tabs refit when shown, not on every frame of a window drag.
+        if (active) f.fit();
+        else needsFit = true;
+      });
     });
     observer.observe(host);
     if (active) t.focus();
 
     return () => {
       disposed = true;
+      endRun();
       if (perfOn) perfTerminals.delete(session);
       observer.disconnect();
       cancelAnimationFrame(frame);
-      unlistenExit.then((u) => u());
+      clearTimeout(resizeTimer);
+      unlistenExit.then(
+        (u) => u(),
+        () => {},
+      );
       if (id !== null) ptyKill(id);
+      detachWebgl();
       t.dispose();
       term = fit = null;
       ptyId = null;

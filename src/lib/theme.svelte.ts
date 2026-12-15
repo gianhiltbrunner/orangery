@@ -1,6 +1,16 @@
 import { untrack } from "svelte";
 import type { Theme, UiFont } from "./settings.svelte";
+import { load, save } from "./storage";
 import { themeById, type ThemeDef } from "./themes";
+
+/** localStorage key of the last theme, applied before the first paint (main.ts). */
+const CACHE_KEY = "theme";
+
+/** The theme the last run used, so a non-system theme doesn't flash system colours. */
+export function cachedTheme(): Theme {
+  const id = load<unknown>(CACHE_KEY, "system");
+  return typeof id === "string" && themeById(id) ? (id as Theme) : "system";
+}
 
 const media = matchMedia("(prefers-color-scheme: dark)");
 
@@ -33,6 +43,7 @@ class Appearance {
   set(theme: Theme) {
     const id = themeById(theme) ? theme : "system";
     this.theme = id;
+    save(CACHE_KEY, id === "system" ? null : id);
     if (id === "system") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = id;
     this.apply();

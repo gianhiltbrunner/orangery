@@ -2,7 +2,10 @@ import { listen } from "@tauri-apps/api/event";
 import { gitStatus, type GitChange, type GitStatus } from "./ipc";
 import { dirname } from "./paths";
 
-/** How long file changes are coalesced before git status runs again. */
+/**
+ * How long file changes are coalesced before git status runs again, at least:
+ * in a big repository it waits twice as long as the last run took.
+ */
 const REFRESH_DELAY = 400;
 
 export const statusLetter: Record<GitStatus, string> = {
@@ -30,6 +33,8 @@ export function indexChanges(root: string, changes: GitChange[]) {
  * Runs `run` at most once per `delay` however often `schedule` is called, and
  * never twice at once: a call during a run queues one more run after it.
  * Unlike a plain debounce, a steady stream of calls can't postpone it forever.
+ * The delay adapts to slow runs: max(`delay`, 2 × the last run's duration),
+ * so a slow `git status` can't keep a core busy.
  */
 export class Coalescer {
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -37,6 +42,7 @@ export class Coalescer {
   #again = false;
   #run: () => Promise<unknown>;
   #delay: number;
+  #lastDuration = 0;
 
   constructor(run: () => Promise<unknown>, delay: number) {
     this.#run = run;
@@ -47,8 +53,13 @@ export class Coalescer {
     if (this.#running) {
       this.#again = true;
     } else if (this.#timer === undefined) {
-      this.#timer = setTimeout(() => this.#fire(), this.#delay);
+      this.#timer = setTimeout(() => this.#fire(), this.delay);
     }
+  }
+
+  /** The wait before the next run. */
+  get delay() {
+    return Math.max(this.#delay, 2 * this.#lastDuration);
   }
 
   cancel() {
@@ -60,11 +71,13 @@ export class Coalescer {
   async #fire() {
     this.#timer = undefined;
     this.#running = true;
+    const started = performance.now();
     try {
       await this.#run();
     } catch {
       // The next change tries again.
     } finally {
+      this.#lastDuration = performance.now() - started;
       this.#running = false;
       if (this.#again) {
         this.#again = false;
@@ -96,7 +109,7 @@ export class GitState {
     this.tick++;
   }
 
-  /** Call after file-system changes; runs git at most every REFRESH_DELAY. */
+  /** Call after file-system changes; runs git at most every REFRESH_DELAY (or longer, see Coalescer). */
   schedule() {
     this.#refresher.schedule();
   }

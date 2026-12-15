@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { fileUrl } from "../ipc";
   import { dirname, resolvePath } from "../paths";
 
@@ -6,21 +7,33 @@
     path,
     text,
     onopen,
-  }: { path: string; text: string; onopen: (path: string) => void } = $props();
+    changes = null,
+  }: {
+    path: string;
+    text: string;
+    onopen: (path: string) => void;
+    /** The watcher's latest batch: images whose files changed are reloaded. */
+    changes?: { tick: number; paths: Set<string> } | null;
+  } = $props();
 
-  let html = $state("");
+  let article: HTMLElement;
 
   const isExternal = (href: string) => /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//");
+
+  /** Highlighted code blocks of the last render, reused while they don't change. */
+  let cache: { key: string; htmls: string[] } | null = null;
+  /** Bumped per image file the watcher reported, so only those reload. */
+  const imageVersions = new Map<string, number>();
+  /** Local image files of the current document. */
+  let images = new Set<string>();
 
   /**
    * Renders `src`, calling `show` with plain code blocks first and again once
    * they are highlighted (in a worker, so the text appears without waiting).
+   * If the code blocks are the ones highlighted last time, it renders once.
    */
   async function render(src: string, file: string, show: (html: string) => void) {
-    const [{ default: MarkdownIt }, hl] = await Promise.all([
-      import("markdown-it"),
-      import("../highlighter"),
-    ]);
+    const [{ default: MarkdownIt }, hl] = await Promise.all([import("markdown-it"), import("../highlighter")]);
     const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
     const tokens = md.parse(src, {});
     const blocks = tokens
@@ -29,27 +42,80 @@
 
     const dir = dirname(file);
     const image = md.renderer.rules.image!;
+    const found = new Set<string>();
     md.renderer.rules.image = (toks, idx, opts, env, self) => {
       const src = String(toks[idx].attrGet("src") ?? "");
       if (src && !isExternal(src)) {
-        toks[idx].attrSet("src", fileUrl(resolvePath(dir, decodeURI(src.split("#")[0]))));
+        const target = resolvePath(dir, decodeURI(src.split("#")[0]));
+        found.add(target);
+        const v = imageVersions.get(target);
+        toks[idx].attrSet("src", fileUrl(target) + (v ? `?v=${v}` : ""));
       }
       return image(toks, idx, opts, env, self);
     };
-    show(md.renderer.render(tokens, md.options, {}));
-    if (!blocks.some((b) => b.lang)) return;
-    // markdown-it asks for each fence in document order.
-    const highlighted = await hl.highlightBlocks(blocks);
-    let i = 0;
-    md.options.highlight = () => highlighted[i++] ?? "";
-    show(md.renderer.render(tokens, md.options, {}));
+    const withHighlights = (htmls: string[]) => {
+      let i = 0;
+      // markdown-it asks for each fence in document order.
+      md.options.highlight = () => htmls[i++] ?? "";
+      return md.renderer.render(tokens, md.options, {});
+    };
+    const key = JSON.stringify(blocks);
+    if (!blocks.some((b) => b.lang)) {
+      show(md.renderer.render(tokens, md.options, {}));
+    } else if (cache?.key === key) {
+      show(withHighlights(cache.htmls));
+    } else {
+      show(md.renderer.render(tokens, md.options, {}));
+      const htmls = await hl.highlightBlocks(blocks);
+      cache = { key, htmls };
+      show(withHighlights(htmls));
+    }
+    images = found;
+  }
+
+  /**
+   * Replaces the article's content, moving over the <img> elements whose
+   * source is unchanged so editing the text doesn't reload its images.
+   */
+  function show(html: string) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const old = new Map<string, HTMLImageElement[]>();
+    for (const img of article.querySelectorAll("img")) {
+      const src = img.getAttribute("src") ?? "";
+      old.set(src, [...(old.get(src) ?? []), img]);
+    }
+    for (const img of tpl.content.querySelectorAll("img")) {
+      const keep = old.get(img.getAttribute("src") ?? "")?.shift();
+      if (keep && keep.outerHTML === img.outerHTML) img.replaceWith(keep);
+    }
+    // eslint-disable-next-line svelte/no-dom-manipulating -- the article is ours alone; Svelte renders nothing inside it
+    article.replaceChildren(tpl.content);
   }
 
   $effect(() => {
+    const [t, p] = [text, path];
     let stale = false;
     // If highlighting fails, the plain rendering stays.
-    render(text, path, (h) => !stale && (html = h)).catch(() => {});
+    render(t, p, (h) => !stale && show(h)).catch(() => {});
     return () => (stale = true);
+  });
+
+  // An image file changed on disk: reload just that image (once per batch).
+  let seenTick = untrack(() => changes?.tick ?? 0);
+  $effect(() => {
+    if (!changes || changes.tick === seenTick) return;
+    seenTick = changes.tick;
+    for (const changed of changes.paths) {
+      if (!images.has(changed)) continue;
+      const v = (imageVersions.get(changed) ?? 0) + 1;
+      imageVersions.set(changed, v);
+      const url = fileUrl(changed);
+      for (const img of article.querySelectorAll("img")) {
+        const src = img.getAttribute("src") ?? "";
+        if (src === url || src.startsWith(`${url}?v=`)) img.setAttribute("src", `${url}?v=${v}`);
+      }
+    }
   });
 
   // Never let the webview navigate; relative links open in the preview.
@@ -65,7 +131,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<article class="markdown" onclick={click}>{@html html}</article>
+<article class="markdown" bind:this={article} onclick={click}></article>
 
 <style>
   .markdown {

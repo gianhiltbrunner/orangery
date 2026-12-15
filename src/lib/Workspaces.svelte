@@ -72,10 +72,18 @@
   >
     <span class="name">{root ? basename(root) : "No folder"}</span>
     {#if elsewhere}
-      <span class="flag" title={elsewhere === 1 ? "1 other folder needs you" : `${elsewhere} other folders need you`}></span>
+      <span class="flag" title={elsewhere === 1 ? "1 other folder needs you" : `${elsewhere} other folders need you`}
+      ></span>
     {/if}
     <svg class="caret" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <path
+        d="M4 6l4 4 4-4"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
     </svg>
   </button>
 

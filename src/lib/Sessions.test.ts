@@ -43,9 +43,20 @@ describe("new session menu", () => {
     const { store } = setup();
     await fireEvent.click(screen.getByTitle("New session"));
     const menu = screen.getByRole("menu", { name: "New session menu" });
-    const items = within(menu).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,", "Keyboard shortcuts"]);
-    expect(within(menu).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual(["Claude Code", "Shell"]);
+    const items = within(menu)
+      .getAllByRole("menuitem")
+      .map((b) => b.textContent!.replace(/\s+/g, " ").trim());
+    expect(items).toEqual([
+      "Claude claude Ctrl+Shift+T",
+      "Shell shell",
+      "Settings… Ctrl+Shift+,",
+      "Keyboard shortcuts",
+    ]);
+    expect(
+      within(menu)
+        .getAllByRole("img")
+        .map((i) => i.getAttribute("aria-label")),
+    ).toEqual(["Claude Code", "Shell"]);
     await fireEvent.click(within(menu).getByText("Shell"));
     expect(screen.queryByRole("menu", { name: "New session menu" })).toBeNull();
     expect(store.visible.map((s) => s.profile.name)).toEqual(["Shell"]);
@@ -66,7 +77,9 @@ describe("new session menu", () => {
   it("opens the shortcut overview from the menu", async () => {
     const { onsettings } = setup();
     await fireEvent.click(screen.getByTitle("New session"));
-    await fireEvent.click(within(screen.getByRole("menu", { name: "New session menu" })).getByText("Keyboard shortcuts"));
+    await fireEvent.click(
+      within(screen.getByRole("menu", { name: "New session menu" })).getByText("Keyboard shortcuts"),
+    );
     expect(onsettings).toHaveBeenCalledWith("shortcuts");
   });
 
@@ -86,8 +99,15 @@ describe("new session menu", () => {
   it("shows the same list as the + menu in an empty folder", async () => {
     const { store, onsettings } = setup(["shell", "claude"]);
     const card = () => screen.queryByRole("menu", { name: "New session" });
-    const items = within(card()!).getAllByRole("menuitem").map((b) => b.textContent!.replace(/\s+/g, " ").trim());
-    expect(items).toEqual(["Claude claude Ctrl+Shift+T", "Shell shell", "Settings… Ctrl+Shift+,", "Keyboard shortcuts"]);
+    const items = within(card()!)
+      .getAllByRole("menuitem")
+      .map((b) => b.textContent!.replace(/\s+/g, " ").trim());
+    expect(items).toEqual([
+      "Claude claude Ctrl+Shift+T",
+      "Shell shell",
+      "Settings… Ctrl+Shift+,",
+      "Keyboard shortcuts",
+    ]);
     await fireEvent.click(within(card()!).getByText("Settings…"));
     expect(onsettings).toHaveBeenCalledWith();
     await fireEvent.click(within(card()!).getByText("Shell"));
@@ -279,6 +299,29 @@ describe("tabs", () => {
     expect(tabs()).toHaveLength(1);
     expect(screen.getByTestId(`terminal-${a.key}`).parentElement!.classList.contains("hidden")).toBe(true);
   });
+
+  it("moves inactive panes off-screen, inert and aria-hidden, and shows the active one", async () => {
+    const { store, profile } = setup();
+    const a = store.add(profile("shell"), "/r");
+    const b = store.add(profile("shell"), "/r");
+    await tick();
+    const paneOf = (key: number) => screen.getByTestId(`terminal-${key}`).parentElement!;
+    const state = (key: number) => {
+      const pane = paneOf(key);
+      return {
+        hidden: pane.classList.contains("hidden"),
+        inert: pane.hasAttribute("inert"),
+        ariaHidden: pane.getAttribute("aria-hidden"),
+        active: screen.getByTestId(`terminal-${key}`).dataset.active,
+      };
+    };
+    expect(state(b.key)).toEqual({ hidden: false, inert: false, ariaHidden: null, active: "true" });
+    expect(state(a.key)).toEqual({ hidden: true, inert: true, ariaHidden: "true", active: "false" });
+    store.activate(a.key);
+    await tick();
+    expect(state(a.key)).toEqual({ hidden: false, inert: false, ariaHidden: null, active: "true" });
+    expect(state(b.key)).toEqual({ hidden: true, inert: true, ariaHidden: "true", active: "false" });
+  });
 });
 
 describe("tab numbers", () => {
@@ -419,7 +462,12 @@ describe("terminal theme", () => {
     expect(paneOf(boxed.key).classList.contains("sandboxed")).toBe(true);
     expect(paneOf(boxed.key).querySelector(".sandbox-label")!.textContent!.trim()).toBe("Docker Sandbox");
     expect(paneOf(plain.key).classList.contains("sandboxed")).toBe(false);
-    expect(mounted.get(boxed.key)!.sandbox).toEqual({ agent: "codex", args: ["-m", "x"], error: undefined });
+    expect(mounted.get(boxed.key)!.sandbox).toEqual({
+      provider: "sbx",
+      agent: "codex",
+      args: ["-m", "x"],
+      error: undefined,
+    });
     expect(mounted.get(plain.key)!.sandbox).toBeNull();
   });
 
@@ -446,7 +494,7 @@ describe("terminal theme", () => {
     await fireEvent.click(within(tabs()[0]).getByTitle("Close"));
     await vi.waitFor(() => expect(store.find(s.key)).toBeUndefined());
     expect(askMock.mock.calls[0][0]).toBe('Close "Claude"? Claude will be stopped and its sandbox removed.');
-    await vi.waitFor(() => expect(removed).toEqual([{ name: `orangery-${s.tabId}` }]));
+    await vi.waitFor(() => expect(removed).toEqual([{ provider: "sbx", name: `orangery-${s.tabId}` }]));
     clearMocks();
   });
 

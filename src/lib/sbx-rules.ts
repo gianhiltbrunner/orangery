@@ -35,7 +35,10 @@ const TITLES: Record<string, string> = {
 /** `default-some-thing` → "Some thing", for groups a newer sbx adds. */
 function title(id: string) {
   if (TITLES[id]) return TITLES[id];
-  const words = id.replace(/^default-/, "").replace(/[-_]+/g, " ").trim();
+  const words = id
+    .replace(/^default-/, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
   return words ? words[0].toUpperCase() + words.slice(1) : id;
 }
 
