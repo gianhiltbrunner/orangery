@@ -218,6 +218,12 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
   private let queue = DispatchQueue(label: "frames")
   /// The part of the window compared, as fractions of its size.
   private let crop: CGRect
+  /// While armed: the frame from before an action, and the first later frame
+  /// that differs from it in at least `armedCount` sampled pixels.
+  private var baseline: [UInt8]?
+  private var armedCount = 0
+  private var armedSince = 0.0
+  private var hit: Double?
 
   init(crop: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) {
     self.crop = crop
@@ -279,6 +285,11 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     last = sampled
     lock.lock()
+    if let base = baseline, hit == nil, time >= armedSince, base.count == sampled.count {
+      var vsBase = 0
+      for i in 0..<sampled.count where abs(Int(base[i]) - Int(sampled[i])) > 8 { vsBase += 1 }
+      if vsBase >= armedCount { hit = time }
+    }
     changes.append((time, share, differ))
     if changes.count > 20_000 { changes.removeFirst(10_000) }
     lock.unlock()
@@ -297,18 +308,40 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     return nil
   }
 
-  /// When the first frame after `since` changed at least `minCount` sampled
-  /// pixels (e.g. a burst of typed characters, not a blinking cursor).
-  func firstChange(since: Double, minCount: Int, timeout: Double = 5) -> Double? {
+  /// Remembers the current frame; call right before an action (typing).
+  func arm(minCount: Int, since: Double) {
+    lock.lock()
+    baseline = last
+    armedCount = minCount
+    armedSince = since
+    hit = nil
+    lock.unlock()
+  }
+
+  /// How long after `since` a frame first differed from the armed one by at
+  /// least `minCount` sampled pixels: typed text shows up whole, however many
+  /// frames it takes, while a blinking cursor never adds up.
+  func firstChange(since: Double, minCount: Int, timeout: Double = 10) -> Double? {
     let deadline = now() + timeout
     while now() < deadline {
-      pause(0.005)
+      pause(0.004)
       lock.lock()
-      let hit = changes.first { $0.time >= since && $0.count >= minCount }
+      let got = hit
       lock.unlock()
-      if let hit { return hit.time - since }
+      if let got {
+        disarm()
+        return got - since
+      }
     }
+    disarm()
     return nil
+  }
+
+  private func disarm() {
+    lock.lock()
+    baseline = nil
+    hit = nil
+    lock.unlock()
   }
 
   /// Waits until the content settled after `since`: the first and last real
@@ -566,13 +599,14 @@ func type(_ text: String) {
 
 /// Keystroke → echo on screen, for `echoSamples` bursts of 32 wide letters
 /// (enough pixels to tell from a blinking cursor), each line ended with Return.
-func echoLatency(_ watcher: FrameWatcher) -> [Double] {
+func echoLatency(_ watcher: FrameWatcher, samples: Int = echoSamples) -> [Double] {
   var out: [Double] = []
-  for _ in 0..<echoSamples {
+  for _ in 0..<samples {
     let text = String((0..<32).map { _ in ["M", "W", "H", "B"].randomElement()! })
     let t0 = now()
+    watcher.arm(minCount: 40, since: t0)
     type(text)
-    if let d = watcher.firstChange(since: t0, minCount: 40, timeout: 3) { out.append(d) }
+    if let d = watcher.firstChange(since: t0, minCount: 40, timeout: 10) { out.append(d) }
     pause(0.15)
     key(36)  // Return
     pause(0.35)
@@ -662,7 +696,7 @@ func liveUpdates(_ watcher: FrameWatcher, count: Int = 12) -> [Double] {
   for i in 1...count {
     let t0 = now()
     try? liveText(i).write(to: file, atomically: true, encoding: .utf8)
-    if let d = watcher.firstBigChange(since: t0, timeout: 5) { out.append(d) }
+    if let d = watcher.firstBigChange(since: t0, timeout: 15) { out.append(d) }
     pause(0.7)
   }
   return out
@@ -683,7 +717,7 @@ func openTimes(_ pid: pid_t, _ window: CGRect, _ watcher: FrameWatcher) -> [Doub
     for f in files.prefix(3) {
       let t0 = now()
       guard clickRow(pid, f.name, window) else { continue }
-      if let s = watcher.settle(since: t0, timeout: 10) { out.append(s.last) }
+      if let s = watcher.settle(since: t0, timeout: 15) { out.append(s.last) }
       pause(0.3)
     }
   }
@@ -800,7 +834,7 @@ func runLoad() async throws -> String {
   enc.outputFormatting = [.prettyPrinted, .sortedKeys]
   try enc.encode(phases).write(to: resultsDir.appendingPathComponent("load-\(stamp).json"))
   var md = "# Orangery under load\n\n"
-  md += "Measured \(ISO8601DateFormatter().string(from: Date())), Orangery "
+  md += "Measured \(ISO8601DateFormatter().string(from: Date())) (\(powerState())), Orangery "
   md += "\((NSDictionary(contentsOfFile: "/Applications/Orangery.app/Contents/Info.plist")?["CFBundleShortVersionString"] as? String) ?? "?"). "
   md += "Echo: 32 typed letters → drawn in the active terminal (`cat`). Busy tabs print a 300 KB file in a loop. "
   md += "The file flood creates and deletes files in node_modules (gitignored) and src as fast as it can.\n\n"
@@ -820,6 +854,90 @@ func runLoad() async throws -> String {
   row("File operations during the phase") { $0.fileOps.map { "\($0)" } ?? "–" }
   try md.write(to: resultsDir.appendingPathComponent("load-\(stamp).md"), atomically: true, encoding: .utf8)
   return md
+}
+
+
+// MARK: - Freeze probe: `run.sh freeze`
+//
+// Reproduces the 5-tab flood and records where the time goes: CPU per
+// process (the app, WebKit's page process, GPU, network), `sample` call
+// stacks of each, and keystroke echo with long timeouts.
+
+func powerState() -> String {
+  let p = Process()
+  let pipe = Pipe()
+  p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+  p.arguments = ["-g", "batt"]
+  p.standardOutput = pipe
+  try? p.run()
+  p.waitUntilExit()
+  let batt = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+  let source = batt.contains("AC Power") ? "on power" : "on battery"
+  return ProcessInfo.processInfo.isLowPowerModeEnabled ? "\(source), Low Power Mode on" : source
+}
+
+func cpuPerProcess(_ pids: [pid_t], seconds: Double) -> [(pid: pid_t, name: String, percent: Double)] {
+  let before = pids.map { cpuSeconds([$0]) }
+  let t0 = now()
+  pause(seconds)
+  let wall = now() - t0
+  return pids.enumerated().map { i, pid in (pid, processName(pid), (cpuSeconds([pid]) - before[i]) / wall * 100) }
+}
+
+func runFreeze() async throws -> String {
+  try makeProject()
+  try makeLoadProject()
+  let dir = resultsDir.appendingPathComponent(
+    "freeze-" + ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-"))
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  var md = "# Freeze probe: \(busyTabs) tabs flooding output\n\nPower: \(powerState()).\n\n"
+
+  let (p, before, w) = try await launchLoad(busy: busyTabs)
+  let term = FrameWatcher(crop: terminalCrop)
+  try await term.start(window: w.id)
+  let idle = echoLatency(term, samples: 8)
+  md += "Echo before the floods start: \(idle.map { ms($0) }.joined(separator: ", "))\n\n"
+
+  let digits: [CGKeyCode] = [18, 19, 20, 21, 23, 22]
+  for i in 1...busyTabs {
+    key(digits[i], command: true)
+    pause(1.0)
+  }
+  key(digits[0], command: true)
+  pause(5)
+
+  var pids = family(p.processIdentifier)
+  for pid in allPids() where !before.contains(pid) && processName(pid).contains("WebKit") { pids.append(pid) }
+  pids = Array(Set(pids)).sorted()
+  let cpu = cpuPerProcess(pids, seconds: 5)
+  md += "| Process | CPU, % of one core |\n|---|---|\n"
+  for c in cpu.sorted(by: { $0.percent > $1.percent }) {
+    md += "| \(c.name) (\(c.pid)) | \(String(format: "%.0f %%", c.percent)) |\n"
+  }
+
+  // Call stacks of the busy processes, sampled together for 4 s.
+  var samplers: [Process] = []
+  for c in cpu where c.percent > 5 {
+    let s = Process()
+    // Hardened processes (WebKit's helpers, a signed app) can only be sampled
+    // as root: `run.sh freeze` asks for the password once (sudo -v).
+    s.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+    let file = dir.appendingPathComponent("sample-\(c.name)-\(c.pid).txt")
+    s.arguments = ["-n", "/usr/bin/sample", String(c.pid), "4", "-mayDie", "-file", file.path]
+    s.standardOutput = FileHandle.nullDevice
+    s.standardError = FileHandle.nullDevice
+    try? s.run()
+    samplers.append(s)
+  }
+  let loaded = echoLatency(term, samples: 8)
+  for s in samplers { s.waitUntilExit() }
+  await term.stop()
+  md += "\nEcho with the floods running (10 s timeout): "
+  md += loaded.isEmpty ? "none within 10 s" : loaded.map { ms($0) }.joined(separator: ", ")
+  md += " (\(loaded.count)/8 seen)\n\nCall stacks: `sample-*.txt` in this folder.\n"
+  quit(p)
+  try md.write(to: dir.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
+  return md + "\nSaved to \(dir.path)\n"
 }
 
 // MARK: - Report
@@ -896,6 +1014,16 @@ func main() async {
   if !AXIsProcessTrustedWithOptions(prompt) {
     log("Allow Accessibility for this terminal (System Settings › Privacy & Security), then run again.")
     exit(1)
+  }
+  if CommandLine.arguments.dropFirst().first == "freeze" {
+    do {
+      try FileManager.default.createDirectory(at: resultsDir, withIntermediateDirectories: true)
+      print(try await runFreeze())
+    } catch {
+      log("Failed: \(error)")
+      exit(1)
+    }
+    return
   }
   if CommandLine.arguments.dropFirst().first == "load" {
     do {

@@ -439,3 +439,60 @@ fn missing_program_is_an_error() {
     let argv = ["/nonexistent/orangery-test-binary".to_string()];
     assert!(mgr.spawn(&argv, Path::new("/"), &[], 80, 24, |_| {}, || {}).is_err());
 }
+
+/// Debugging aid (ignored): keystroke echo through the PTY layer while 5
+/// other sessions flood output that is acknowledged at once, as if the UI
+/// parsed it instantly. Shows whether Rust's side slows down under load.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn perf_echo_under_flood_in_the_pty_layer() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let mgr = Arc::new(PtyManager::default());
+    let flooded = Arc::new(AtomicUsize::new(0));
+    let mut floods = Vec::new();
+    for _ in 0..5 {
+        let id = mgr.reserve_id();
+        let (m, f) = (mgr.clone(), flooded.clone());
+        let argv = ["/bin/sh".to_string(), "-c".into(), "while true; do cat /usr/share/dict/words; done".into()];
+        mgr.spawn_with_id(
+            id,
+            &argv,
+            Path::new("/"),
+            &[],
+            200,
+            50,
+            move |b| {
+                f.fetch_add(b.len(), Ordering::Relaxed);
+                m.ack(id, b.len());
+            },
+            || {},
+        )
+        .unwrap();
+        floods.push(id);
+    }
+    let mut echo = Probe::spawn(&mgr, "stty -icanon; cat", &[]);
+    std::thread::sleep(Duration::from_secs(2));
+    let start_bytes = flooded.load(Ordering::Relaxed);
+    let t_start = Instant::now();
+    let mut lat = Vec::new();
+    for i in 0..50 {
+        let marker = format!("k{i:03}");
+        let t0 = Instant::now();
+        mgr.write(echo.id, marker.as_bytes()).unwrap();
+        echo.expect(&marker);
+        lat.push(t0.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mb_s = (flooded.load(Ordering::Relaxed) - start_bytes) as f64 / t_start.elapsed().as_secs_f64() / 1e6;
+    lat.sort();
+    eprintln!(
+        "echo under 5 floods: p50 {:?}, p95 {:?}, max {:?}; floods delivered {mb_s:.0} MB/s",
+        lat[25], lat[47], lat[49]
+    );
+    for id in floods {
+        mgr.kill(id);
+    }
+    mgr.kill(echo.id);
+}

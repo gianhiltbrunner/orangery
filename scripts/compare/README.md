@@ -30,3 +30,7 @@ Orangery only, about 8 minutes: how it holds up while agents work. In three phas
 - **Memory.**
 
 Results: `/Users/Shared/orangery-bench/results/load-<time>.md`. Don't touch the mouse or keyboard while it runs: it types into Orangery.
+
+## Freeze probe: `run.sh freeze`
+
+Reproduces the 5-tab flood (about 1 minute) and records where the time goes: CPU per process (Orangery, WebKit's page, GPU and network processes), their call stacks (`sample`, which needs your password once for WebKit's hardened processes), and keystroke echo before and during the flood. Results: `/Users/Shared/orangery-bench/results/freeze-<time>/`.
