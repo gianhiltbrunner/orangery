@@ -217,12 +217,21 @@ pub fn canonical_dir(path: &str) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Where settings live; a perf run uses its own folder instead.
+/// Where settings live; a perf run uses its own folder instead, and so does
+/// an app started with `ORANGERY_CONFIG_DIR` (e.g. a benchmark's fresh one).
 pub fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
     match perf::get() {
         Some(p) => Ok(p.dir.clone()),
-        None => Ok(app.path().app_config_dir()?),
+        None => match config_dir_override(std::env::var_os("ORANGERY_CONFIG_DIR")) {
+            Some(dir) => Ok(dir),
+            None => Ok(app.path().app_config_dir()?),
+        },
     }
+}
+
+/// `ORANGERY_CONFIG_DIR`, if it names an absolute folder (else ignored).
+pub fn config_dir_override(var: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var.map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// What MCP tool calls and status reports do: they reach the UI as events.

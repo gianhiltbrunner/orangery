@@ -48,6 +48,7 @@ pub fn run() {
         .setup(|app| {
             perf::mark("setup_start");
             if perf::get().is_none()
+                && state::config_dir_override(std::env::var_os("ORANGERY_CONFIG_DIR")).is_none()
                 && let Ok(dir) = app.path().app_config_dir()
             {
                 settings::migrate_config_dir(&dir);

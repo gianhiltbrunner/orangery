@@ -289,3 +289,12 @@ fn ending_a_window_ends_only_its_shells_and_edits() {
     end_all(&state);
     main_exit.recv_timeout(std::time::Duration::from_secs(10)).expect("main's shell ended at quit");
 }
+
+#[test]
+fn config_dir_override_takes_absolute_folders_only() {
+    let abs = std::env::temp_dir().join("orangery-bench");
+    assert_eq!(config_dir_override(Some(abs.clone().into_os_string())), Some(abs));
+    assert_eq!(config_dir_override(Some("relative/dir".into())), None);
+    assert_eq!(config_dir_override(Some("".into())), None);
+    assert_eq!(config_dir_override(None), None);
+}
