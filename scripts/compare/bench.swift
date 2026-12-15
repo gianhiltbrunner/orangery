@@ -178,8 +178,18 @@ func footprint(_ pid: pid_t) -> UInt64 {
   return r == 0 ? info.ri_phys_footprint : 0
 }
 
-func memory(_ root: pid_t) -> (bytes: UInt64, processes: Int) {
-  let pids = family(root)
+func processName(_ pid: pid_t) -> String {
+  var buf = [CChar](repeating: 0, count: 256)
+  return proc_name(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+}
+
+/// The app's processes (see `family`), plus WebKit helpers that started
+/// since its launch: macOS runs a WebView's content, GPU and network work in
+/// such helpers, which aren't always attributed to the app. Counted the same
+/// way for both apps.
+func memory(_ root: pid_t, newSince before: Set<pid_t>) -> (bytes: UInt64, processes: Int) {
+  var pids = Set(family(root))
+  for pid in allPids() where !before.contains(pid) && processName(pid).contains("WebKit") { pids.insert(pid) }
   return (pids.reduce(0) { $0 + footprint($1) }, pids.count)
 }
 
@@ -350,13 +360,22 @@ func launch(_ app: AppUnderTest) throws -> Process {
   return p
 }
 
+/// Quits like ⌘Q (an Apple Event), so neither app reports a crash; a
+/// signal only if it doesn't go within 10 s.
 func quit(_ p: Process) {
   guard p.isRunning else { return }
-  p.terminate()
-  let deadline = now() + 8
+  NSRunningApplication(processIdentifier: p.processIdentifier)?.terminate()
+  var deadline = now() + 10
   while p.isRunning && now() < deadline { pause(0.1) }
+  if p.isRunning {
+    log("  didn't quit within 10 s: sending SIGTERM")
+    p.terminate()
+    deadline = now() + 5
+    while p.isRunning && now() < deadline { pause(0.1) }
+  }
   if p.isRunning { kill(p.processIdentifier, SIGKILL) }
-  pause(1.5)
+  // Let its helpers go too before the next launch.
+  pause(2)
 }
 
 func bench(_ app: AppUnderTest) async throws -> AppResult {
@@ -364,9 +383,10 @@ func bench(_ app: AppUnderTest) async throws -> AppResult {
   let plist = URL(fileURLWithPath: app.executable).deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("Info.plist")
   result.version = (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String) ?? "?"
-  var running: Process?
+  var running: (process: Process, before: Set<pid_t>)?
   for run in 1...startupRuns {
     log("\(app.name): startup \(run)/\(startupRuns)")
+    let before = Set(allPids())
     let t0 = now()
     let p = try launch(app)
     var window: (id: CGWindowID, frame: CGRect)?
@@ -383,12 +403,12 @@ func bench(_ app: AppUnderTest) async throws -> AppResult {
       await watcher.stop()
     }
     pause(3)
-    let mem = memory(p.processIdentifier)
+    let mem = memory(p.processIdentifier, newSince: before)
     result.startup.append(StartupRun(window: windowAt, ready: ready, memory: mem.bytes, processes: mem.processes))
     log("  window \(ms(windowAt)), ready \(ms(ready)), memory \(mb(mem.bytes)) in \(mem.processes) processes")
-    if run == startupRuns { running = p } else { quit(p) }
+    if run == startupRuns { running = (p, before) } else { quit(p) }
   }
-  guard let p = running, let w = mainWindow(of: p.processIdentifier) else { return result }
+  guard let (p, before) = running, let w = mainWindow(of: p.processIdentifier) else { return result }
   // Opening files: click each in the tree, in turn.
   NSRunningApplication(processIdentifier: p.processIdentifier)?.activate()
   AXUIElementSetAttributeValue(
@@ -414,7 +434,7 @@ func bench(_ app: AppUnderTest) async throws -> AppResult {
     }
   }
   await watcher.stop()
-  result.memoryAfterOpen = memory(p.processIdentifier).bytes
+  result.memoryAfterOpen = memory(p.processIdentifier, newSince: before).bytes
   quit(p)
   return result
 }
@@ -453,6 +473,7 @@ func main() async {
   NSApplication.shared.setActivationPolicy(.accessory)
   // BENCH_DRY=1: only the project, the profiles and a memory reading of this process.
   if ProcessInfo.processInfo.environment["BENCH_DRY"] == "1" {
+    let before = Set(allPids())
     do {
       try makeProject()
       try freshProfiles()
@@ -460,7 +481,7 @@ func main() async {
       log("Failed: \(error)")
       exit(1)
     }
-    let m = memory(getpid())
+    let m = memory(getpid(), newSince: before)
     log("dry run: project and profiles in \(base.path); responsible-pid lookup \(responsibleFor == nil ? "missing" : "found"); this process \(mb(m.bytes)) in \(m.processes) process(es)")
     exit(0)
   }
