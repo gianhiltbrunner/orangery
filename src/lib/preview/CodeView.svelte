@@ -11,8 +11,10 @@
   let root: HTMLDivElement;
 
   // Plain text renders immediately; highlighted HTML replaces it when ready.
+  // A file highlighted recently shows coloured at once (see highlighter.ts).
   let html = $state<string | null>(null);
   let shownPath = "";
+  let highlighter: typeof import("../highlighter") | null = null;
 
   $effect(() => {
     const [p, t] = [path, text];
@@ -24,11 +26,16 @@
       html = null;
       return;
     }
+    const cached = highlighter?.cachedFile(p, t);
+    if (cached !== undefined) {
+      html = cached;
+      return;
+    }
     let stale = false;
     // Shiki stays out of the startup bundle; it loads with the first code file
     // and runs in a worker, so the plain text paints right away.
     import("../highlighter")
-      .then((m) => m.highlightFile(p, t))
+      .then((m) => (highlighter = m).highlightFile(p, t))
       .then(
         (h) => !stale && (html = h),
         () => {},

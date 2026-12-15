@@ -8,6 +8,8 @@
 // terminal it runs in. Results go to /Users/Shared/orangery-bench/results.
 
 import AppKit
+import CoreImage
+import ImageIO
 import ApplicationServices
 import CoreMedia
 import Darwin
@@ -227,6 +229,10 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
   private let queue = DispatchQueue(label: "frames")
   /// The part of the window compared, as fractions of its size.
   private let crop: CGRect
+  /// While set: frames that changed are saved here as PNGs (timed from `saveSince`).
+  var saveDir: URL?
+  var saveSince = 0.0
+  private var saved = 0
   /// While armed: the frame from before an action, and the first later frame
   /// that differs from it in at least `armedCount` sampled pixels.
   private var baseline: [UInt8]?
@@ -293,6 +299,17 @@ final class FrameWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
       share = Double(differ) / Double(max(sampled.count, 1))
     }
     last = sampled
+    if let dir = saveDir, share > 0.0005, saved < 12 {
+      saved += 1
+      let ci = CIImage(cvPixelBuffer: buffer)
+      if let cg = CIContext().createCGImage(ci, from: ci.extent) {
+        let url = dir.appendingPathComponent(String(format: "frame-%03.0fms.png", (time - saveSince) * 1000))
+        if let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+          CGImageDestinationAddImage(dest, cg, nil)
+          CGImageDestinationFinalize(dest)
+        }
+      }
+    }
     lock.lock()
     if let base = baseline, hit == nil, time >= armedSince, base.count == sampled.count {
       var vsBase = 0
@@ -1093,14 +1110,23 @@ func runOpenProbe() async throws -> String {
     try await watcher.start(window: win.id)
     md += "\n## \(tabs == 0 ? "No terminal tab" : "One idle terminal tab (`cat`)")\n\n"
     for (i, name) in ["small.ts", "medium.ts", "small.ts", "big.ts", "medium.ts", "small.ts"].enumerated() {
+      // Click 5 (medium.ts again): save its frames.
+      if i == 4, let dir = ProcessInfo.processInfo.environment["BENCH_FRAMES"] {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        watcher.saveDir = URL(fileURLWithPath: dir)
+      }
+      watcher.saveSince = now() + 0.2
       guard let t0 = clickRow(p.processIdentifier, name, win.frame) else { continue }
+      watcher.saveSince = t0
       let tl = watcher.timeline(since: t0, seconds: 0.8)
       md += "- click \(i + 1) `\(name)`: " + tl.map { String(format: "%.0f ms (%.1f%%)", $0.0 * 1000, $0.1 * 100) }
         .joined(separator: ", ") + "\n"
+      watcher.saveDir = nil
       pause(0.6)
     }
     await watcher.stop()
     quit(p)
+    if ProcessInfo.processInfo.environment["BENCH_FRAMES"] != nil { break }
   }
   let file = resultsDir.appendingPathComponent(
     "openprobe-" + ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-") + ".md")
