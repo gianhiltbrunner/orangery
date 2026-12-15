@@ -12,6 +12,7 @@
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
   import { rejectedFlag } from "./agents";
+  import { outputGate } from "./output-gate";
   import { DEFAULT_PROVIDER, providerOf, type ProviderId } from "./sandbox-providers";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
@@ -178,6 +179,8 @@
     const shown = active;
     if (!term || !fit) return;
     if (shown) {
+      // Output that waited while hidden is parsed now, before anything new.
+      outputGate.flush(session);
       attachWebgl(term);
       if (needsFit && host?.clientWidth > 0) {
         needsFit = false;
@@ -323,7 +326,11 @@
         t.rows,
         (bytes) => {
           const n = bytes.length;
-          t.write(bytes, () => consumed(r, n));
+          // Hidden tabs parse on a shared budget (see output-gate.ts); acks
+          // follow parsing, so a flooding program is paced, not dropped.
+          outputGate.push(session, n, active, () => {
+            if (!disposed) t.write(bytes, () => consumed(r, n));
+          });
           if (early.length < 8192) {
             early += new TextDecoder().decode(bytes);
             checkRefused();
@@ -377,6 +384,8 @@
 
     /** This terminal's pty (`id`) exited. */
     const exit = () => {
+      // Everything it printed comes before the exit notice.
+      outputGate.flush(session);
       endRun();
       if (nothingToResume()) {
         fellBack = true;
@@ -455,6 +464,7 @@
 
     return () => {
       disposed = true;
+      outputGate.drop(session);
       endRun();
       if (perfOn) perfTerminals.delete(session);
       observer.disconnect();

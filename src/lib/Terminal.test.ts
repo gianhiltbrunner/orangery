@@ -391,9 +391,12 @@ describe("Terminal session", () => {
     ]);
   });
 
-  it("acknowledges output of a hidden tab too", async () => {
+  it("acknowledges output of a hidden tab too, once its turn to be parsed came", async () => {
     const { term } = await setup({ active: false });
     ipc.onData!(new Uint8Array(10));
+    // Hidden output waits for the shared budget's next tick (output-gate.ts).
+    expect(term.written).toHaveLength(0);
+    await vi.waitFor(() => expect(term.written).toHaveLength(1));
     term.parsed();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["ack", 7, 10]));
   });
@@ -617,8 +620,9 @@ describe("Terminal rendering", () => {
     const { term } = await setup({ active: false, onoutput, onsignal, ontitle });
     expect(xterm.FakeWebgl.all).toEqual([]);
     ipc.onData!(new TextEncoder().encode("working\x1b]9;Build done\x07"));
-    expect(term.written.join("")).toContain("working");
     expect(onoutput).toHaveBeenCalledOnce();
+    // Parsed on the hidden budget's next tick, not dropped.
+    await vi.waitFor(() => expect(term.written.join("")).toContain("working"));
     // xterm parses the hidden terminal's output like any other.
     expect(term.osc.get(9)!("Build done")).toBe(true);
     expect(onsignal).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "notify", message: "Build done" }));
@@ -681,5 +685,25 @@ describe("an agent refusing Orangery's options", () => {
     await tick();
     await fireEvent.click(screen.getByTitle("Dismiss"));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("hidden output on a budget", () => {
+  it("writes what a hidden tab queued as soon as it's shown, before anything new", async () => {
+    const r = await hosted({ active: false, theme: light, fontSize: 13 });
+    const text = (s: string) => new TextEncoder().encode(s);
+    ipc.onData!(text("queued "));
+    await r.set({ active: true });
+    ipc.onData!(text("new"));
+    expect(r.term.written.join("")).toBe("queued new");
+  });
+
+  it("writes a hidden tab's queued output before its exit notice", async () => {
+    const { term } = await setup({ active: false });
+    ipc.onData!(new TextEncoder().encode("last words"));
+    events.handlers.get("pty-exit")!({ payload: 7 });
+    const all = term.written.join("");
+    expect(all.indexOf("last words")).toBeGreaterThanOrEqual(0);
+    expect(all.indexOf("last words")).toBeLessThan(all.indexOf("process exited"));
   });
 });

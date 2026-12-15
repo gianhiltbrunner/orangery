@@ -570,10 +570,14 @@
      them off-screen: xterm pauses rendering only when its IntersectionObserver
      says the terminal isn't visible, which visibility:hidden doesn't change.
      Output is still parsed (notifications, titles, acks); only drawing stops. */
+  /* Hidden tabs: off-screen, so xterm stops drawing them, and out of layout
+     (content-visibility), so their changing text costs nothing until shown.
+     They keep their size, and keep parsing output (see output-gate.ts). */
   .pane.hidden {
     transform: translateX(-200vw);
     visibility: hidden;
     pointer-events: none;
+    content-visibility: hidden;
   }
   .empty {
     display: grid;
