@@ -4,17 +4,17 @@
 
 A small, snappy, open-source desktop app for one workflow: browse a folder, preview files, review what changed, and run coding agents (Claude Code, Codex, Aider, …) in real terminals next to them. The agents do the editing; the app shows the results live.
 
-- **Left:** file tree (respects `.gitignore`), updates live
+- **Left:** file tree (respects `.gitignore`), updates live. Right-click a file or folder to create, copy its path, send it to a session or move it to the Trash (⌘⌫); the button above the tree collapses every folder.
 - **Center:** preview (code, Markdown, PDF, images) that reloads when files change; **File | Changes** shows a file's uncommitted git diff, and **Edit** allows quick edits (⌘S saves, never silently overwriting an agent's newer version). Changed files are marked in the tree.
-- **Sessions:** terminal tabs running in parallel; they take the full height when no file is open. Each session comes from a profile you define in Settings: a name and a command typed into your login shell. Double-click a tab to rename it.
+- **Sessions:** terminal tabs running in parallel; they take the full height when no file is open. Each session comes from a profile you define in Settings: a name and a command typed into your login shell. A tab is named by its program's terminal title (Claude Code, Codex and opencode name their sessions; for pi, Orangery names it from your first message and then a short generated title); double-click a tab to rename it yourself. Tabs you aren't looking at keep running and notifying, but don't draw.
 
 - **Folders:** the folder name in the sidebar is a switcher. Each folder keeps its own tabs, which keep running while you look at another folder.
 - **Attention:** a tab turns amber when its program needs you (terminal notifications OSC 9/777/99, the bell, progress reports, or output going quiet after real work). If you can't see that tab, you also get a desktop notification and a Dock badge.
-- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs start when you first open them, using the profile's _resume_ command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Orangery which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
+- **Restart-safe:** every window's tabs, names, order, folders and open file are saved. Restored tabs show their last title and start when you first open them, using the profile's _resume_ command (e.g. `codex resume --last`) if set. Each Claude tab resumes its own conversation: a small `SessionStart` hook (passed with `--settings`) tells Orangery which conversation the tab runs, so it follows `/clear`, `/resume` and compaction.
 
-- **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Orangery's small MCP server (via flags/env in their default command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
+- **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Orangery's small MCP server (via flags/env in their command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Your own profiles get the same when they run one of these programs (e.g. `claude --model opus`); a profile's `agent` setting overrides the guess, `none` turns it off. If an agent ever refuses one of Orangery's options (it changed, or Orangery is out of date), the tab offers to start your profile's own command instead. Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
 
-Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **L** send selection to session, **B** show/hide files, **T** new session from the first profile, **1–9** switch session, **,** settings. **Esc** in the preview closes it.
+Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **N** new file, **B** show/hide files, **L** send selection to session, **E** edit the shown file, **T** new session from the first profile, **1–9** switch session, **,** settings. **⌘⌫** (elsewhere Delete) moves the selected tree item to the Trash; **Esc** in the preview closes it. Settings › Shortcuts lists them all.
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.
 
@@ -42,7 +42,7 @@ Orangery has no telemetry and makes no network calls of its own. The MCP server 
 
 ## Sandboxed agents (Docker Sandboxes)
 
-Agents can run in a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Orangery doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
+Agents can run in a sandbox. Sandbox providers sit behind an adapter; the one supported today is [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/): a microVM per tab that sees only the session's folder (mounted at the same path, so previews update live), with network access set by rules and credentials kept on the host. Orangery doesn't ship or install it: install `sbx` yourself (macOS: `brew trust docker/tap && brew install docker/tap/sbx`, Windows: `winget install -h Docker.sbx`) and sign in once with `sbx login`. Docker Desktop isn't needed.
 
 - **Per profile:** Settings → Sessions → a profile → _Runs in: Docker Sandbox_, with the agent's own allowed and blocked hosts. Claude, Codex, opencode and plain shells can run in one. Tabs show a _sandbox_ badge and a green edge.
 - **Settings → Sandbox:** whether `sbx` is installed, **Agents must run in a sandbox** (agents never start on the host, plain shells still do), **Orangery's MCP server** (turn it off where local MCP servers must run in a sandbox; it then isn't started at all), and `sbx`'s global network rules.
@@ -76,7 +76,7 @@ orangery sandbox allow 192.168.1.10      # sbx's global network rules: allow, bl
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22.18+ (CI uses 26)
 - Rust (stable) via [rustup](https://rustup.rs)
 - Platform prerequisites: <https://v2.tauri.app/start/prerequisites/>
 
@@ -93,7 +93,13 @@ npm run tauri dev
 npm run tauri build
 ```
 
-The tests run with `npm test` and `cd src-tauri && cargo test`.
+The tests run with `npm test` and `cd src-tauri && cargo test`; `npm run check` type-checks, `npm run lint` runs ESLint, Prettier, rustfmt and clippy (CI fails on any of them), and `npm run format` fixes formatting.
+
+### Benchmarks
+
+- `node scripts/perf.mjs` measures the app's own startup, terminals and idle cost (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- `scripts/compare/run.sh` compares startup, opening files and memory with VS Code on the same project, timed from outside the same way for both; `scripts/compare/run.sh load` measures keystroke echo, opening files and a live preview while 5 tabs flood output and files change, like during an `npm install`. macOS only; see [scripts/compare/README.md](scripts/compare/README.md).
+- A weekly CI job checks that the latest Claude Code, Codex and pi still accept the options Orangery adds to their commands.
 
 ### Publishing a release (maintainer)
 
