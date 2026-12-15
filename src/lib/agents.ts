@@ -243,3 +243,24 @@ export const PREVIOUS_DEFAULTS: Record<AgentKind, { command: string[]; resume: s
   opencode: { command: ["opencode"], resume: ["opencode --continue"] },
   pi: { command: ["pi"], resume: ["pi --continue"] },
 };
+
+/**
+ * Where an agent refused an option Orangery added to its launch command
+ * ("error: unknown option '--session-id'", "unexpected argument '-c' found",
+ * "Unknown option: -e"): that option, else null. Only options in `integrated`
+ * but not in the profile's own `plain` command count, so a typo of the user's
+ * own never blames Orangery. `output` is what the terminal showed early on.
+ */
+export function rejectedFlag(output: string, integrated: string, plain: string): string | null {
+  // eslint-disable-next-line no-control-regex -- terminal escapes, removed before matching
+  const text = output.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+  const words = (c: string) => new Set(c.split(/[\s=]+/));
+  const ours = words(integrated);
+  const theirs = words(plain);
+  const refused =
+    /(?:unknown|unexpected|unrecognized|invalid)\s+(?:option|argument|flag)s?\s*:?\s*['"`]?(-{1,2}[A-Za-z][\w-]*)/gi;
+  for (const m of text.matchAll(refused)) {
+    if (ours.has(m[1]) && !theirs.has(m[1])) return m[1];
+  }
+  return null;
+}

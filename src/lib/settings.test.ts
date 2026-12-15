@@ -217,7 +217,12 @@ describe("settings", () => {
     it("starts each tab under its tab id and resumes that id, else starts fresh", () => {
       const claude = BUILTIN_PROFILES.find((p) => p.id === "claude")!;
       expect([claude.command, claude.resume, claude.mcp]).toEqual([CLAUDE, CLAUDE_RESUME, true]);
-      expect(sessionProfile(claude)).toEqual({ name: "Claude", command: CLAUDE_RUN, resume: CLAUDE_RESUME_RUN });
+      expect(sessionProfile(claude)).toEqual({
+        name: "Claude",
+        command: CLAUDE_RUN,
+        resume: CLAUDE_RESUME_RUN,
+        plain: { command: claude.command, resume: claude.resume },
+      });
     });
 
     it.each([
@@ -388,6 +393,8 @@ describe("settings", () => {
         name: "pi",
         command: 'pi -e "$ORANGERY_PI_EXTENSION"',
         resume: 'pi -e "$ORANGERY_PI_EXTENSION" --continue',
+        // What the tab can run instead if pi refuses Orangery's option.
+        plain: { command: "pi", resume: "pi --continue" },
       });
       expect(sessionProfile(profile("pi", "pi", "pi --continue", false))).toEqual({
         name: "pi",

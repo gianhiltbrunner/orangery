@@ -42,4 +42,5 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - Lifecycle and timing code (PTY spawn/exit/kill, quit, watchers, flow control) needs a test for the race being touched and a short manual check in the app (`npm run tauri dev`), since unit tests rarely catch races.
 - Keep files under ~600 lines; split a module before adding to one that's already past that.
 - Update `CLAUDE.md` and `docs/HANDOVER.md` in the same change as the code they describe.
+- Orangery's options on agent launch commands are listed in `src/lib/agent-flags.ts`; the weekly `agent-compat` workflow checks the latest Claude Code, Codex and pi still accept them. Integrations must degrade, never block: if an agent refuses an option, the tab offers its profile's own command (`rejectedFlag`), and the pi extension skips parts whose API changed.
 - Every few weeks, run a broad review in parallel agents (security via `/security-review` over the whole codebase, performance, code quality and architecture) and fix what it finds: it catches what per-PR reviews miss.

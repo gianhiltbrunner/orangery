@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { render } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { themeById, type TerminalColors } from "./themes";
@@ -197,6 +197,7 @@ type Props = {
   theme?: TerminalColors;
   fontSize?: number;
   command?: string | null;
+  plain?: string | null;
   onsignal?: (s: unknown) => void;
   ontitle?: (t: string) => void;
   onexit?: () => void;
@@ -627,5 +628,58 @@ describe("Terminal rendering", () => {
     expect(ontitle).toHaveBeenCalledWith("claude: done");
     term.parsed();
     await vi.waitFor(() => expect(ipc.calls.filter((c) => c[0] === "ack")).toEqual([["ack", 7, 22]]));
+  });
+});
+
+describe("an agent refusing Orangery's options", () => {
+  const command = 'claude --settings "$ORANGERY_CLAUDE_SETTINGS" --session-id "$ORANGERY_TAB_ID"';
+  const say = (text: string) => ipc.onData!(new TextEncoder().encode(text));
+
+  it("offers to start the profile's own command", async () => {
+    await setup({ command, plain: "claude" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    say("\x1b[31merror: unknown option '--session-id'\x1b[0m\r\n% ");
+    await tick();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("--session-id");
+    ipc.calls.length = 0;
+    await fireEvent.click(screen.getByText("Start without Orangery's options"));
+    expect(ipc.calls).toContainEqual(["write", 7, "claude\r"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("doesn't blame Orangery for an option of the user's own, or without a plain command", async () => {
+    await setup({ command: `${command} --bogus`, plain: "claude --bogus" });
+    say("error: unknown option '--bogus'\r\n");
+    await tick();
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    xterm.FakeTerminal.all.length = 0;
+    await setup({ command });
+    say("error: unknown option '--session-id'\r\n");
+    await tick();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores the same words once the agent is long running", async () => {
+    const now = vi.spyOn(performance, "now");
+    try {
+      now.mockReturnValue(1000);
+      await setup({ command, plain: "claude" });
+      now.mockReturnValue(1000 + 60_000);
+      say("error: unknown option '--session-id'\r\n");
+      await tick();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("can be dismissed", async () => {
+    await setup({ command, plain: "claude" });
+    say("error: unknown option '--settings'\r\n");
+    await tick();
+    await fireEvent.click(screen.getByTitle("Dismiss"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

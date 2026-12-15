@@ -339,7 +339,9 @@ export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp
   }
   const kind = detectAgent(p);
   const mcp = p.mcp && kind !== null && opts.mcp !== false;
-  return { name: p.name, ...launch(kind, p.command, p.resume, mcp, kind !== null && p.agent === kind) };
+  const run = launch(kind, p.command, p.resume, mcp, kind !== null && p.agent === kind);
+  const added = run.command !== p.command || run.resume !== p.resume;
+  return { name: p.name, ...run, ...(added && { plain: { command: p.command, resume: p.resume } }) };
 }
 
 /** A tab's copy of what its profile runs. */
@@ -348,6 +350,11 @@ export interface SessionProfile {
   command: string;
   resume: string;
   sandbox?: SandboxRun;
+  /**
+   * The profile's own commands, without what Orangery adds (see `launch`):
+   * what a tab can run instead if the agent refuses one of Orangery's options.
+   */
+  plain?: { command: string; resume: string };
 }
 
 export const DEFAULTS: SettingsData = {

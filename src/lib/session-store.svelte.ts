@@ -137,7 +137,13 @@ export class SessionStore {
     const sandbox = typeof profile.sandbox === "object" ? { ...profile.sandbox } : undefined;
     const s: Session = {
       key: this.nextKey++,
-      profile: { name: profile.name, command: profile.command, resume: profile.resume, ...(sandbox && { sandbox }) },
+      profile: {
+        name: profile.name,
+        command: profile.command,
+        resume: profile.resume,
+        ...(sandbox && { sandbox }),
+        ...(profile.plain && { plain: { ...profile.plain } }),
+      },
       folder,
       name: "",
       title: "",
@@ -398,6 +404,10 @@ export function parseSaved(raw: unknown): SavedState | null {
         name: str(s.profile.name) || "Session",
         command: s.profile.command,
         resume: str(s.profile.resume),
+        ...(s.profile.plain &&
+          typeof s.profile.plain === "object" && {
+            plain: { command: str(s.profile.plain.command), resume: str(s.profile.plain.resume) },
+          }),
         ...(validSandbox(s.profile.sandbox) && {
           sandbox: { ...s.profile.sandbox, provider: s.profile.sandbox.provider ?? DEFAULT_PROVIDER },
         }),

@@ -11,6 +11,7 @@
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
+  import { rejectedFlag } from "./agents";
   import { DEFAULT_PROVIDER, providerOf, type ProviderId } from "./sandbox-providers";
   import { mark, outputTaps, perfOn, terminals as perfTerminals } from "./perf";
 
@@ -24,6 +25,7 @@
     cwd,
     sandbox = null,
     command = null,
+    plain = null,
     isShortcut = () => false,
     onoutput,
     onsignal,
@@ -62,6 +64,8 @@
     cwd: string | null;
     /** Typed into the shell once it starts, e.g. "claude". */
     command?: string | null;
+    /** `command` without what Orangery added: run if the agent refuses one of Orangery's options. */
+    plain?: string | null;
     /** Key combos the app handles; xterm ignores them. */
     isShortcut?: (e: KeyboardEvent) => boolean;
     onoutput?: () => void;
@@ -75,6 +79,18 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let ptyId: number | null = null;
+  /** An option of Orangery's the agent refused at launch (see `checkRefused`). */
+  let refused = $state<string | null>(null);
+  /** How long after launch a refusal counts: later output is the agent's own. */
+  const REFUSAL_WINDOW_MS = 20_000;
+
+  /** Runs the profile's own command at the shell prompt the refusing agent left. */
+  function runPlain() {
+    if (ptyId === null || !plain) return;
+    ptyWrite(ptyId, `${plain}\r`);
+    refused = null;
+    term?.focus();
+  }
   /** The size changed while hidden: refit when shown. */
   let needsFit = false;
   /**
@@ -295,6 +311,7 @@
     const spawn = (s = spec) => {
       startedAt = performance.now();
       early = "";
+      refused = null;
       const r: Run = { id: null, pending: 0 };
       run = r;
       spawning = true;
@@ -307,7 +324,10 @@
         (bytes) => {
           const n = bytes.length;
           t.write(bytes, () => consumed(r, n));
-          if (early.length < 8192) early += new TextDecoder().decode(bytes);
+          if (early.length < 8192) {
+            early += new TextDecoder().decode(bytes);
+            checkRefused();
+          }
           onoutput?.();
           if (perfOn) for (const tap of outputTaps) tap(session, bytes);
         },
@@ -338,6 +358,14 @@
           );
         },
       );
+    };
+    /**
+     * An agent that refuses an option Orangery added (it changed, or Orangery
+     * is out of date) exits right away: offer to run the profile's own command.
+     */
+    const checkRefused = () => {
+      if (spec || !command || !plain || refused || performance.now() - startedAt > REFUSAL_WINDOW_MS) return;
+      refused = rejectedFlag(early, command, plain);
     };
     /** Whether the run that just ended was a resume with nothing to resume. */
     const nothingToResume = () =>
@@ -445,9 +473,59 @@
   }
 </script>
 
-<div class="terminal" bind:this={host}></div>
+<div class="wrap">
+  <div class="terminal" bind:this={host}></div>
+  {#if refused}
+    <div class="refused" role="alert">
+      <span>
+        The agent refused Orangery's option <code>{refused}</code>: it may have changed, and Orangery may need an
+        update.
+      </span>
+      <button onclick={runPlain}>Start without Orangery's options</button>
+      <button class="dismiss" title="Dismiss" onclick={() => (refused = null)}>×</button>
+    </div>
+  {/if}
+</div>
 
 <style>
+  .wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  .refused {
+    position: absolute;
+    left: 8px;
+    right: 14px;
+    bottom: 8px;
+    z-index: 2;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 6px 8px 6px 12px;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .refused span {
+    flex: 1;
+  }
+  .refused button {
+    padding: 3px 10px;
+    color: inherit;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  .refused .dismiss {
+    padding: 0 6px;
+    border: 0;
+    background: none;
+    color: var(--muted);
+  }
   .terminal {
     width: 100%;
     height: 100%;

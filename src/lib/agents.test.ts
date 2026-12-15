@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_KINDS, detectAgent, programName, SANDBOX_AGENTS, validAgentField } from "./agents";
+import { ORANGERY_FLAGS } from "./agent-flags";
+import { AGENT_KINDS, detectAgent, programName, rejectedFlag, SANDBOX_AGENTS, validAgentField } from "./agents";
 import { BUILTIN_PROFILES, isAgent, sessionProfile, type Profile } from "./settings.svelte";
 
 const MCP = '--mcp-config "$ORANGERY_MCP_CONFIG"';
@@ -89,5 +90,31 @@ describe("agent handling follows the program, not the profile id", () => {
     expect(claude.resume).toBe(
       `claude ${MCP} ${HOOK} --resume "$ORANGERY_CLAUDE_SESSION" || claude ${MCP} ${HOOK} --session-id ${TAB}`,
     );
+  });
+});
+
+describe("Orangery's own options", () => {
+  it("are all listed in agent-flags.ts, which the weekly agent check reads", () => {
+    for (const p of BUILTIN_PROFILES) {
+      const kind = detectAgent(p);
+      if (!kind) continue;
+      const run = sessionProfile({ ...p, mcp: true, sandbox: "host" });
+      const plain = new Set(`${p.command} ${p.resume}`.split(/\s+/));
+      const added = `${run.command} ${run.resume}`.split(/\s+/).filter((w) => w.startsWith("-") && !plain.has(w));
+      for (const flag of added) expect(ORANGERY_FLAGS[kind], `${kind} ${flag}`).toContain(flag);
+      // A tab keeps the profile's own commands to fall back to.
+      if (added.length) expect(run.plain).toEqual({ command: p.command, resume: p.resume });
+    }
+  });
+
+  it("spots an agent refusing one of them", () => {
+    const ours = 'claude --settings "$S" --session-id "$T" -c';
+    expect(rejectedFlag("error: unknown option '--session-id'", ours, "claude -c")).toBe("--session-id");
+    expect(rejectedFlag("\x1b[1merror:\x1b[0m unexpected argument '-c' found", "codex -c a=b", "codex")).toBe("-c");
+    expect(rejectedFlag("Error: Unknown option: -e", 'pi -e "$X"', "pi")).toBe("-e");
+    expect(rejectedFlag("Unrecognized option: --settings", ours, "claude")).toBe("--settings");
+    // The user's own options, or ordinary output, never count.
+    expect(rejectedFlag("error: unknown option '-c'", ours, "claude -c")).toBeNull();
+    expect(rejectedFlag("Welcome back!", ours, "claude")).toBeNull();
   });
 });

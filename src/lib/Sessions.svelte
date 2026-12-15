@@ -293,6 +293,7 @@
             legacyConversation={s.legacyConversation}
             cwd={s.folder}
             command={(s.resume && s.profile.resume) || s.profile.command || null}
+            plain={(s.resume && s.profile.resume ? s.profile.plain?.resume : s.profile.plain?.command) || null}
             sandbox={s.profile.sandbox
               ? {
                   provider: s.profile.sandbox.provider,

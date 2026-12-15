@@ -1,0 +1,37 @@
+name: Agent compatibility
+
+# Weekly: installs the latest Claude Code, Codex and pi and checks that each
+# still lists every option Orangery adds to its launch command
+# (src/lib/agent-flags.ts). A failure means an agent changed and Orangery's
+# launch commands need an update before users hit "unknown option".
+# Latest versions on purpose: this job exists to notice their changes.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agents:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Latest agents
+        run: npm install --global @anthropic-ai/claude-code @openai/codex @earendil-works/pi-coding-agent
+
+      - name: Versions
+        run: |
+          claude --version || true
+          codex --version || true
+          pi --version || true
+
+      - name: Orangery's options are still there
+        run: node scripts/agent-compat.ts
