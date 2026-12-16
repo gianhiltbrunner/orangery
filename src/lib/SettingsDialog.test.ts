@@ -46,6 +46,8 @@ const RULES_JSON = JSON.stringify({
 let claudeLogin: boolean;
 let loginCalls: [string, unknown][];
 let picked: string | null;
+/** What `load_state` reads, as if `orangery profile …` had written the file. */
+let onDisk: unknown;
 
 beforeEach(() => {
   saved = [];
@@ -57,7 +59,9 @@ beforeEach(() => {
   claudeLogin = false;
   loginCalls = [];
   picked = null;
+  onDisk = null;
   mockIPC((cmd, args) => {
+    if (cmd === "load_state") return onDisk;
     if (cmd === "plugin:dialog|open") return picked;
     if (cmd === "agent_login_status") return claudeLogin;
     if (cmd === "agent_login_set" || cmd === "agent_login_remove") {
@@ -609,6 +613,27 @@ describe("SettingsDialog", () => {
       expect(saved[0]).toMatchObject({ requireSandbox: true, mcpServer: false });
       expect([settings.requireSandbox, settings.mcpServer]).toEqual([true, false]);
     });
+  });
+
+  it("shows changes made outside while it's open, and Save keeps them", async () => {
+    const { pick, saveButton, settings, onclose } = setup("sessions");
+    await pick("Codex");
+    await fireEvent.input(screen.getByLabelText("Profile name"), { target: { value: "Codex (mine)" } });
+    // An agent runs `orangery profile edit claude --allow-host …` and `profile add`.
+    const file = settings.snapshot();
+    const claude = file.profiles.find((p) => p.id === "claude")!;
+    Object.assign(claude, { sandbox: "sbx", sandboxAllow: ["registry.opentofu.org"] });
+    file.profiles.push({ ...claude, id: "claude-sbx", name: "Claude (sbx)" });
+    onDisk = file;
+    await settings.reload();
+    await vi.waitFor(() => expect(document.querySelectorAll(".plist .pname")).toHaveLength(6));
+    await pick("Claude");
+    expect(screen.getByText("registry.opentofu.org")).toBeTruthy();
+    await fireEvent.click(saveButton());
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(settings.profile("claude")).toMatchObject({ sandbox: "sbx", sandboxAllow: ["registry.opentofu.org"] });
+    expect(settings.profile("claude-sbx")?.name).toBe("Claude (sbx)");
+    expect(settings.profile("codex")?.name).toBe("Codex (mine)");
   });
 
   it("reorders profiles, keeping the ends fixed", async () => {

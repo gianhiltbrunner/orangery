@@ -17,6 +17,7 @@ import {
   sandboxStatus,
 } from "../ipc";
 import { DEFAULT_PROVIDER, PROVIDERS } from "../sandbox-providers";
+import { rebaseDraft } from "./rebase";
 import { newId, validHost, validMountPath, type Profile, type Settings, type SettingsData } from "../settings.svelte";
 
 export type Section = "general" | "sessions" | "sandbox" | "appearance" | "shortcuts";
@@ -97,13 +98,24 @@ export class SettingsDialogState {
     this.sbxSetup === "ready" && this.policyError ? this.provider.explainError(this.policyError) : null,
   );
 
+  /** The saved settings the draft started from (or was last rebased on). */
+  private base: SettingsData;
+
   constructor(
     readonly settings: Settings,
     initial: Section = "general",
     private d = deps,
   ) {
+    this.base = settings.snapshot();
     this.draft = settings.snapshot();
     this.section = initial;
+  }
+
+  /** The saved settings changed while the dialog is open: keep the user's edits, take the rest. */
+  rebase(theirs: SettingsData) {
+    if (JSON.stringify(theirs) === JSON.stringify(this.base)) return;
+    this.draft = rebaseDraft(this.base, $state.snapshot(this.draft), theirs);
+    this.base = theirs;
   }
 
   /** Reads what the shown section needs from the host, once. */
