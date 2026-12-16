@@ -397,7 +397,13 @@ describe("SettingsDialog", () => {
       expect(first.value).toBe("bafu-agent-test");
       expect(screen.getByText("Set a region for bafu-agent-test.")).toBeTruthy();
       expect(screen.getByText(/widens what the sandboxed agent can do in AWS/)).toBeTruthy();
+      // Credentials open for the missing region, and stay open once it's typed.
+      const creds = document.querySelector<HTMLDetailsElement>("details.creds")!;
+      await vi.waitFor(() => expect(creds.open).toBe(true));
+      await fireEvent.input(screen.getByLabelText("Region for bafu-agent-test"), { target: { value: "e" } });
       await fireEvent.input(screen.getByLabelText("Region for bafu-agent-test"), { target: { value: "eu-central-2" } });
+      expect(creds.open).toBe(true);
+      expect(creds.querySelector("summary")!.textContent).toContain("1 AWS profile");
       // The second row takes the next free host profile and the region so far; then none is left.
       await fireEvent.click(add);
       expect(screen.getByLabelText<HTMLSelectElement>("AWS profile 2").value).toBe("DeveloperAccess-1");

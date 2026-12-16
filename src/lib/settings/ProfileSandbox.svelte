@@ -10,19 +10,20 @@
   // Read through the state, not passed as a prop: the fields below edit it.
   const p = $derived(state.current!);
   const awsNeedsFix = $derived(p.awsProfiles.some((a) => !validAwsRegion(a.region)));
-  /** What the collapsed Credentials show: what this profile's sandboxes are given. */
-  const credsSummary = $derived(
-    [
-      p.awsProfiles.length && `AWS: ${p.awsProfiles.map((a) => a.profile).join(", ")}`,
-      LOGIN_AGENT &&
-        run.sandbox &&
-        agentOfSandbox(run.sandbox.agent) === LOGIN_AGENT &&
-        state.claudeLogin &&
-        "Claude subscription",
-    ]
-      .filter(Boolean)
-      .join(" · ") || "none",
+  const claudeLogin = $derived(
+    !!LOGIN_AGENT && !!run.sandbox && agentOfSandbox(run.sandbox.agent) === LOGIN_AGENT && state.claudeLogin,
   );
+  /** What the collapsed Credentials show: short enough for one line, the names in its tooltip. */
+  const n = $derived(p.awsProfiles.length);
+  const credsSummary = $derived(
+    [n && `${n} AWS profile${n === 1 ? "" : "s"}`, claudeLogin && "Claude login"].filter(Boolean).join(" · ") || "none",
+  );
+  // Collapsed unless something needs fixing: opened for a missing region, and never closed
+  // by the code (an `open` attribute bound to the check closed it while a region was typed).
+  let creds: HTMLDetailsElement;
+  $effect(() => {
+    if (awsNeedsFix) creds.open = true;
+  });
 </script>
 
 <h4 class="perm">Permissions</h4>
@@ -98,10 +99,10 @@
 {/each}
 {#if state.hostError}<p class="error small">{state.hostError}</p>{/if}
 <!-- Credentials are collapsed unless something there needs fixing. -->
-<details class="creds" open={awsNeedsFix || undefined}>
+<details class="creds" bind:this={creds}>
   <summary>
     Credentials
-    <span class="muted">{credsSummary}</span>
+    <span class="muted" title={p.awsProfiles.map((a) => a.profile).join(", ") || undefined}>{credsSummary}</span>
   </summary>
   <div class="credsbody">
     <div class="field top">
@@ -208,7 +209,7 @@
   }
   .creds summary {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     padding: 10px 0 2px;
     color: var(--muted);
@@ -220,12 +221,23 @@
   .creds summary::-webkit-details-marker {
     display: none;
   }
+  /* A chevron drawn with borders, so its size doesn't depend on the font's triangle. */
   .creds summary::before {
-    content: "▸";
-    width: 0.8em;
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: 0 3px 0 2px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.12s;
   }
   .creds[open] summary::before {
-    content: "▾";
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .creds summary:hover {
+    color: var(--fg);
   }
   .creds summary .muted {
     min-width: 0;
