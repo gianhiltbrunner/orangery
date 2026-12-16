@@ -175,6 +175,15 @@
     field.value = original;
     field.spellcheck = true;
     field.setAttribute("aria-label", "Edit this block");
+    // The field sits in a box with a hint of its keys, styled like the editor.
+    const box = document.createElement("div");
+    box.className = "block-edit-box";
+    const hint = document.createElement("div");
+    hint.className = "block-edit-hint";
+    hint.textContent = "Enter saves · Shift+Enter new line · Esc cancels";
+    // Clicking the hint must not take the focus (that would save).
+    hint.addEventListener("mousedown", (m) => m.preventDefault());
+    box.append(field, hint);
     const fit = () => {
       field.style.height = "auto";
       field.style.height = `${field.scrollHeight}px`;
@@ -189,7 +198,7 @@
       done = true;
       const value = field.value;
       if (inItem) block.replaceChildren(...kids);
-      else field.replaceWith(block);
+      else box.replaceWith(block);
       editingBlock = false;
       if (save && value !== original) onedit?.(start, end, value);
     };
@@ -205,8 +214,8 @@
     });
     field.addEventListener("blur", () => finish(true));
     editingBlock = true;
-    if (inItem) block.replaceChildren(field);
-    else block.replaceWith(field);
+    if (inItem) block.replaceChildren(box);
+    else block.replaceWith(box);
     fit();
     field.focus();
     field.setSelectionRange(field.value.length, field.value.length);
@@ -241,19 +250,46 @@
     background: var(--hover);
     border-radius: 3px;
   }
+  /* The block being edited looks like the editor (codemirror.ts's theme):
+     its font, size and line height, caret and selection, framed like a code block. */
+  .markdown :global(.block-edit-box) {
+    margin: 0.25em 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel);
+    overflow: hidden;
+  }
+  .markdown :global(.block-edit-box:focus-within) {
+    border-color: var(--link);
+  }
   .markdown :global(textarea.block-edit) {
     display: block;
     box-sizing: border-box;
     width: 100%;
-    margin: 0.25em 0;
-    padding: 6px 8px;
+    margin: 0;
+    padding: 10px 14px;
     resize: none;
     overflow: hidden;
     color: var(--fg);
-    background: var(--bg);
-    border: 1px solid var(--link);
-    border-radius: 4px;
-    font: 0.92em/1.5 var(--mono);
+    caret-color: var(--fg);
+    background: transparent;
+    border: 0;
+    outline: none;
+    font-family: Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font-size: calc(12.5px * var(--ui-scale));
+    line-height: 1.5;
+    tab-size: 4;
+  }
+  .markdown :global(textarea.block-edit::selection) {
+    background: var(--selected);
+  }
+  .markdown :global(.block-edit-hint) {
+    padding: 3px 14px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: calc(11px * var(--ui-scale));
+    line-height: 1.6;
+    user-select: none;
   }
   .markdown {
     max-width: 860px;

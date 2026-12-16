@@ -286,11 +286,13 @@ describe("MarkdownView: acting in place", () => {
     const field = container.querySelector<HTMLTextAreaElement>("textarea.block-edit")!;
     expect(field.value).toBe("1. Which colour?");
     // Inside its list item, so the list keeps its numbering.
-    expect(field.parentElement).toBe(item);
+    expect(field.parentElement!.parentElement).toBe(item);
+    // In a box with a hint of its keys, gone once the edit ends.
+    expect(item.querySelector(".block-edit-hint")!.textContent).toContain("Esc cancels");
     field.value = "1. Which colour?\n   > Orange";
     await fireEvent.keyDown(field, { key: "Enter" });
     expect(onedit).toHaveBeenCalledWith(5, 6, "1. Which colour?\n   > Orange");
-    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("textarea, .block-edit-box")).toBeNull();
 
     await fireEvent.dblClick(container.querySelector<HTMLElement>("h1")!);
     const heading = container.querySelector<HTMLTextAreaElement>("textarea.block-edit")!;
@@ -298,6 +300,7 @@ describe("MarkdownView: acting in place", () => {
     await fireEvent.keyDown(heading, { key: "Escape" });
     expect(onedit).toHaveBeenCalledTimes(1);
     expect(container.querySelector("h1")!.textContent).toBe("Q");
+    expect(container.querySelector(".block-edit-box")).toBeNull();
   });
 
   it("isn't editable without onedit", async () => {
