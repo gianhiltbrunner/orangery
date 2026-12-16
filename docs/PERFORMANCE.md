@@ -1,10 +1,10 @@
 # Performance
 
 Measured on an Apple M5 Pro, 48 GB, macOS 27.2, release build, Dec 2026.
-"Before" is the code at 358874a plus the measuring hooks; "after" is this branch merged with main.
+"Before" and "after" bracket the first performance pass: the code at 358874a plus the measuring hooks, and the same code with the changes below.
 Times are medians of 3–8 runs. Runs vary by about ±20 ms.
 
-| Target (HANDOVER.md)                                                 | How measured                                                                         | Before                                                                           | After                                                                    |
+| Target                                                               | How measured                                                                         | Before                                                                           | After                                                                    |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Cold start < 1 s to a usable window (tree + terminal prompt painted) | `perf.mjs --scenario startup`, from spawn to first tree row and first terminal paint | 378 ms                                                                           | 360 ms (no change, within noise)                                         |
 | … in a big repo (20k files + 100k in an ignored `node_modules`)      | same, `--files 20000 --ignored 100000`                                               | 814 ms (folder open: 742 ms)                                                     | 359 ms (folder open: 288 ms)                                             |

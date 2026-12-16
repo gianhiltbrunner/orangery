@@ -1,6 +1,14 @@
 # Orangery
 
-Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for running coding agents (Claude Code, Codex, …) in parallel. The spec is `docs/HANDOVER.md` (see the changes note at its top) — read it before starting a new MVP step and follow its build order. Keep it vendor independent: agents are user-defined session profiles, never hard-coded.
+Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for running coding agents (Claude Code, Codex, …) in parallel. Keep it vendor independent: agents are user-defined session profiles, never hard-coded.
+
+## Goals
+
+- Snappy: cold start under 1 s, no visible typing lag, a preview within 100 ms of a click (PDFs aside), agent edits in the tree and preview within ~300 ms, 10 MB of terminal output without freezing the UI. `docs/PERFORMANCE.md` has the measurements and how to rerun them.
+- Live: the tree and open preview follow changes on disk without a reload.
+- Free and open: permissive licenses only, no paid services, no telemetry.
+- macOS and Windows first; Linux works (WebKitGTK is slower, don't optimize for it).
+- Agents do the editing; Orangery shows the results. Its own editing stays small (quick edits, Markdown task lists), no extensions or LSP.
 
 ## Layout
 
@@ -41,6 +49,6 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 - Security-critical diffs are read by the user, not only by agents: point them out explicitly in the PR description.
 - Lifecycle and timing code (PTY spawn/exit/kill, quit, watchers, flow control) needs a test for the race being touched and a short manual check in the app (`npm run tauri dev`), since unit tests rarely catch races.
 - Keep files under ~600 lines; split a module before adding to one that's already past that.
-- Update `CLAUDE.md` and `docs/HANDOVER.md` in the same change as the code they describe.
+- Update `CLAUDE.md` and the README in the same change as the code they describe.
 - Orangery's options on agent launch commands are listed in `src/lib/agent-flags.ts`; the weekly `agent-compat` workflow checks the latest Claude Code, Codex and pi still accept them. Integrations must degrade, never block: if an agent refuses an option, the tab offers its profile's own command (`rejectedFlag`), and the pi extension skips parts whose API changed.
 - Every few weeks, run a broad review in parallel agents (security via `/security-review` over the whole codebase, performance, code quality and architecture) and fix what it finds: it catches what per-PR reviews miss.
