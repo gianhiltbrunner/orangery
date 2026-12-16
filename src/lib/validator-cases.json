@@ -45,7 +45,7 @@
   },
   "awsProfile": {
     "valid": ["default", "bafu-agent-test", "DeveloperAccess-1", "a.b_c@d+e", "x"],
-    "invalid": ["", "-flag", "has space", "a/b", "a;b", "a$b", "a:b", "ä"]
+    "invalid": ["", "-flag", "has space", "a/b", "a;b", "a$b", "a:b", "ä", "a]", "[a", "a\nb", "a=b", "a#b", "a\tb"]
   },
   "awsRegion": {
     "valid": ["eu-central-1", "us-east-2", "a", "abcdefghijklmnopqrstuvwxyz012345"],

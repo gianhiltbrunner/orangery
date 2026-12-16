@@ -130,7 +130,7 @@ pub fn prepare(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -> Re
         // The AWS signing proxy's port, the same way.
         let aws_file = inj.dir.join("aws-port");
         let old = std::fs::read_to_string(&aws_file).ok().and_then(|p| p.trim().parse::<u16>().ok());
-        let new = inj.aws.as_ref().map(|(_, port, _)| *port);
+        let new = inj.aws.as_ref().map(|a| a.port);
         if let Some(old) = old.filter(|o| Some(*o) != new) {
             let old = format!("localhost:{old}");
             let _ = run_sbx(

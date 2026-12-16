@@ -82,17 +82,20 @@ pub(super) fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result
                 "--allow-host",
                 "--deny-host",
                 "--unlist-host",
+                "--aws",
+                "--aws-default",
                 "--aws-profile",
                 "--aws-region",
                 "--folder",
                 "--unlist-folder",
                 "--agent",
             ];
-            let opts = options(rest, &valued, &[])?;
+            let opts = options(rest, &valued, &["--no-aws"])?;
             if opts.is_empty() {
                 return usage("profile edit needs --name, --command, --resume, --mcp, --sandbox or a host flag");
             }
             let p = find_profile(file.profiles()?, id)?;
+            edit_aws(p, &opts)?;
             for (k, v) in opts {
                 let v = v.unwrap_or("").trim();
                 match k {
@@ -106,19 +109,7 @@ pub(super) fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result
                             }
                         }
                     },
-                    "--aws-profile" => {
-                        let off = matches!(v, "off" | "none" | "");
-                        if !off && !crate::aws::valid_profile(v) {
-                            return usage(format!("--aws-profile needs a profile name or off, not {v:?}"));
-                        }
-                        p["awsProfile"] = json!(if off { "" } else { v });
-                    }
-                    "--aws-region" => {
-                        if !crate::aws::valid_region(v) {
-                            return usage(format!("--aws-region needs a region like eu-central-1, not {v:?}"));
-                        }
-                        p["awsRegion"] = json!(v);
-                    }
+                    "--aws" | "--aws-default" | "--no-aws" | "--aws-profile" | "--aws-region" => {}
                     "--folder" | "--unlist-folder" => {
                         let (raw, write) = match v.strip_suffix(":rw") {
                             Some(p) if k == "--folder" => (p, true),
@@ -192,6 +183,105 @@ pub(super) fn profile(args: &[String], env: &Env, out: &mut dyn Write) -> Result
         Some(other) => usage(format!("unknown profile command {other:?}")),
         None => usage("profile needs a command: list, add, edit, enable, disable or remove"),
     }
+}
+
+/// A profile's AWS fields from before several host profiles (`awsProfile`,
+/// `awsRegion`) as its list (`awsProfiles`, `awsDefault`), as the app reads them.
+pub(super) fn migrate_aws(p: &mut Value) {
+    let Some(o) = p.as_object_mut().filter(|o| o.contains_key("awsProfile") || o.contains_key("awsRegion")) else {
+        return;
+    };
+    let old = o.remove("awsProfile");
+    let region = o.remove("awsRegion");
+    if o.get("awsProfiles").is_some_and(Value::is_array) {
+        return;
+    }
+    let entry = old.as_ref().and_then(Value::as_str).filter(|n| crate::aws::valid_profile(n)).map(|n| {
+        let region = region.as_ref().and_then(Value::as_str).filter(|r| crate::aws::valid_region(r)).unwrap_or("");
+        json!({ "profile": n, "region": region })
+    });
+    o.insert("awsProfiles".into(), Value::Array(entry.into_iter().collect()));
+    o.entry("awsDefault").or_insert(json!(""));
+}
+
+/// `--aws <profile>:<region>` (repeat: the list is replaced by these),
+/// `--aws-default <profile>`, `--no-aws`, and the single-profile
+/// `--aws-profile <name>|off` and `--aws-region <region>` from before.
+fn edit_aws(p: &mut Value, opts: &[(&str, Option<&str>)]) -> Result {
+    let aws_opts = ["--aws", "--aws-default", "--no-aws", "--aws-profile", "--aws-region"];
+    if !opts.iter().any(|(k, _)| aws_opts.contains(k)) {
+        return Ok(());
+    }
+    migrate_aws(p);
+    let mut list: Vec<(String, String)> = p["awsProfiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["profile"].as_str()?.to_owned(), e["region"].as_str().unwrap_or("").to_owned())))
+        .collect();
+    let mut default = p["awsDefault"].as_str().unwrap_or("").to_owned();
+    let mut replaced = false;
+    for (k, v) in opts {
+        let v = v.unwrap_or("").trim();
+        match *k {
+            "--no-aws" => {
+                list.clear();
+                default.clear();
+            }
+            "--aws" => {
+                let Some((name, region)) = v.split_once(':') else {
+                    return usage(format!("--aws needs <profile>:<region>, like dev:eu-central-1, not {v:?}"));
+                };
+                if !crate::aws::valid_profile(name) || !crate::aws::valid_region(region) {
+                    return usage(format!("--aws needs <profile>:<region>, like dev:eu-central-1, not {v:?}"));
+                }
+                if !std::mem::replace(&mut replaced, true) {
+                    list.clear();
+                }
+                list.retain(|(n, _)| n != name);
+                list.push((name.to_owned(), region.to_owned()));
+            }
+            "--aws-default" => {
+                if !crate::aws::valid_profile(v) {
+                    return usage(format!("--aws-default needs a profile name, not {v:?}"));
+                }
+                default = v.to_owned();
+            }
+            "--aws-profile" => {
+                if matches!(v, "off" | "none" | "") {
+                    list.clear();
+                    default.clear();
+                    continue;
+                }
+                if !crate::aws::valid_profile(v) {
+                    return usage(format!("--aws-profile needs a profile name or off, not {v:?}"));
+                }
+                // One profile, as before: it keeps its region if it had one.
+                let region = list.iter().find(|(n, _)| n == v).map(|(_, r)| r.clone()).unwrap_or_default();
+                list = vec![(v.to_owned(), region)];
+                default.clear();
+            }
+            "--aws-region" => {
+                if !crate::aws::valid_region(v) {
+                    return usage(format!("--aws-region needs a region like eu-central-1, not {v:?}"));
+                }
+                let Some(i) = list.iter().position(|(n, _)| *n == default).or((!list.is_empty()).then_some(0)) else {
+                    return usage("--aws-region needs an AWS profile: use --aws <profile>:<region>");
+                };
+                list[i].1 = v.to_owned();
+            }
+            _ => {}
+        }
+    }
+    if list.len() > crate::aws::MAX_PROFILES {
+        return usage(format!("at most {} AWS profiles per session profile", crate::aws::MAX_PROFILES));
+    }
+    if !default.is_empty() && !list.iter().any(|(n, _)| *n == default) {
+        return usage(format!("--aws-default {default:?} isn't one of the profile's AWS profiles"));
+    }
+    p["awsProfiles"] = list.iter().map(|(n, r)| json!({ "profile": n, "region": r })).collect();
+    p["awsDefault"] = json!(default);
+    Ok(())
 }
 
 /// A profile's `agent`: an adapter's id or `none`; `auto` (or empty) drops

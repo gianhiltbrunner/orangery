@@ -1,3 +1,4 @@
+import { awsProfileList, awsRun, validAwsProfile, type AwsProfile, type AwsRun } from "./aws-profiles";
 import { loadState, saveState } from "./ipc";
 import {
   ADAPTERS,
@@ -46,12 +47,12 @@ export interface Profile {
   /** In a sandbox: hosts this agent may not reach. */
   sandboxDeny: string[];
   /**
-   * In a sandbox: AWS through Orangery, signed on this computer with this
-   * host profile's credentials (empty: no AWS). The secret never enters it.
+   * In a sandbox: AWS through Orangery, signed on this computer with these
+   * host profiles' credentials (empty: no AWS). The secrets never enter it.
    */
-  awsProfile: string;
-  /** Its default region. */
-  awsRegion: string;
+  awsProfiles: AwsProfile[];
+  /** The one used when the agent names none (empty: the first; see `awsDefaultOf`). */
+  awsDefault: string;
   /** In a sandbox: more host folders, at the same path (read-only unless `write`). */
   sandboxMounts: Mount[];
 }
@@ -76,11 +77,6 @@ const mountList = (v: unknown): Mount[] =>
         .filter((m): m is Mount => !!m && typeof m === "object" && typeof m.path === "string" && validMountPath(m.path))
         .map((m) => ({ path: m.path, write: m.write === true }))
     : [];
-
-/** An AWS profile name Orangery passes to the aws CLI (same check as Rust). */
-export const validAwsProfile = (p: string) => /^[A-Za-z0-9_.@+][A-Za-z0-9_.@+-]{0,127}$/.test(p);
-/** An AWS region (`eu-central-2`). */
-export const validAwsRegion = (r: string) => /^[a-z0-9-]{1,32}$/.test(r);
 
 /**
  * A host for a sandbox network rule: a domain (`*.` wildcard allowed), an
@@ -151,8 +147,8 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandbox: "host",
     sandboxAllow: [],
     sandboxDeny: [],
-    awsProfile: "",
-    awsRegion: "",
+    awsProfiles: [],
+    awsDefault: "",
     sandboxMounts: [],
   },
   {
@@ -165,8 +161,8 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandbox: "host",
     sandboxAllow: [],
     sandboxDeny: [],
-    awsProfile: "",
-    awsRegion: "",
+    awsProfiles: [],
+    awsDefault: "",
     sandboxMounts: [],
   },
   {
@@ -179,8 +175,8 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandbox: "host",
     sandboxAllow: [],
     sandboxDeny: [],
-    awsProfile: "",
-    awsRegion: "",
+    awsProfiles: [],
+    awsDefault: "",
     sandboxMounts: [],
   },
   {
@@ -193,8 +189,8 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandbox: "host",
     sandboxAllow: [],
     sandboxDeny: [],
-    awsProfile: "",
-    awsRegion: "",
+    awsProfiles: [],
+    awsDefault: "",
     sandboxMounts: [],
   },
   {
@@ -207,8 +203,8 @@ export const BUILTIN_PROFILES: Profile[] = [
     sandbox: "host",
     sandboxAllow: [],
     sandboxDeny: [],
-    awsProfile: "",
-    awsRegion: "",
+    awsProfiles: [],
+    awsDefault: "",
     sandboxMounts: [],
   },
 ];
@@ -264,8 +260,8 @@ export interface SandboxRun {
   inject?: boolean;
   /** Also connect the agent to Orangery's MCP server. */
   mcp?: boolean;
-  /** AWS through Orangery's signing proxy, as this host profile. */
-  aws?: { profile: string; region: string } | null;
+  /** AWS through Orangery's signing proxy, as these host profiles. */
+  aws?: AwsRun | null;
   /** More host folders for the sandbox. */
   mounts?: Mount[];
   /** Why it can't run in a sandbox; the tab shows this instead of starting. */
@@ -329,7 +325,7 @@ export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp
     const inject = opts.mcp !== false;
     const mcp = inject && p.mcp && agentOfSandbox(run.agent) !== null;
     // AWS rides on the same proxy as the rest of Orangery: off with it.
-    const aws = inject && p.awsProfile && p.awsRegion ? { profile: p.awsProfile, region: p.awsRegion } : null;
+    const aws = inject ? awsRun(p.awsProfiles ?? [], p.awsDefault ?? "") : null;
     return {
       id: p.id,
       name: p.name,
@@ -410,8 +406,9 @@ export function normalize(raw: unknown): SettingsData {
             sandbox: isProvider(p.sandbox) ? p.sandbox : "host",
             sandboxAllow: hostList(p.sandboxAllow),
             sandboxDeny: hostList(p.sandboxDeny),
-            awsProfile: typeof p.awsProfile === "string" && validAwsProfile(p.awsProfile) ? p.awsProfile : "",
-            awsRegion: typeof p.awsRegion === "string" && validAwsRegion(p.awsRegion) ? p.awsRegion : "",
+            // Files from before several AWS profiles have `awsProfile` and `awsRegion`.
+            awsProfiles: awsProfileList(p.awsProfiles, p as unknown as Record<string, unknown>),
+            awsDefault: typeof p.awsDefault === "string" && validAwsProfile(p.awsDefault) ? p.awsDefault : "",
             sandboxMounts: mountList(p.sandboxMounts),
           });
         })

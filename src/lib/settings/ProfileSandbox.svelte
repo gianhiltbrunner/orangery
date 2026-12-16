@@ -2,7 +2,7 @@
   import { agentOfSandbox, LOGIN_AGENT } from "../agents";
   import Info from "../Info.svelte";
   import type { SessionProfile } from "../session-store.svelte";
-  import { validAwsRegion } from "../settings.svelte";
+  import { awsDefaultOf, MAX_AWS_PROFILES, validAwsRegion } from "../aws-profiles";
   import type { SettingsDialogState } from "./dialog-state.svelte";
 
   /** The shown profile's sandbox permissions: folders, hosts, AWS, Claude's login. */
@@ -83,41 +83,81 @@
   </div>
 {/each}
 {#if state.hostError}<p class="error small">{state.hostError}</p>{/if}
-<div class="field">
+<div class="field top">
   <span>
     AWS
     <Info label="About AWS in the sandbox">
-      Requests are signed again on this computer with the chosen profile's credentials (SSO and roles work); the sandbox
-      only gets a placeholder key. Calls that would hand it credentials of its own (<code>sts:AssumeRole</code>,
-      <code>iam:CreateAccessKey</code>, …) are refused. Everything else the profile allows works, so use a dedicated,
-      minimal role. Needs Orangery's MCP server (General).
+      Requests are signed again on this computer with the chosen profiles' credentials (SSO and roles work); the sandbox
+      only gets placeholder keys. The agent picks a profile by its name (<code>--profile</code>,
+      <code>AWS_PROFILE</code>), else it gets the default. Calls that would hand it credentials of its own (<code>
+        sts:AssumeRole
+      </code>, <code>iam:CreateAccessKey</code>, …) are refused. Everything else the profiles allow works, so use
+      dedicated, minimal roles. Needs Orangery's MCP server (General).
     </Info>
   </span>
-  <div class="aws">
-    <select bind:value={p.awsProfile} aria-label="AWS profile" disabled={!state.draft.mcpServer}>
-      <option value="">Off</option>
-      {#each state.awsList ?? [] as name (name)}<option value={name}>{name}</option>{/each}
-      {#if p.awsProfile && !(state.awsList ?? []).includes(p.awsProfile)}
-        <option value={p.awsProfile}>{p.awsProfile}</option>
+  <div class="awslist">
+    {#each p.awsProfiles as a, j (j)}
+      {@const isDefault = awsDefaultOf(p.awsProfiles, p.awsDefault) === a.profile}
+      <div class="awsrow">
+        <select
+          value={a.profile}
+          aria-label="AWS profile {j + 1}"
+          disabled={!state.draft.mcpServer}
+          onchange={(e) => state.renameAws(p, j, e.currentTarget.value)}
+        >
+          {#each state.awsList ?? [] as name (name)}
+            <option value={name} disabled={name !== a.profile && p.awsProfiles.some((o) => o.profile === name)}>
+              {name}
+            </option>
+          {/each}
+          {#if !(state.awsList ?? []).includes(a.profile)}<option value={a.profile}>{a.profile}</option>{/if}
+        </select>
+        <input
+          class="mono region"
+          bind:value={a.region}
+          placeholder="eu-central-1"
+          aria-label="Region for {a.profile}"
+          spellcheck="false"
+          autocapitalize="off"
+          autocomplete="off"
+          disabled={!state.draft.mcpServer}
+        />
+        <label class="def" title="Used when the agent names no profile">
+          <input
+            type="radio"
+            name="aws-default-{p.id}"
+            checked={isDefault}
+            aria-label="Default: {a.profile}"
+            disabled={!state.draft.mcpServer || p.awsProfiles.some((o) => o.profile === "default")}
+            onchange={() => (p.awsDefault = a.profile)}
+          />
+          default
+        </label>
+        <button type="button" class="x" title="Remove {a.profile}" onclick={() => state.removeAws(p, j)}>×</button>
+      </div>
+      {#if !validAwsRegion(a.region)}<span class="error small">Set a region for {a.profile}.</span>{/if}
+    {/each}
+    <div class="awsadd">
+      <button
+        type="button"
+        disabled={!state.draft.mcpServer ||
+          !state.awsList ||
+          p.awsProfiles.length >= MAX_AWS_PROFILES ||
+          state.awsList.every((n) => p.awsProfiles.some((a) => a.profile === n))}
+        onclick={() => state.addAws(p)}
+      >
+        Add AWS profile
+      </button>
+      {#if !state.draft.mcpServer}
+        <span class="muted">needs Orangery's MCP server</span>
+      {:else if state.awsList === null}
+        <span class="muted">no AWS profiles on this computer</span>
       {/if}
-    </select>
-    {#if p.awsProfile}
-      <input
-        class="mono region"
-        bind:value={p.awsRegion}
-        placeholder="eu-central-1"
-        aria-label="AWS region"
-        spellcheck="false"
-        autocapitalize="off"
-        autocomplete="off"
-      />
-    {/if}
-    {#if !state.draft.mcpServer}
-      <span class="muted">needs Orangery's MCP server</span>
-    {:else if state.awsList === null}
-      <span class="muted">no AWS profiles on this computer</span>
-    {:else if p.awsProfile && !validAwsRegion(p.awsRegion)}
-      <span class="error">Set a region.</span>
+    </div>
+    {#if p.awsProfiles.length}
+      <p class="muted small">
+        Each profile you add widens what the sandboxed agent can do in AWS: it may use all of them.
+      </p>
     {/if}
   </div>
 </div>
@@ -166,12 +206,36 @@
   .mount .x {
     padding: 0 6px;
   }
-  .aws {
-    display: flex;
+  .awslist {
+    display: grid;
     gap: 6px;
+    min-width: 0;
   }
-  .aws .region {
+  .awsrow,
+  .awsadd {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .awsrow select {
+    flex: 1;
+    min-width: 0;
+  }
+  .awsrow .region {
     width: 130px;
+  }
+  .awsrow .def {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+  }
+  .awsrow .x {
+    padding: 0 6px;
+  }
+  .awslist p {
+    margin: 0;
   }
   .hosts {
     display: flex;

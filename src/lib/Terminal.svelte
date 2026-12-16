@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import type { AwsRun } from "./aws-profiles";
   import { listen } from "@tauri-apps/api/event";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
@@ -53,7 +54,7 @@
       deny?: string[];
       inject?: boolean;
       mcp?: boolean;
-      aws?: { profile: string; region: string } | null;
+      aws?: AwsRun | null;
       mounts?: { path: string; write: boolean }[];
       /** When resuming: the args to start fresh with if there's nothing to resume. */
       fresh?: string[];

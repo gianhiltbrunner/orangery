@@ -16,7 +16,7 @@
 //! tab is gone. See [`refused_action`].
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +24,9 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+
+pub mod config;
+pub use config::{Access, MAX_PROFILES, checked, tab_keys, write_config};
 
 /// Largest request body passed through (S3 uploads above this should use
 /// multipart uploads, which send smaller parts).
@@ -33,7 +36,8 @@ const CREDENTIALS_TTL: Duration = Duration::from_secs(5 * 60);
 /// The fake secret the sandbox signs with. Its signature is replaced here.
 pub const PLACEHOLDER_SECRET: &str = "orangery-placeholder-the-real-key-stays-on-the-host";
 
-/// Which host profile and region a tab's placeholder key stands for.
+/// Which host profile and region a tab's placeholder key stands for. A key
+/// stands for exactly one; a tab has one per host profile its profile lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     pub profile: String,
@@ -76,10 +80,20 @@ impl Default for Proxy {
 
 impl Proxy {
     /// Lets the tab whose placeholder key is `akid` use AWS as `session` says.
+    #[cfg(test)]
     pub fn register(&self, akid: &str, session: Session) {
         self.sessions.lock().unwrap().insert(akid.to_owned(), session);
     }
 
+    /// Replaces what `sandbox`'s keys stand for with `sessions` (key, session),
+    /// at once: profiles no longer listed stop working, the others go on.
+    pub fn register_sandbox(&self, sandbox: &str, sessions: Vec<(String, Session)>) {
+        let mut all = self.sessions.lock().unwrap();
+        all.retain(|_, s| s.sandbox != sandbox);
+        all.extend(sessions.into_iter().filter(|(_, s)| s.sandbox == sandbox));
+    }
+
+    /// Drops every key of `sandbox`.
     pub fn unregister_sandbox(&self, sandbox: &str) {
         self.sessions.lock().unwrap().retain(|_, s| s.sandbox != sandbox);
     }
@@ -515,29 +529,6 @@ pub fn new_akid() -> String {
 
 pub fn is_akid(s: &str) -> bool {
     s.len() == 20 && s.starts_with("PWAK") && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
-/// The sandbox's AWS config and credentials files (in its read-only folder):
-/// Orangery's endpoint and path-style S3, and the placeholder key. With `None`,
-/// files that say AWS isn't set up, so the paths always exist.
-pub fn write_config(dir: &Path, access: Option<(&str, u16, &str)>) -> std::io::Result<()> {
-    let (config, credentials) = match access {
-        Some((akid, port, region)) => (
-            format!(
-                "# Written by Orangery. Requests go to Orangery on the host, which signs them\n\
-                 # with the real credentials; the key below is a placeholder.\n\
-                 [default]\nregion = {region}\nendpoint_url = http://host.docker.internal:{port}\n\
-                 s3 =\n    addressing_style = path\n"
-            ),
-            format!("[default]\naws_access_key_id = {akid}\naws_secret_access_key = {PLACEHOLDER_SECRET}\n"),
-        ),
-        None => (
-            "# Written by Orangery: AWS isn't set up for this profile.\n".into(),
-            "# Written by Orangery: AWS isn't set up for this profile.\n".into(),
-        ),
-    };
-    std::fs::write(dir.join("aws-config"), config)?;
-    std::fs::write(dir.join("aws-credentials"), credentials)
 }
 
 #[cfg(test)]

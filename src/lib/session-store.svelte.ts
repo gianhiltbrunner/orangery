@@ -1,6 +1,7 @@
 import { resumesTab } from "./agents";
 import { DEFAULT_PROVIDER, providerOf } from "./sandbox-providers";
-import { validAwsProfile, validAwsRegion, validHost, validMountPath, type SandboxRun } from "./settings.svelte";
+import { savedAwsRun } from "./aws-profiles";
+import { validHost, validMountPath, type SandboxRun } from "./settings.svelte";
 
 export type Status = "busy" | "idle" | "attention" | "exited";
 
@@ -396,9 +397,7 @@ function validSandbox(v: unknown): v is SandboxRun {
         r.mounts.every(
           (m) => !!m && typeof m.path === "string" && validMountPath(m.path) && typeof m.write === "boolean",
         ))) &&
-    (r.aws === undefined ||
-      r.aws === null ||
-      (typeof r.aws === "object" && validAwsProfile(r.aws.profile) && validAwsRegion(r.aws.region))) &&
+    savedAwsRun(r.aws) !== undefined &&
     (r.error === undefined || typeof r.error === "string")
   );
 }
@@ -421,7 +420,12 @@ export function parseSaved(raw: unknown): SavedState | null {
             plain: { command: str(s.profile.plain.command), resume: str(s.profile.plain.resume) },
           }),
         ...(validSandbox(s.profile.sandbox) && {
-          sandbox: { ...s.profile.sandbox, provider: s.profile.sandbox.provider ?? DEFAULT_PROVIDER },
+          sandbox: {
+            ...s.profile.sandbox,
+            provider: s.profile.sandbox.provider ?? DEFAULT_PROVIDER,
+            // Tabs saved before several AWS profiles had one: a list of one.
+            aws: savedAwsRun(s.profile.sandbox.aws),
+          },
         }),
       },
       folder: typeof s.folder === "string" ? s.folder : null,

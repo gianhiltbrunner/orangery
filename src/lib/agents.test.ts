@@ -17,8 +17,8 @@ const profile = (id: string, command: string, resume = "", extra: Partial<Profil
   sandbox: "host",
   sandboxAllow: [],
   sandboxDeny: [],
-  awsProfile: "",
-  awsRegion: "",
+  awsProfiles: [],
+  awsDefault: "",
   sandboxMounts: [],
   ...extra,
 });

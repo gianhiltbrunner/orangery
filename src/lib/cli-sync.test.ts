@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AGENT_KINDS } from "./agents";
+import { MAX_AWS_PROFILES } from "./aws-profiles";
 import { BUILTIN_PROFILES, FONT_SIZE, UI_SCALE } from "./settings.svelte";
 import { THEME_IDS } from "./themes";
 
@@ -49,5 +50,10 @@ describe("CLI copies of settings limits", () => {
 
   it("knows the agents a profile's `agent` field can name", () => {
     expect(strings("AGENTS")).toEqual([...AGENT_KINDS]);
+  });
+
+  it("allows as many AWS profiles per session profile", () => {
+    const aws = readFileSync(join(__dirname, "../../src-tauri/src/aws/config.rs"), "utf8");
+    expect(aws.match(/pub const MAX_PROFILES: usize = (\d+);/)?.[1]).toBe(String(MAX_AWS_PROFILES));
   });
 });

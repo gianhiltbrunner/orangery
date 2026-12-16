@@ -378,29 +378,78 @@ describe("SettingsDialog", () => {
       });
     });
 
-    it("signs AWS for the sandbox as a chosen host profile", async () => {
+    it("signs AWS for the sandbox as chosen host profiles, one the default", async () => {
       const { pick, saveButton, settings, onclose } = setup("sessions");
       await pick("Claude");
       await fireEvent.click(runsIn("Docker Sandbox"));
-      const profile = await vi.waitFor(() => {
-        const s = screen.getByLabelText<HTMLSelectElement>("AWS profile");
-        expect([...s.options].map((o) => o.value)).toEqual(["", "bafu-agent-test", "DeveloperAccess-1"]);
-        return s;
+      const add = await vi.waitFor(() => {
+        const b = screen.getByRole<HTMLButtonElement>("button", { name: "Add AWS profile" });
+        expect(b.disabled).toBe(false);
+        return b;
       });
-      [...profile.options].find((o) => o.value === "bafu-agent-test")!.selected = true;
-      const query = profile.querySelector.bind(profile);
-      vi.spyOn(profile, "querySelector").mockImplementation((q: string) =>
-        q === ":checked" ? profile.selectedOptions[0] : query(q),
-      );
-      await fireEvent.change(profile);
-      expect(screen.getByText("Set a region.")).toBeTruthy();
-      await fireEvent.input(screen.getByLabelText("AWS region"), { target: { value: "eu-central-2" } });
+      expect(screen.queryByText(/widens what the sandboxed agent can do/)).toBeNull();
+      await fireEvent.click(add);
+      const first = screen.getByLabelText<HTMLSelectElement>("AWS profile 1");
+      expect(first.value).toBe("bafu-agent-test");
+      expect(screen.getByText("Set a region for bafu-agent-test.")).toBeTruthy();
+      expect(screen.getByText(/widens what the sandboxed agent can do in AWS/)).toBeTruthy();
+      await fireEvent.input(screen.getByLabelText("Region for bafu-agent-test"), { target: { value: "eu-central-2" } });
+      // The second row takes the next free host profile and the region so far; then none is left.
+      await fireEvent.click(add);
+      expect(screen.getByLabelText<HTMLSelectElement>("AWS profile 2").value).toBe("DeveloperAccess-1");
+      expect(screen.getByLabelText<HTMLInputElement>("Region for DeveloperAccess-1").value).toBe("eu-central-2");
+      expect(add.disabled).toBe(true);
+      expect(screen.getByLabelText<HTMLInputElement>("Default: bafu-agent-test").checked).toBe(true);
+      await fireEvent.input(screen.getByLabelText("Region for DeveloperAccess-1"), { target: { value: "us-east-1" } });
+      await fireEvent.click(screen.getByLabelText("Default: DeveloperAccess-1"));
       expect(screen.getByLabelText("What a new Claude tab runs").textContent).toContain(
-        "signed on this computer as bafu-agent-test (eu-central-2)",
+        "bafu-agent-test (eu-central-2), DeveloperAccess-1 (us-east-1, default)",
       );
       await fireEvent.click(saveButton());
       await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
-      expect(settings.profile("claude")).toMatchObject({ awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" });
+      expect(settings.profile("claude")).toMatchObject({
+        awsProfiles: [
+          { profile: "bafu-agent-test", region: "eu-central-2" },
+          { profile: "DeveloperAccess-1", region: "us-east-1" },
+        ],
+        awsDefault: "DeveloperAccess-1",
+      });
+    });
+
+    it("removes AWS profiles; removing the default makes the first one it", async () => {
+      const { pick, saveButton, settings, onclose } = setup("sessions", (s) => {
+        const c = s.profiles.find((p) => p.id === "claude")!;
+        c.sandbox = "sbx";
+        c.awsProfiles = [
+          { profile: "bafu-agent-test", region: "eu-central-2" },
+          { profile: "DeveloperAccess-1", region: "us-east-1" },
+        ];
+        c.awsDefault = "DeveloperAccess-1";
+      });
+      await pick("Claude");
+      await fireEvent.click(screen.getByTitle("Remove DeveloperAccess-1"));
+      expect(screen.queryByLabelText("AWS profile 2")).toBeNull();
+      expect(screen.getByLabelText<HTMLInputElement>("Default: bafu-agent-test").checked).toBe(true);
+      await fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(onclose).toHaveBeenCalled());
+      expect(settings.profile("claude")).toMatchObject({
+        awsProfiles: [{ profile: "bafu-agent-test", region: "eu-central-2" }],
+        awsDefault: "",
+      });
+    });
+
+    it("keeps AWS off while Orangery's MCP server is", async () => {
+      const { pick } = setup("sessions", (s) => {
+        s.mcpServer = false;
+        const c = s.profiles.find((p) => p.id === "claude")!;
+        c.sandbox = "sbx";
+        c.awsProfiles = [{ profile: "bafu-agent-test", region: "eu-central-2" }];
+      });
+      await pick("Claude");
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add AWS profile" }).disabled).toBe(true);
+      expect(screen.getByLabelText<HTMLSelectElement>("AWS profile 1").disabled).toBe(true);
+      expect(screen.getByText("needs Orangery's MCP server")).toBeTruthy();
+      expect(screen.getByLabelText("What a new Claude tab runs").textContent).not.toContain("signed on this computer");
     });
 
     it("forces agents into the sandbox when required, but not plain shells", async () => {
