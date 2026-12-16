@@ -71,6 +71,17 @@ export function matchShortcut(e: KeyboardEvent, mac = isMacPlatform()): Shortcut
 /** For xterm: true for the keys the app handles, so the terminal lets them through. */
 export const isShortcut = (e: KeyboardEvent, mac = isMacPlatform()) => matchShortcut(e, mac) !== null;
 
+/**
+ * Copy in a terminal: ⌘C on macOS, Ctrl+Shift+C elsewhere (Ctrl+C belongs to
+ * the program). The terminal handles it itself: it draws its own selection,
+ * so WebKit sees nothing selected and the Edit menu's Copy does nothing.
+ */
+export const isCopyKey = (e: KeyboardEvent, mac = isMacPlatform()) =>
+  e.type === "keydown" &&
+  e.code === "KeyC" &&
+  !e.altKey &&
+  (mac ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey);
+
 /** The modifier prefix shown before a key: `⌘` or `Ctrl+Shift+`. */
 export const modLabel = (mac = isMacPlatform()) => (mac ? "⌘" : "Ctrl+Shift+");
 
@@ -91,7 +102,14 @@ export function shortcutGroups(mac = isMacPlatform()): { group: string; keys: [s
       group: "Folders and windows",
       keys: [...app("Folders and windows"), ...(mac ? ([["⇧⌘N", "New window"]] as [string, string][]) : [])],
     },
-    { group: "Sessions", keys: [...app("Sessions"), ["Double-click a tab", "Rename it"]] },
+    {
+      group: "Sessions",
+      keys: [
+        ...app("Sessions"),
+        [mac ? "⌘C" : "Ctrl+Shift+C", "Copy the terminal's selection"],
+        ["Double-click a tab", "Rename it"],
+      ],
+    },
     {
       group: "Preview and editor",
       keys: [
