@@ -8,6 +8,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { openLink, ptyAck, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
   import { stripControls } from "./selection";
+  import { isCopyKey } from "./shortcuts";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
@@ -237,7 +238,14 @@
     // Plain addresses in the output (e.g. what `gh pr create` prints).
     t.loadAddon(new WebLinksAddon(links.activate, { hover: links.hover, leave: links.leave }));
     t.open(host);
-    t.attachCustomKeyEventHandler((e) => !isShortcut(e));
+    t.attachCustomKeyEventHandler((e) => {
+      if (isCopyKey(e) && t.hasSelection()) {
+        void navigator.clipboard.writeText(t.getSelection()).catch(() => {});
+        e.preventDefault();
+        return false;
+      }
+      return !isShortcut(e);
+    });
     if (active) attachWebgl(t);
 
     f.fit();
