@@ -29,6 +29,12 @@
     untrack(() => state.loadForSection());
   });
 
+  // `orangery settings/profile` (often an agent) changed the file while the dialog is open.
+  $effect(() => {
+    const saved = settings.snapshot();
+    untrack(() => state.rebase(saved));
+  });
+
   // A disabled profile can't open on start.
   $effect(() => state.dropDisabledStartup());
 

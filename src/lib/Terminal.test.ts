@@ -37,7 +37,18 @@ const xterm = vi.hoisted(() => {
       this.refreshed.push([start, end]);
     }
     open() {}
-    attachCustomKeyEventHandler() {}
+    keys?: (e: KeyboardEvent) => boolean;
+    /** What the user selected with the mouse. */
+    selection = "";
+    attachCustomKeyEventHandler(f: (e: KeyboardEvent) => boolean) {
+      this.keys = f;
+    }
+    hasSelection() {
+      return this.selection !== "";
+    }
+    getSelection() {
+      return this.selection;
+    }
     write(s: string | Uint8Array, cb?: () => void) {
       this.written.push(typeof s === "string" ? s : new TextDecoder().decode(s));
       if (cb) this.pending.push(cb);
@@ -225,6 +236,23 @@ async function hosted(initial: { active: boolean; theme: TerminalColors; fontSiz
   };
   return { term: xterm.FakeTerminal.all[0], set };
 }
+
+describe("Copy", () => {
+  it("copies the selection on ⌘C itself, and leaves ⌘C to the program without one", async () => {
+    vi.stubGlobal("navigator", { ...navigator, platform: "MacIntel", userAgent: "Macintosh" });
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { term } = await setup();
+    const cmdC = () => new KeyboardEvent("keydown", { code: "KeyC", key: "c", metaKey: true, cancelable: true });
+    expect(term.keys!(cmdC())).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    term.selection = "tofu init";
+    const e = cmdC();
+    expect(term.keys!(e)).toBe(false);
+    expect(e.defaultPrevented).toBe(true);
+    expect(writeText).toHaveBeenCalledWith("tofu init");
+  });
+});
 
 describe("Terminal colours", () => {
   it("opens with the theme's colours", async () => {

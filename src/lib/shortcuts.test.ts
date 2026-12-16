@@ -1,6 +1,14 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { isShortcut, isTreeDelete, matchShortcut, SHORTCUTS, shortcutGroups, shortcutLabel } from "./shortcuts";
+import {
+  isCopyKey,
+  isShortcut,
+  isTreeDelete,
+  matchShortcut,
+  SHORTCUTS,
+  shortcutGroups,
+  shortcutLabel,
+} from "./shortcuts";
 
 const press = (code: string, mac: boolean, extra: KeyboardEventInit = {}, type = "keydown") =>
   new KeyboardEvent(type, { code, ...(mac ? { metaKey: true } : { ctrlKey: true, shiftKey: true }), ...extra });
@@ -65,5 +73,18 @@ describe("shortcut table", () => {
     expect(isTreeDelete(k("Delete"), false)).toBe(true);
     expect(isTreeDelete(k("Delete", { ctrlKey: true }), false)).toBe(false);
     expect(isTreeDelete(k("Delete", { altKey: true }), false)).toBe(false);
+  });
+});
+
+describe("isCopyKey", () => {
+  const key = (init: KeyboardEventInit, type = "keydown") => new KeyboardEvent(type, { code: "KeyC", ...init });
+  it("is ⌘C on macOS and Ctrl+Shift+C elsewhere, never plain Ctrl+C", () => {
+    expect(isCopyKey(key({ metaKey: true }), true)).toBe(true);
+    expect(isCopyKey(key({ ctrlKey: true }), true)).toBe(false);
+    expect(isCopyKey(key({ metaKey: true, shiftKey: true }), true)).toBe(false);
+    expect(isCopyKey(key({ metaKey: true }, "keyup"), true)).toBe(false);
+    expect(isCopyKey(key({ ctrlKey: true, shiftKey: true }), false)).toBe(true);
+    expect(isCopyKey(key({ ctrlKey: true }), false)).toBe(false);
+    expect(isCopyKey(key({ metaKey: true }), false)).toBe(false);
   });
 });
