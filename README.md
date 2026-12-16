@@ -18,8 +18,6 @@ Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **N** new file,
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.
 
-See [docs/HANDOVER.md](docs/HANDOVER.md) for the full spec, MVP order and acceptance checklist.
-
 ## Install (macOS)
 
 ```sh
