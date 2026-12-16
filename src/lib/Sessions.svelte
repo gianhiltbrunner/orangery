@@ -10,6 +10,7 @@
   const launchOpts = (p: Profile) =>
     sessionProfile(p, { requireSandbox: settings.requireSandbox, mcp: settings.mcpServer && settings.mcpRunning });
   import AgentIcon from "./AgentIcon.svelte";
+  import { accessLines, accessShort, sandboxAccess } from "./sandbox-access";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -165,9 +166,8 @@
           s.source === "agent" ? "status reported by the program" : "status guessed from output"
         }`;
     const key = i < 9 ? ` (${mod}${i + 1})` : "";
-    const boxed = !s.profile.sandbox
-      ? ""
-      : `\nRuns in a Docker Sandbox${s.allowedHosts.length ? `; also allowed for this tab: ${s.allowedHosts.join(", ")}` : ""}`;
+    const access = sandboxAccess(s);
+    const boxed = access ? ["", `Runs in Docker Sandbox ${sandboxOf(s)}`, ...accessLines(access)].join("\n") : "";
     return `${label(s)} — ${s.profile.command || "shell"}${key}${boxed}\n${status}\nDouble-click to rename, drag to reorder`;
   }
 </script>
@@ -283,9 +283,8 @@
           aria-hidden={hidden ? "true" : undefined}
         >
           {#if s.profile.sandbox}
-            <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxOf(s)}: sees only this folder">
-              Docker Sandbox{#if s.allowedHosts.length}{` · also allowed for this tab: ${s.allowedHosts.join(", ")}`}{/if}
-            </span>
+            {@const access = sandboxAccess(s)}
+            <span class="sandbox-label">{access ? accessShort(access) : "Docker Sandbox"}</span>
           {/if}
           <Terminal
             bind:this={terminals[s.key]}
@@ -558,6 +557,10 @@
     border-top: 2px solid var(--git-added);
   }
   .sandbox-label {
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     position: absolute;
     top: 4px;
     right: 14px;
