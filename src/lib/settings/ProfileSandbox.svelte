@@ -1,5 +1,6 @@
 <script lang="ts">
   import { agentOfSandbox, LOGIN_AGENT } from "../agents";
+  import Chevron from "../Chevron.svelte";
   import Info from "../Info.svelte";
   import type { SessionProfile } from "../session-store.svelte";
   import { awsDefaultOf, MAX_AWS_PROFILES, validAwsRegion } from "../aws-profiles";
@@ -101,6 +102,7 @@
 <!-- Credentials are collapsed unless something there needs fixing. -->
 <details class="creds" bind:this={creds}>
   <summary>
+    <Chevron />
     Credentials
     <span class="muted" title={p.awsProfiles.map((a) => a.profile).join(", ") || undefined}>{credsSummary}</span>
   </summary>
@@ -221,20 +223,8 @@
   .creds summary::-webkit-details-marker {
     display: none;
   }
-  /* A chevron drawn with borders, so its size doesn't depend on the font's triangle. */
-  .creds summary::before {
-    content: "";
-    flex: none;
-    width: 7px;
-    height: 7px;
-    margin: 0 3px 0 2px;
-    border-right: 1.5px solid currentColor;
-    border-bottom: 1.5px solid currentColor;
-    transform: rotate(-45deg);
-    transition: transform 0.12s;
-  }
-  .creds[open] summary::before {
-    transform: translateY(-2px) rotate(45deg);
+  .creds[open] > summary :global(.chevron) {
+    transform: rotate(90deg);
   }
   .creds summary:hover {
     color: var(--fg);

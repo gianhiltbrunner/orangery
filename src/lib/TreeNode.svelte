@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chevron from "./Chevron.svelte";
   import { untrack } from "svelte";
   import type { Changes } from "./changes.svelte";
   import { git, statusLetter } from "./git-status.svelte";
@@ -123,18 +124,9 @@
   onclick={toggle}
   title={entry.path}
 >
-  <span class="twisty" class:open>
+  <span class="twisty">
     {#if entry.isDir}
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M6 4l4 4-4 4"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <Chevron {open} />
     {/if}
   </span>
   <span class="name {status ?? ''}" class:dir={entry.isDir} class:changed={hasChanges}>{entry.name}</span>
@@ -188,10 +180,6 @@
     margin-right: 2px;
     flex: none;
     color: var(--muted);
-    transition: transform 0.1s ease;
-  }
-  .twisty.open {
-    transform: rotate(90deg);
   }
   .name {
     overflow: hidden;
