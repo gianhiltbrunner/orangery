@@ -56,12 +56,6 @@
     return s && s.started && s.status !== "exited" ? s : null;
   }
 
-  /** The tab's sandbox badge tooltip, with the hosts allowed for this tab only. */
-  const sandboxTitle = (s: Session) =>
-    s.allowedHosts.length
-      ? `Runs in a Docker Sandbox. Also allowed for this tab: ${s.allowedHosts.join(", ")}`
-      : "Runs in a Docker Sandbox";
-
   export function add(profile: Profile) {
     store.add(launchOpts(profile), store.current);
     menuOpen = false;
@@ -171,7 +165,10 @@
           s.source === "agent" ? "status reported by the program" : "status guessed from output"
         }`;
     const key = i < 9 ? ` (${mod}${i + 1})` : "";
-    return `${label(s)} — ${s.profile.command || "shell"}${key}\n${status}\nDouble-click to rename, drag to reorder`;
+    const boxed = !s.profile.sandbox
+      ? ""
+      : `\nRuns in a Docker Sandbox${s.allowedHosts.length ? `; also allowed for this tab: ${s.allowedHosts.join(", ")}` : ""}`;
+    return `${label(s)} — ${s.profile.command || "shell"}${key}${boxed}\n${status}\nDouble-click to rename, drag to reorder`;
   }
 </script>
 
@@ -184,6 +181,7 @@
         class="tab"
         class:active={s.key === store.active}
         class:dragging={drag?.key === s.key && drag.moved}
+        class:sandboxed={!!s.profile.sandbox}
         role="tab"
         tabindex="0"
         aria-selected={s.key === store.active}
@@ -198,11 +196,7 @@
       >
         {#if i < 9}<span class="num" aria-hidden="true">{i + 1}</span>{/if}
         <span class="dot {s.started ? s.status : 'dormant'}"></span>
-        {#if s.profile.sandbox}
-          <span class="boxed" title={sandboxTitle(s)}>
-            sandbox{#if s.allowedHosts.length}&nbsp;+{s.allowedHosts.length}{/if}
-          </span>
-        {/if}
+        {#if s.allowedHosts.length}<span class="extra-hosts">+{s.allowedHosts.length}</span>{/if}
         <AgentIcon profile={s.profile} />
         {#if editing === s.key}
           <input
@@ -290,8 +284,7 @@
         >
           {#if s.profile.sandbox}
             <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxOf(s)}: sees only this folder">
-              Docker Sandbox{#if s.allowedHosts.length}
-                · also allowed for this tab: {s.allowedHosts.join(", ")}{/if}
+              Docker Sandbox{#if s.allowedHosts.length}{` · also allowed for this tab: ${s.allowedHosts.join(", ")}`}{/if}
             </span>
           {/if}
           <Terminal
@@ -391,14 +384,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .boxed {
-    padding: 0 4px;
+  /* A sandboxed tab: a green frame, matching its pane's green edge. */
+  .tab.sandboxed {
+    box-shadow: inset 0 0 0 1.5px var(--git-added);
+    border-radius: 4px 4px 0 0;
+  }
+  /* Hosts its agent was allowed beyond the profile's (listed in the tooltip). */
+  .extra-hosts {
     color: var(--git-added);
-    border: 1px solid currentColor;
-    border-radius: 3px;
-    font: calc(9px * var(--ui-scale)) var(--mono);
-    line-height: 1.4;
-    opacity: 0.9;
+    font: calc(10px * var(--ui-scale)) var(--mono);
   }
   /* Position for the ⌘1–9 shortcut. */
   .num {

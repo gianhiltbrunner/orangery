@@ -89,9 +89,10 @@ export async function onAgentRequestAccess(
   } catch (e) {
     return ws.flash(`Couldn't allow ${p.host}: ${e}`, 6000);
   }
-  if (choice === forProfile && profile) {
-    const data = ws.settings.snapshot();
-    const saved = data.profiles.find((x) => x.id === profile.id)!;
+  // The profile may have gone while the prompt was open: then it's for this tab.
+  const data = ws.settings.snapshot();
+  const saved = choice === forProfile ? data.profiles.find((x) => x.id === profile?.id) : undefined;
+  if (saved && profile) {
     if (!saved.sandboxAllow.includes(p.host)) saved.sandboxAllow.push(p.host);
     saved.sandboxDeny = saved.sandboxDeny.filter((h) => h !== p.host);
     await ws.settings.save(data).then(

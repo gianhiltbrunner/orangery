@@ -113,6 +113,25 @@ describe("agent events", () => {
       clearMocks();
     });
 
+    it("falls back to this tab when the profile went while the prompt was open", async () => {
+      const { ws, store, settings } = makeWorkspace();
+      const s = sandboxed(store, "claude");
+      const message = vi.fn(async () => {
+        settings.profiles = settings.profiles.filter((p) => p.id !== "claude");
+        return "Always for Claude";
+      });
+      await onAgentRequestAccess(
+        ws,
+        { session: s.key, sandbox: "orangery-x", host: "a.org", reason: "" },
+        {
+          message,
+          sandboxAllow: allow(),
+        },
+      );
+      expect(s.allowedHosts).toEqual(["a.org"]);
+      expect(ws.toast).toBe("Allowed a.org for Claude (sbx)");
+    });
+
     it("keeps it blocked when denied, and ignores requests from outside a sandbox", async () => {
       const { ws, store } = makeWorkspace();
       const s = sandboxed(store, "claude");
