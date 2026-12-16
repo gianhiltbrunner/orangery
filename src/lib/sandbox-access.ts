@@ -1,4 +1,5 @@
 import { basename } from "./paths";
+import type { AwsRun } from "./aws-profiles";
 import type { Session } from "./session-store.svelte";
 
 /** What a sandboxed tab can reach beyond itself: its folders and the hosts it may contact. */
@@ -11,7 +12,11 @@ export interface SandboxAccess {
   aws: { profile: string; region: string; default: boolean }[];
 }
 
-export function sandboxAccess(s: Pick<Session, "folder" | "profile" | "allowedHosts">): SandboxAccess | null {
+/** `aws`: what the tab may use now (see `stillAllowedAws`), if not its saved list. */
+export function sandboxAccess(
+  s: Pick<Session, "folder" | "profile" | "allowedHosts">,
+  aws: AwsRun | null = s.profile.sandbox?.aws ?? null,
+): SandboxAccess | null {
   const run = s.profile.sandbox;
   if (!run || run.error) return null;
   const own = run.allow ?? [];
@@ -21,7 +26,7 @@ export function sandboxAccess(s: Pick<Session, "folder" | "profile" | "allowedHo
       ...own.map((host) => ({ host, tab: false })),
       ...s.allowedHosts.filter((h) => !own.includes(h)).map((host) => ({ host, tab: true })),
     ],
-    aws: (run.aws?.profiles ?? []).map((p) => ({ ...p, default: p.profile === run.aws!.default })),
+    aws: (aws?.profiles ?? []).map((p) => ({ ...p, default: p.profile === aws!.default })),
   };
 }
 

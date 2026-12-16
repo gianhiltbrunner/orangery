@@ -88,3 +88,25 @@ export function savedAwsRun(v: unknown): AwsRun | null | undefined {
   if (!ok || new Set(list.map((p) => p.profile)).size !== list.length) return undefined;
   return { profiles: list, default: awsDefaultOf(list, typeof r.default === "string" ? r.default : "") };
 }
+
+/**
+ * The AWS a tab may use when it starts. Its saved list (fixed when the tab
+ * was made) is limited to the host profiles its profile still lists, with
+ * their current regions: removing one in Settings revokes it for every tab at
+ * its next start, restored tabs included. `profile`: the tab's profile now,
+ * `null` if it was deleted (no AWS at all), `undefined` for tabs saved before
+ * tabs kept their profile's id (they keep their saved list).
+ */
+export function stillAllowedAws(
+  saved: AwsRun | null,
+  profile: { awsProfiles: AwsProfile[]; awsDefault: string } | null | undefined,
+): AwsRun | null {
+  if (!saved || profile === undefined) return saved;
+  if (profile === null) return null;
+  const current = awsRun(profile.awsProfiles, profile.awsDefault);
+  if (!current) return null;
+  const kept = current.profiles.filter((p) => saved.profiles.some((s) => s.profile === p.profile));
+  if (!kept.length) return null;
+  const chosen = kept.some((p) => p.profile === current.default) ? current.default : saved.default;
+  return { profiles: kept, default: awsDefaultOf(kept, chosen) };
+}

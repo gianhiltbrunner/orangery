@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awsDefaultOf, awsProfileList, awsRun, MAX_AWS_PROFILES, savedAwsRun } from "./aws-profiles";
+import { awsDefaultOf, awsProfileList, awsRun, MAX_AWS_PROFILES, savedAwsRun, stillAllowedAws } from "./aws-profiles";
 import { parseSaved } from "./session-store.svelte";
 import { BUILTIN_PROFILES, normalize, sessionProfile } from "./settings.svelte";
 
@@ -116,5 +116,55 @@ describe("AWS profiles", () => {
     expect(awsDefaultOf(list, "dev")).toBe("default");
     expect(awsDefaultOf(list.slice(0, 1), "gone")).toBe("dev");
     expect(awsDefaultOf([], "")).toBe("");
+  });
+});
+
+describe("a tab's AWS at its next start", () => {
+  const saved = {
+    profiles: [
+      { profile: "dev", region: "eu-central-1" },
+      { profile: "prod", region: "eu-central-1" },
+    ],
+    default: "prod",
+  };
+  const now = (list: { profile: string; region: string }[], awsDefault = "") => ({ awsProfiles: list, awsDefault });
+
+  it("keeps only the profiles its profile still lists, revoking the rest", () => {
+    expect(stillAllowedAws(saved, now([{ profile: "dev", region: "eu-central-1" }]))).toEqual({
+      profiles: [{ profile: "dev", region: "eu-central-1" }],
+      default: "dev",
+    });
+  });
+
+  it("never adds profiles the tab didn't have, and takes current regions and default", () => {
+    const run = stillAllowedAws(
+      saved,
+      now(
+        [
+          { profile: "prod", region: "us-east-1" },
+          { profile: "dev", region: "eu-west-1" },
+          { profile: "audit", region: "eu-west-1" },
+        ],
+        "dev",
+      ),
+    );
+    expect(run).toEqual({
+      profiles: [
+        { profile: "prod", region: "us-east-1" },
+        { profile: "dev", region: "eu-west-1" },
+      ],
+      default: "dev",
+    });
+  });
+
+  it("gives none when its profile was deleted or lists none of them any more", () => {
+    expect(stillAllowedAws(saved, null)).toBeNull();
+    expect(stillAllowedAws(saved, now([]))).toBeNull();
+    expect(stillAllowedAws(saved, now([{ profile: "audit", region: "eu-west-1" }]))).toBeNull();
+    expect(stillAllowedAws(null, now([{ profile: "dev", region: "eu-west-1" }]))).toBeNull();
+  });
+
+  it("leaves tabs saved before tabs kept their profile's id as they were", () => {
+    expect(stillAllowedAws(saved, undefined)).toBe(saved);
   });
 });
