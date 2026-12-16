@@ -218,6 +218,7 @@ describe("settings", () => {
       const claude = BUILTIN_PROFILES.find((p) => p.id === "claude")!;
       expect([claude.command, claude.resume, claude.mcp]).toEqual([CLAUDE, CLAUDE_RESUME, true]);
       expect(sessionProfile(claude)).toEqual({
+        id: "claude",
         name: "Claude",
         command: CLAUDE_RUN,
         resume: CLAUDE_RESUME_RUN,
@@ -390,6 +391,7 @@ describe("settings", () => {
 
     it("adds the flags only while the toggle is on", () => {
       expect(sessionProfile(profile("pi", "pi", "pi --continue"))).toEqual({
+        id: "pi",
         name: "pi",
         command: 'pi -e "$ORANGERY_PI_EXTENSION"',
         resume: 'pi -e "$ORANGERY_PI_EXTENSION" --continue',
@@ -397,6 +399,7 @@ describe("settings", () => {
         plain: { command: "pi", resume: "pi --continue" },
       });
       expect(sessionProfile(profile("pi", "pi", "pi --continue", false))).toEqual({
+        id: "pi",
         name: "pi",
         command: "pi",
         resume: "pi --continue",

@@ -331,6 +331,7 @@ export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp
     // AWS rides on the same proxy as the rest of Orangery: off with it.
     const aws = inject && p.awsProfile && p.awsRegion ? { profile: p.awsProfile, region: p.awsRegion } : null;
     return {
+      id: p.id,
       name: p.name,
       command: p.command,
       resume: p.resume,
@@ -341,11 +342,13 @@ export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp
   const mcp = p.mcp && kind !== null && opts.mcp !== false;
   const run = launch(kind, p.command, p.resume, mcp, kind !== null && p.agent === kind);
   const added = run.command !== p.command || run.resume !== p.resume;
-  return { name: p.name, ...run, ...(added && { plain: { command: p.command, resume: p.resume } }) };
+  return { id: p.id, name: p.name, ...run, ...(added && { plain: { command: p.command, resume: p.resume } }) };
 }
 
 /** A tab's copy of what its profile runs. */
 export interface SessionProfile {
+  /** The profile the tab came from (missing in tabs saved before it was kept). */
+  id?: string;
   name: string;
   command: string;
   resume: string;

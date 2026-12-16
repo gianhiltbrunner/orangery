@@ -4,7 +4,7 @@
  * a blocked host from their sandbox.
  */
 import { listen } from "@tauri-apps/api/event";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { message, type MessageDialogOptions } from "@tauri-apps/plugin-dialog";
 import { sandboxAllow } from "../ipc";
 import { basename } from "../paths";
 import { DEFAULT_PROVIDER } from "../sandbox-providers";
@@ -60,28 +60,54 @@ export function onAgentEditFile(ws: Workspace, p: AgentEditFile) {
   ws.beginAgentEdit(p.id, p.path, s ? sessionLabel(s) : "A session");
 }
 
-/** request_access from a sandboxed agent: the user decides, for that tab's sandbox only. */
-export async function onAgentRequestAccess(ws: Workspace, p: AgentRequestAccess, deps = { ask, sandboxAllow }) {
+/**
+ * request_access from a sandboxed agent: the user allows it for this tab's
+ * sandbox (shown on the tab), always for the tab's profile (added to its
+ * allowed hosts, so new tabs get it too), or keeps it blocked.
+ */
+export async function onAgentRequestAccess(
+  ws: Workspace,
+  p: AgentRequestAccess,
+  deps = { message: message as AskAccess, sandboxAllow },
+) {
   if (!p.sandbox) return;
   const s = ws.store.find(p.session);
   const who = s ? sessionLabel(s) : "An agent";
+  const profile = s?.profile.id ? ws.settings.profile(s.profile.id) : null;
   ws.store.notify(p.session, `Asks to reach ${p.host}`, performance.now());
   const why = p.reason ? `\n\nReason: ${p.reason}` : "";
-  const allow = await deps.ask(
-    `${who} asks to reach ${p.host} from its sandbox.${why}\n\nAllow it for this tab's sandbox only?`,
-    {
-      title: "Network access",
-      kind: "warning",
-      okLabel: "Allow",
-      cancelLabel: "Deny",
-    },
-  );
-  if (!allow) return ws.flash(`Kept ${p.host} blocked`);
-  await deps.sandboxAllow(s?.profile.sandbox?.provider ?? DEFAULT_PROVIDER, p.sandbox, p.host).then(
-    () => ws.flash(`Allowed ${p.host} for ${who}`),
-    (e) => ws.flash(`Couldn't allow ${p.host}: ${e}`, 6000),
-  );
+  const forTab = "Allow for this tab";
+  const forProfile = profile ? `Always for ${profile.name}` : null;
+  const choice = await deps.message(`${who} asks to reach ${p.host} from its sandbox.${why}`, {
+    title: "Network access",
+    kind: "warning",
+    buttons: forProfile ? { yes: forTab, no: forProfile, cancel: "Deny" } : { ok: forTab, cancel: "Deny" },
+  });
+  if (choice !== forTab && choice !== forProfile) return ws.flash(`Kept ${p.host} blocked`);
+  try {
+    await deps.sandboxAllow(s?.profile.sandbox?.provider ?? DEFAULT_PROVIDER, p.sandbox, p.host);
+  } catch (e) {
+    return ws.flash(`Couldn't allow ${p.host}: ${e}`, 6000);
+  }
+  if (choice === forProfile && profile) {
+    const data = ws.settings.snapshot();
+    const saved = data.profiles.find((x) => x.id === profile.id)!;
+    if (!saved.sandboxAllow.includes(p.host)) saved.sandboxAllow.push(p.host);
+    saved.sandboxDeny = saved.sandboxDeny.filter((h) => h !== p.host);
+    await ws.settings.save(data).then(
+      () => ws.flash(`Allowed ${p.host} for ${profile.name}`),
+      (e) => ws.flash(`Allowed ${p.host} for ${who}, but couldn't save it to ${profile.name}: ${e}`, 6000),
+    );
+    if (s?.profile.sandbox && !s.profile.sandbox.allow?.includes(p.host))
+      s.profile.sandbox.allow = [...(s.profile.sandbox.allow ?? []), p.host];
+    return;
+  }
+  if (s && !s.allowedHosts.includes(p.host)) s.allowedHosts.push(p.host);
+  ws.flash(`Allowed ${p.host} for ${who}`);
 }
+
+/** The dialog's `message` as used here: custom buttons give back the clicked button's label. */
+type AskAccess = (text: string, options: MessageDialogOptions) => Promise<string>;
 
 /** Listens to Tauri events by name; returns one function that stops them all. */
 export function listenAll(handlers: Record<string, (payload: never) => void>) {

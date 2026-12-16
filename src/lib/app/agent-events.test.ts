@@ -69,35 +69,72 @@ describe("agent events", () => {
   });
 
   describe("request_access", () => {
-    it("allows the host for the tab's sandbox once the user agrees", async () => {
-      const { ws, store } = makeWorkspace();
-      const s = store.add(shell, "/r");
-      const deps = { ask: vi.fn(async (_m: string) => true), sandboxAllow: vi.fn(async () => "") };
+    /** The access prompt, answering with the button labelled `pick` (or Deny). */
+    const answer = (pick: string) => vi.fn(async (_text: string, _o: { buttons?: unknown }) => pick);
+    const allow = () => vi.fn(async () => "");
+    const sandboxed = (store: ReturnType<typeof makeWorkspace>["store"], id?: string) =>
+      store.add({ ...shell, ...(id && { id }), name: "Claude (sbx)" }, "/r");
+
+    it("allows a host for this tab only, and shows it on the tab", async () => {
+      const { ws, store, settings } = makeWorkspace();
+      const s = sandboxed(store);
+      const deps = { message: answer("Allow for this tab"), sandboxAllow: allow() };
       await onAgentRequestAccess(ws, { session: s.key, sandbox: "orangery-x", host: "pypi.org", reason: "pip" }, deps);
-      expect(deps.ask.mock.calls[0][0]).toContain("Reason: pip");
+      expect(deps.message.mock.calls[0][0]).toContain("Reason: pip");
+      // A tab without a known profile can't add it to one.
+      expect(deps.message.mock.calls[0][1].buttons).toEqual({ ok: "Allow for this tab", cancel: "Deny" });
       expect(deps.sandboxAllow).toHaveBeenCalledWith("sbx", "orangery-x", "pypi.org");
-      expect(ws.toast).toBe("Allowed pypi.org for Shell");
+      expect(s.allowedHosts).toEqual(["pypi.org"]);
+      expect(store.serialize().sessions[0].allowedHosts).toEqual(["pypi.org"]);
+      expect(settings.profiles.some((p) => p.sandboxAllow.includes("pypi.org"))).toBe(false);
+      expect(ws.toast).toBe("Allowed pypi.org for Claude (sbx)");
+    });
+
+    it("adds a host to the tab's profile, so its new tabs get it too", async () => {
+      mockIPC(() => undefined);
+      const { ws, store, settings } = makeWorkspace();
+      settings.profile("claude")!.sandboxDeny = ["registry.opentofu.org"];
+      const s = sandboxed(store, "claude");
+      const deps = { message: answer("Always for Claude"), sandboxAllow: allow() };
+      await onAgentRequestAccess(
+        ws,
+        { session: s.key, sandbox: "orangery-x", host: "registry.opentofu.org", reason: "" },
+        deps,
+      );
+      expect(deps.message.mock.calls[0][1].buttons).toEqual({
+        yes: "Allow for this tab",
+        no: "Always for Claude",
+        cancel: "Deny",
+      });
+      expect(deps.sandboxAllow).toHaveBeenCalledWith("sbx", "orangery-x", "registry.opentofu.org");
+      expect(settings.profile("claude")).toMatchObject({ sandboxAllow: ["registry.opentofu.org"], sandboxDeny: [] });
+      expect(s.allowedHosts).toEqual([]);
+      expect(ws.toast).toBe("Allowed registry.opentofu.org for Claude");
+      clearMocks();
     });
 
     it("keeps it blocked when denied, and ignores requests from outside a sandbox", async () => {
       const { ws, store } = makeWorkspace();
-      const s = store.add(shell, "/r");
-      const deps = { ask: vi.fn(async (_m: string) => false), sandboxAllow: vi.fn(async () => "") };
+      const s = sandboxed(store, "claude");
+      const deps = { message: answer("Deny"), sandboxAllow: allow() };
       await onAgentRequestAccess(ws, { session: s.key, sandbox: null, host: "x.org", reason: "" }, deps);
-      expect(deps.ask).not.toHaveBeenCalled();
+      expect(deps.message).not.toHaveBeenCalled();
       await onAgentRequestAccess(ws, { session: s.key, sandbox: "orangery-x", host: "x.org", reason: "" }, deps);
       expect(deps.sandboxAllow).not.toHaveBeenCalled();
+      expect(s.allowedHosts).toEqual([]);
       expect(ws.toast).toBe("Kept x.org blocked");
     });
 
-    it("says when sbx refused", async () => {
-      const { ws } = makeWorkspace();
+    it("says when sbx refused, and remembers nothing", async () => {
+      const { ws, store } = makeWorkspace();
+      const s = sandboxed(store);
       const deps = {
-        ask: vi.fn(async (_m: string) => true),
+        message: answer("Allow for this tab"),
         sandboxAllow: vi.fn(async (): Promise<string> => Promise.reject("no sbx")),
       };
-      await onAgentRequestAccess(ws, { session: 1, sandbox: "orangery-x", host: "x.org", reason: "" }, deps);
+      await onAgentRequestAccess(ws, { session: s.key, sandbox: "orangery-x", host: "x.org", reason: "" }, deps);
       expect(ws.toast).toBe("Couldn't allow x.org: no sbx");
+      expect(s.allowedHosts).toEqual([]);
     });
   });
 

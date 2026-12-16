@@ -571,6 +571,32 @@ describe("SessionStore", () => {
   });
 
   describe("serialize/restore", () => {
+    it("keeps a sandboxed tab's profile id and the hosts allowed for it alone", () => {
+      const boxed = {
+        id: "claude-sbx",
+        name: "Claude (sbx)",
+        command: "claude",
+        resume: "",
+        sandbox: { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: [] },
+      };
+      const store = new SessionStore();
+      store.add(boxed, "/a").allowedHosts.push("registry.opentofu.org");
+      const next = new SessionStore();
+      next.restore(parseSaved(JSON.parse(JSON.stringify(store.serialize())))!);
+      expect(next.list[0].profile.id).toBe("claude-sbx");
+      expect(next.list[0].allowedHosts).toEqual(["registry.opentofu.org"]);
+      const bad = parseSaved({
+        sessions: [
+          { profile: { ...boxed, id: "$(x)" }, folder: "/a", name: "", allowedHosts: ["ok.org", "--evil", 3] },
+          { profile: { ...boxed, sandbox: undefined }, folder: "/a", name: "", allowedHosts: ["ok.org"] },
+        ],
+      })!;
+      expect(bad.sessions[0].profile.id).toBeUndefined();
+      expect(bad.sessions[0].allowedHosts).toEqual(["ok.org"]);
+      // Only a sandboxed tab has a sandbox to allow hosts in.
+      expect(bad.sessions[1].allowedHosts).toBeUndefined();
+    });
+
     it("keeps the last real title, so a dormant restored tab shows it", () => {
       const store = new SessionStore();
       const s = store.add(claude, "/a");

@@ -56,6 +56,12 @@
     return s && s.started && s.status !== "exited" ? s : null;
   }
 
+  /** The tab's sandbox badge tooltip, with the hosts allowed for this tab only. */
+  const sandboxTitle = (s: Session) =>
+    s.allowedHosts.length
+      ? `Runs in a Docker Sandbox. Also allowed for this tab: ${s.allowedHosts.join(", ")}`
+      : "Runs in a Docker Sandbox";
+
   export function add(profile: Profile) {
     store.add(launchOpts(profile), store.current);
     menuOpen = false;
@@ -192,7 +198,11 @@
       >
         {#if i < 9}<span class="num" aria-hidden="true">{i + 1}</span>{/if}
         <span class="dot {s.started ? s.status : 'dormant'}"></span>
-        {#if s.profile.sandbox}<span class="boxed" title="Runs in a Docker Sandbox">sandbox</span>{/if}
+        {#if s.profile.sandbox}
+          <span class="boxed" title={sandboxTitle(s)}>
+            sandbox{#if s.allowedHosts.length}&nbsp;+{s.allowedHosts.length}{/if}
+          </span>
+        {/if}
         <AgentIcon profile={s.profile} />
         {#if editing === s.key}
           <input
@@ -280,7 +290,8 @@
         >
           {#if s.profile.sandbox}
             <span class="sandbox-label" title="Runs in Docker Sandbox {sandboxOf(s)}: sees only this folder">
-              Docker Sandbox
+              Docker Sandbox{#if s.allowedHosts.length}
+                · also allowed for this tab: {s.allowedHosts.join(", ")}{/if}
             </span>
           {/if}
           <Terminal

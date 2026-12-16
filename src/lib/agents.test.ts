@@ -61,6 +61,7 @@ describe("agent handling follows the program, not the profile id", () => {
 
   it("leaves a profile that happens to be called claude alone when it runs something else", () => {
     expect(sessionProfile(profile("claude", "bash", "bash -l"))).toEqual({
+      id: "claude",
       name: "claude",
       command: "bash",
       resume: "bash -l",
