@@ -1,4 +1,5 @@
 use super::*;
+use config::Key;
 
 #[test]
 fn parses_the_credential_scope() {
@@ -151,17 +152,136 @@ fn placeholder_keys_and_names() {
     assert!(valid_region("eu-central-2") && !valid_region("eu central") && !valid_region("EU"));
 }
 
+fn key(profile: &str, region: &str, akid: &str) -> Key {
+    Key { profile: profile.into(), region: region.into(), akid: akid.into() }
+}
+
 #[test]
-fn writes_config_and_credentials_files() {
+fn writes_a_section_per_profile_and_the_default() {
     let tmp = tempfile::tempdir().unwrap();
-    write_config(tmp.path(), Some(("PWAKABCDEFGHIJKLMNOP", 4321, "eu-central-2"))).unwrap();
+    let access = Access {
+        port: 4321,
+        keys: vec![
+            key("dev-role", "eu-central-2", "PWAKAAAAAAAAAAAAAAAA"),
+            key("prod.read", "us-east-1", "PWAKBBBBBBBBBBBBBBBB"),
+        ],
+        default: "prod.read".into(),
+    };
+    write_config(tmp.path(), Some(&access)).unwrap();
     let config = std::fs::read_to_string(tmp.path().join("aws-config")).unwrap();
-    assert!(config.contains("endpoint_url = http://host.docker.internal:4321"));
-    assert!(config.contains("region = eu-central-2") && config.contains("addressing_style = path"));
+    let section = |text: &str, name: &str| {
+        let start = text.find(&format!("[{name}]\n")).unwrap_or_else(|| panic!("no [{name}] in\n{text}"));
+        text[start..].split("\n\n").next().unwrap().to_owned()
+    };
+    let endpoint = "endpoint_url = http://host.docker.internal:4321";
+    for (name, region) in
+        [("default", "us-east-1"), ("profile dev-role", "eu-central-2"), ("profile prod.read", "us-east-1")]
+    {
+        let s = section(&config, name);
+        assert!(s.contains(&format!("region = {region}")) && s.contains(endpoint), "{s}");
+        assert!(s.contains("addressing_style = path"), "{s}");
+    }
     let creds = std::fs::read_to_string(tmp.path().join("aws-credentials")).unwrap();
-    assert!(creds.contains("aws_access_key_id = PWAKABCDEFGHIJKLMNOP") && creds.contains(PLACEHOLDER_SECRET));
+    for (name, akid) in [
+        ("default", "PWAKBBBBBBBBBBBBBBBB"),
+        ("dev-role", "PWAKAAAAAAAAAAAAAAAA"),
+        ("prod.read", "PWAKBBBBBBBBBBBBBBBB"),
+    ] {
+        let s = section(&creds, name);
+        assert!(s.contains(&format!("aws_access_key_id = {akid}")) && s.contains(PLACEHOLDER_SECRET), "{s}");
+    }
+    assert_eq!(creds.matches("aws_access_key_id").count(), 3);
+    // A profile named `default` is the `[default]` section, not a second one.
+    let only =
+        Access { port: 1, keys: vec![key("default", "eu-west-1", "PWAKCCCCCCCCCCCCCCCC")], default: "default".into() };
+    write_config(tmp.path(), Some(&only)).unwrap();
+    let config = std::fs::read_to_string(tmp.path().join("aws-config")).unwrap();
+    assert!(config.contains("[default]") && !config.contains("[profile default]"), "{config}");
+    // A bad name never becomes a section, whatever reaches this.
+    let bad =
+        Access { port: 1, keys: vec![key("x]\n[evil", "eu-west-1", "PWAKCCCCCCCCCCCCCCCC")], default: "x".into() };
+    write_config(tmp.path(), Some(&bad)).unwrap();
+    assert!(!std::fs::read_to_string(tmp.path().join("aws-config")).unwrap().contains("evil"));
     write_config(tmp.path(), None).unwrap();
     assert!(!std::fs::read_to_string(tmp.path().join("aws-credentials")).unwrap().contains("aws_access_key_id"));
+}
+
+#[test]
+fn checks_the_profile_list_and_picks_the_default() {
+    let list = |v: &[(&str, &str)]| v.iter().map(|(p, r)| (p.to_string(), r.to_string())).collect::<Vec<_>>();
+    let ok = list(&[("dev", "eu-west-1"), ("prod", "us-east-1")]);
+    assert_eq!(checked(&ok, "prod").unwrap().1, "prod");
+    assert_eq!(checked(&ok, "").unwrap().1, "dev", "empty: the first");
+    assert_eq!(checked(&ok, "gone").unwrap().1, "dev", "not listed: the first");
+    assert_eq!(checked(&list(&[("dev", "eu-west-1"), ("default", "us-east-1")]), "dev").unwrap().1, "default");
+    for bad in [
+        list(&[]),
+        list(&[("--debug", "eu-west-1")]),
+        list(&[("a b", "eu-west-1")]),
+        list(&[("x]", "eu-west-1")]),
+        list(&[("dev", "EU WEST")]),
+        list(&[("dev", "")]),
+        list(&[("dev", "eu-west-1"), ("dev", "us-east-1")]),
+        (0..=MAX_PROFILES).map(|i| (format!("p{i}"), "eu-west-1".to_string())).collect(),
+    ] {
+        assert_eq!(checked(&bad, ""), None, "{bad:?}");
+    }
+    assert!(
+        checked(&(0..MAX_PROFILES).map(|i| (format!("p{i}"), "eu-west-1".into())).collect::<Vec<_>>(), "").is_some()
+    );
+}
+
+#[test]
+fn keeps_a_tabs_keys_across_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("tab");
+    let list = |v: &[&str]| v.iter().map(|p| (p.to_string(), "eu-west-1".to_string())).collect::<Vec<_>>();
+    // A tab from before several profiles keeps its one key for the default.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aws-akid"), "PWAKOLDOLDOLDOLDOLD2\n").unwrap();
+    let first = tab_keys(&dir, &list(&["dev", "prod"]), "prod");
+    assert_eq!(first[1].akid, "PWAKOLDOLDOLDOLDOLD2");
+    assert!(is_akid(&first[0].akid) && first[0].akid != first[1].akid);
+    let again = tab_keys(&dir, &list(&["dev", "prod"]), "prod");
+    assert_eq!(again, first, "the same keys after a restart");
+    // A profile taken off and put back gets a new key; the rest keep theirs.
+    let fewer = tab_keys(&dir, &list(&["prod"]), "prod");
+    assert_eq!(fewer[0].akid, first[1].akid);
+    let back = tab_keys(&dir, &list(&["prod", "dev"]), "prod");
+    assert_eq!(back[0].akid, first[1].akid);
+    assert_ne!(back[1].akid, first[0].akid);
+    // A broken file means new keys, not an error.
+    std::fs::write(dir.join("aws-keys.json"), "{\"dev\": \"not-a-key\", \"a b\": \"PWAKAAAAAAAAAAAAAAAA\"").unwrap();
+    assert!(tab_keys(&dir, &list(&["dev"]), "dev").iter().all(|k| is_akid(&k.akid)));
+}
+
+#[test]
+fn replaces_and_drops_all_of_a_sandboxs_keys() {
+    let proxy = Proxy::default();
+    let session =
+        |p: &str, sandbox: &str| Session { profile: p.into(), region: "eu-west-1".into(), sandbox: sandbox.into() };
+    let keys = |p: &Proxy| {
+        let mut k: Vec<String> = p.sessions.lock().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    proxy.register_sandbox(
+        "orangery-a",
+        vec![("K1".into(), session("dev", "orangery-a")), ("K2".into(), session("prod", "orangery-a"))],
+    );
+    proxy.register_sandbox("orangery-b", vec![("K3".into(), session("dev", "orangery-b"))]);
+    assert_eq!(keys(&proxy), ["K1", "K2", "K3"]);
+    // Restarted with one profile fewer: its key stops working.
+    proxy.register_sandbox("orangery-a", vec![("K1".into(), session("dev", "orangery-a"))]);
+    assert_eq!(keys(&proxy), ["K1", "K3"]);
+    // A session for another sandbox can't be slipped in.
+    proxy.register_sandbox(
+        "orangery-a",
+        vec![("K1".into(), session("dev", "orangery-a")), ("K9".into(), session("dev", "orangery-b"))],
+    );
+    assert_eq!(keys(&proxy), ["K1", "K3"]);
+    proxy.unregister_sandbox("orangery-a");
+    assert_eq!(keys(&proxy), ["K3"]);
 }
 
 /// The whole proxy against a fake AWS: it routes by scope, swaps the
@@ -192,9 +312,12 @@ fn proxies_with_the_real_signature_to_the_derived_host() {
     };
     let hosts: Arc<Mutex<Vec<String>>> = Arc::default();
     let proxy = Arc::new(Proxy {
-        exporter: Box::new(|p| {
-            assert_eq!(p, "agent-role");
-            Ok(Credentials { access_key: "AKIAREAL".into(), secret_key: "s".into(), token: Some("TOK".into()) })
+        exporter: Box::new(|p| match p {
+            "agent-role" => {
+                Ok(Credentials { access_key: "AKIAREAL".into(), secret_key: "s".into(), token: Some("TOK".into()) })
+            }
+            "other-role" => Ok(Credentials { access_key: "AKIAOTHER".into(), secret_key: "o".into(), token: None }),
+            _ => panic!("asked for {p}"),
         }),
         upstream: {
             let hosts = hosts.clone();
@@ -205,9 +328,13 @@ fn proxies_with_the_real_signature_to_the_derived_host() {
         },
         ..Proxy::default()
     });
-    proxy.register(
-        "PWAKABCDEFGHIJKLMNOP",
-        Session { profile: "agent-role".into(), region: "eu-central-1".into(), sandbox: "orangery-x".into() },
+    let session = |p: &str| Session { profile: p.into(), region: "eu-central-1".into(), sandbox: "orangery-x".into() };
+    proxy.register_sandbox(
+        "orangery-x",
+        vec![
+            ("PWAKABCDEFGHIJKLMNOP".into(), session("agent-role")),
+            ("PWAKOTHEROTHEROTHER2".into(), session("other-role")),
+        ],
     );
     let port = serve(proxy.clone()).unwrap();
     let post = |akid: &str, body: &'static str| {
@@ -229,8 +356,8 @@ fn proxies_with_the_real_signature_to_the_derived_host() {
     let (status, text) = post("PWAKABCDEFGHIJKLMNOP", "a=1");
     assert_eq!((status, text.as_str()), (200, "<GetCallerIdentityResult>real</GetCallerIdentityResult>"));
     assert_eq!(*hosts.lock().unwrap(), ["sts.eu-central-1.amazonaws.com"]);
-    let seen = seen.lock().unwrap();
-    let (uri, headers, body) = &seen[0];
+    let first = seen.lock().unwrap();
+    let (uri, headers, body) = &first[0];
     assert_eq!(uri, "/?Action=GetCallerIdentity&Version=2011-06-15");
     assert!(
         headers["authorization"].starts_with("AWS4-HMAC-SHA256 Credential=AKIAREAL/"),
@@ -239,7 +366,7 @@ fn proxies_with_the_real_signature_to_the_derived_host() {
     );
     assert_eq!(headers["x-amz-security-token"], "TOK", "the real session token, not the sandbox's");
     assert_eq!(body, b"a=1");
-    drop(seen);
+    drop(first);
     let (status, text) = post("PWAKUNKNOWNUNKNOWN00", "");
     assert_eq!(status, 403);
     assert!(text.contains("unknown access key"));
@@ -248,4 +375,17 @@ fn proxies_with_the_real_signature_to_the_derived_host() {
     assert_eq!(status, 403);
     assert!(text.contains("doesn't forward sts:GetSessionToken"), "{text}");
     assert_eq!(hosts.lock().unwrap().len(), 1, "nothing more went upstream");
+    // The tab's other key is signed as its own host profile.
+    let (status, _) = post("PWAKOTHEROTHEROTHER2", "");
+    assert_eq!(status, 200);
+    let last = seen.lock().unwrap().last().unwrap().1.clone();
+    let auth = &last["authorization"];
+    assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIAOTHER/"), "{auth}");
+    assert!(!last.contains_key("x-amz-security-token"), "no token from the other profile");
+    // Dropped with its tab: neither key works any more.
+    proxy.unregister_sandbox("orangery-x");
+    for akid in ["PWAKABCDEFGHIJKLMNOP", "PWAKOTHEROTHEROTHER2"] {
+        assert_eq!(post(akid, "").0, 403, "{akid}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }

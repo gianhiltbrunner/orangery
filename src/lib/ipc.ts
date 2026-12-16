@@ -1,5 +1,6 @@
 import type { Worktree } from "./worktree-list";
 import type { ProviderId } from "./sandbox-providers";
+import type { AwsRun } from "./aws-profiles";
 import { Channel, convertFileSrc, invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { toIpcError } from "./errors";
 
@@ -95,8 +96,8 @@ export interface SandboxSpec {
   inject?: boolean;
   /** Connect the agent to Orangery's MCP server. */
   mcp?: boolean;
-  /** AWS through Orangery's signing proxy, as this host profile. */
-  aws?: { profile: string; region: string } | null;
+  /** AWS through Orangery's signing proxy, as these host profiles (Rust checks them again). */
+  aws?: AwsRun | null;
   /** More host folders, read-only unless `write`. */
   mounts?: { path: string; write: boolean }[];
 }

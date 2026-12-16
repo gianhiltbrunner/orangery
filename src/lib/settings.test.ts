@@ -50,8 +50,8 @@ describe("settings", () => {
       sandbox: "host",
       sandboxAllow: [],
       sandboxDeny: [],
-      awsProfile: "",
-      awsRegion: "",
+      awsProfiles: [],
+      awsDefault: "",
       sandboxMounts: [],
     });
     // Built-ins added since: offered once. Claude and Shell were seen before, so not re-added.
@@ -360,8 +360,8 @@ describe("settings", () => {
       sandbox: "host",
       sandboxAllow: [],
       sandboxDeny: [],
-      awsProfile: "",
-      awsRegion: "",
+      awsProfiles: [],
+      awsDefault: "",
       sandboxMounts: [],
     });
 
@@ -473,8 +473,8 @@ describe("settings", () => {
       sandbox: "sbx",
       sandboxAllow: [],
       sandboxDeny: [],
-      awsProfile: "",
-      awsRegion: "",
+      awsProfiles: [],
+      awsDefault: "",
       sandboxMounts: [],
       ...extra,
     });
@@ -562,15 +562,6 @@ describe("settings", () => {
       expect(sessionProfile(claude).command).toBe(CLAUDE_RUN);
     });
 
-    it("brings AWS along as the chosen host profile, only with Orangery's server on", () => {
-      const claude = { ...BUILTIN_PROFILES.find((b) => b.id === "claude")!, sandbox: "sbx" as const };
-      const withAws = { ...claude, awsProfile: "bafu-agent-test", awsRegion: "eu-central-2" };
-      expect(sessionProfile(withAws).sandbox?.aws).toEqual({ profile: "bafu-agent-test", region: "eu-central-2" });
-      expect(sessionProfile(withAws, { mcp: false }).sandbox?.aws).toBeNull();
-      expect(sessionProfile({ ...withAws, awsRegion: "" }).sandbox?.aws).toBeNull();
-      expect(sessionProfile(claude).sandbox?.aws).toBeNull();
-    });
-
     it("keeps a sandbox's extra folders, dropping paths sbx can't take", () => {
       const s = normalize({
         profiles: [
@@ -598,17 +589,6 @@ describe("settings", () => {
       expect(
         sessionProfile({ ...claude, sandboxMounts: [{ path: "/data/docs", write: false }] }).sandbox?.mounts,
       ).toEqual([{ path: "/data/docs", write: false }]);
-    });
-
-    it("keeps valid AWS settings and drops bad ones", () => {
-      const s = normalize({
-        profiles: [
-          { id: "a", name: "A", command: "claude", awsProfile: "dev-role", awsRegion: "eu-west-1" },
-          { id: "b", name: "B", command: "claude", awsProfile: "--debug", awsRegion: "EU WEST" },
-        ],
-      });
-      expect([s.profiles[0].awsProfile, s.profiles[0].awsRegion]).toEqual(["dev-role", "eu-west-1"]);
-      expect([s.profiles[1].awsProfile, s.profiles[1].awsRegion]).toEqual(["", ""]);
     });
 
     it("requireSandbox puts agents (not plain shells) in a sandbox", () => {

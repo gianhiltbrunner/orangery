@@ -9,8 +9,16 @@
   /** What a new tab of `p` runs, under the current sandbox and MCP settings. */
   const launchOpts = (p: Profile) =>
     sessionProfile(p, { requireSandbox: settings.requireSandbox, mcp: settings.mcpServer && settings.mcpRunning });
+
+  /** The AWS a tab may use: its saved list, limited to what its profile still lists. */
+  const tabAws = (s: Session) =>
+    stillAllowedAws(
+      s.profile.sandbox?.aws ?? null,
+      s.profile.id ? (settings.profiles.find((p) => p.id === s.profile.id) ?? null) : undefined,
+    );
   import AgentIcon from "./AgentIcon.svelte";
   import { accessLines, accessShort, sandboxAccess } from "./sandbox-access";
+  import { stillAllowedAws } from "./aws-profiles";
   import Terminal from "./Terminal.svelte";
   import { appearance } from "./theme.svelte";
 
@@ -166,7 +174,7 @@
           s.source === "agent" ? "status reported by the program" : "status guessed from output"
         }`;
     const key = i < 9 ? ` (${mod}${i + 1})` : "";
-    const access = sandboxAccess(s);
+    const access = sandboxAccess(s, tabAws(s));
     const boxed = access ? ["", `Runs in Docker Sandbox ${sandboxOf(s)}`, ...accessLines(access)].join("\n") : "";
     return `${label(s)} — ${s.profile.command || "shell"}${key}${boxed}\n${status}\nDouble-click to rename, drag to reorder`;
   }
@@ -283,7 +291,7 @@
           aria-hidden={hidden ? "true" : undefined}
         >
           {#if s.profile.sandbox}
-            {@const access = sandboxAccess(s)}
+            {@const access = sandboxAccess(s, tabAws(s))}
             <span class="sandbox-label">{access ? accessShort(access) : "Docker Sandbox"}</span>
           {/if}
           <Terminal
@@ -306,7 +314,7 @@
                   deny: s.profile.sandbox.deny,
                   inject: s.profile.sandbox.inject,
                   mcp: s.profile.sandbox.mcp,
-                  aws: s.profile.sandbox.aws,
+                  aws: tabAws(s),
                   mounts: s.profile.sandbox.mounts,
                   fresh: s.resume ? s.profile.sandbox.args : undefined,
                   name: s.sandboxName,

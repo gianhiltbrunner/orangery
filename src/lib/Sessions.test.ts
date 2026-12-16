@@ -500,9 +500,36 @@ describe("terminal theme", () => {
       provider: "sbx",
       agent: "codex",
       args: ["-m", "x"],
+      aws: null,
       error: undefined,
     });
     expect(mounted.get(plain.key)!.sandbox).toBeNull();
+  });
+
+  it("a restored tab only gets the AWS profiles its profile still lists", async () => {
+    const { store, settings, profile } = setup();
+    const aws = {
+      profiles: [
+        { profile: "dev", region: "eu-central-1" },
+        { profile: "prod", region: "eu-central-1" },
+      ],
+      default: "prod",
+    };
+    const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"], aws };
+    // The profile has since dropped prod.
+    profile("claude").awsProfiles = [{ profile: "dev", region: "eu-central-1" }];
+    const s = store.add({ ...profile("claude"), sandbox: run }, "/r", { started: false, resume: true });
+    store.activate(s.key);
+    await tick();
+    expect(mounted.get(s.key)!.sandbox).toMatchObject({
+      aws: { profiles: [{ profile: "dev", region: "eu-central-1" }], default: "dev" },
+    });
+    // Deleting the profile revokes AWS altogether.
+    settings.profiles = settings.profiles.filter((p) => p.id !== "claude");
+    const t = store.add({ ...s.profile }, "/r", { started: false, resume: true });
+    store.activate(t.key);
+    await tick();
+    expect(mounted.get(t.key)!.sandbox).toMatchObject({ aws: null });
   });
 
   it("restored sandboxed tabs start with the resume arguments", async () => {

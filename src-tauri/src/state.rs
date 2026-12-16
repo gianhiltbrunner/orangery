@@ -130,7 +130,11 @@ impl AppState {
     /// What a sandboxed tab gets from Orangery, if it asks and the MCP server
     /// runs (off: nothing at all). Its token is made once and kept in its folder.
     pub fn injection(&self, spec: &sandbox::SandboxSpec) -> Option<sandbox::Injection> {
-        let agents = self.agents.get().filter(|_| spec.inject)?;
+        let Some(agents) = self.agents.get().filter(|_| spec.inject) else {
+            // Nothing from Orangery, AWS included: keys from an earlier start go.
+            self.aws.unregister_sandbox(&spec.name);
+            return None;
+        };
         if !sandbox::valid_name(&spec.name) {
             return None;
         }
@@ -140,25 +144,21 @@ impl AppState {
             .map(|t| t.trim().to_owned())
             .filter(|t| mcp::is_token(t))
             .unwrap_or_else(mcp::new_token);
-        // AWS: a placeholder key per tab (kept in its folder), registered with
-        // the signing proxy for this host profile.
-        let aws = spec
-            .aws
-            .as_ref()
-            .filter(|a| aws::valid_profile(&a.profile) && aws::valid_region(&a.region))
-            .and_then(|a| {
-                let port = *self.aws_port.get()?;
-                let akid = std::fs::read_to_string(dir.join("aws-akid"))
-                    .ok()
-                    .map(|k| k.trim().to_owned())
-                    .filter(|k| aws::is_akid(k))
-                    .unwrap_or_else(aws::new_akid);
-                let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("aws-akid"), &akid));
-                let session =
-                    aws::Session { profile: a.profile.clone(), region: a.region.clone(), sandbox: spec.name.clone() };
-                self.aws.register(&akid, session);
-                Some((akid, port, a.region.clone()))
-            });
+        // AWS: a placeholder key per host profile (kept in the tab's folder),
+        // each registered with the signing proxy for that profile alone. The
+        // tab's keys are replaced as a whole, so a profile taken off the list
+        // stops working; without AWS (or a bad spec) the tab has none.
+        let checked = spec.aws.as_ref().and_then(sandbox::AwsSpec::checked);
+        let aws = checked.zip(self.aws_port.get().copied()).map(|((profiles, default), port)| {
+            let keys = aws::tab_keys(&dir, &profiles, &default);
+            aws::Access { port, keys, default }
+        });
+        let sessions = aws.iter().flat_map(|a| &a.keys).map(|k| {
+            let session =
+                aws::Session { profile: k.profile.clone(), region: k.region.clone(), sandbox: spec.name.clone() };
+            (k.akid.clone(), session)
+        });
+        self.aws.register_sandbox(&spec.name, sessions.collect());
         Some(sandbox::Injection { dir, port: agents.port(), token, mcp: spec.mcp, aws })
     }
 

@@ -206,12 +206,29 @@ pub fn valid_mount(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
-/// AWS for a sandbox: the host profile whose credentials sign its requests.
+/// AWS for a sandbox: the host profiles whose credentials sign its requests
+/// (each with its region), and the one used without `--profile`.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AwsSpec {
+    pub profiles: Vec<AwsProfile>,
+    #[serde(default)]
+    pub default: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AwsProfile {
     pub profile: String,
     pub region: String,
+}
+
+impl AwsSpec {
+    /// The profiles (name, region) and the default, if all are valid (see [`crate::aws::checked`]).
+    pub fn checked(&self) -> Option<(Vec<(String, String)>, String)> {
+        let list: Vec<(String, String)> = self.profiles.iter().map(|p| (p.profile.clone(), p.region.clone())).collect();
+        crate::aws::checked(&list, &self.default)
+    }
 }
 
 /// What a tab's sandbox gets from Orangery: its folder on the host (mounted
@@ -222,8 +239,8 @@ pub struct Injection {
     pub port: u16,
     pub token: String,
     pub mcp: bool,
-    /// AWS: the tab's placeholder key, the signing proxy's port, the region.
-    pub aws: Option<(String, u16, String)>,
+    /// AWS: the signing proxy's port and the tab's placeholder key per host profile.
+    pub aws: Option<crate::aws::Access>,
 }
 
 const SCRIPT: &str = include_str!("../../agents/orangery-sandbox.sh");
@@ -296,10 +313,7 @@ pub fn write_injection(inj: &Injection) -> std::io::Result<()> {
     for (name, body) in files {
         write(name, &body, 0o644)?;
     }
-    crate::aws::write_config(
-        &inj.dir,
-        inj.aws.as_ref().map(|(akid, port, region)| (akid.as_str(), *port, region.as_str())),
-    )?;
+    crate::aws::write_config(&inj.dir, inj.aws.as_ref())?;
     Ok(())
 }
 
@@ -459,6 +473,29 @@ mod tests {
             plain.env("t1").iter().all(|e| !e.starts_with("ORANGERY_MCP_TOKEN") && !e.starts_with("OPENCODE_CONFIG"))
         );
         assert!(plain.env("t1").iter().any(|e| e.starts_with("EDITOR=")));
+    }
+
+    #[test]
+    fn aws_specs_from_the_page_are_checked_again() {
+        let spec = |aws: serde_json::Value| -> SandboxSpec {
+            serde_json::from_value(serde_json::json!({
+                "agent": "claude", "args": [], "name": "orangery-a", "aws": aws,
+            }))
+            .unwrap()
+        };
+        let two = spec(serde_json::json!({
+            "profiles": [{ "profile": "dev", "region": "eu-west-1" }, { "profile": "prod", "region": "us-east-1" }],
+            "default": "prod",
+        }));
+        let (list, default) = two.aws.unwrap().checked().unwrap();
+        assert_eq!((list.len(), default.as_str()), (2, "prod"));
+        let dup = spec(serde_json::json!({
+            "profiles": [{ "profile": "dev", "region": "eu-west-1" }, { "profile": "dev", "region": "us-east-1" }],
+        }));
+        assert_eq!(dup.aws.unwrap().checked(), None);
+        let bad = spec(serde_json::json!({ "profiles": [{ "profile": "x]\n[y", "region": "eu-west-1" }] }));
+        assert_eq!(bad.aws.unwrap().checked(), None);
+        assert_eq!(spec(serde_json::Value::Null).aws, None);
     }
 
     #[test]

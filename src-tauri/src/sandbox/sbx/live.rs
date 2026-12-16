@@ -485,7 +485,15 @@ fn sbx_live_aws_is_signed_on_the_host_and_the_secret_stays_out() {
         port: 1, // no MCP server in this test
         token: crate::mcp::new_token(),
         mcp: false,
-        aws: Some((akid.clone(), aws_port, region.clone())),
+        aws: Some(crate::aws::Access {
+            port: aws_port,
+            keys: vec![crate::aws::config::Key {
+                profile: profile.clone(),
+                region: region.clone(),
+                akid: akid.clone(),
+            }],
+            default: profile.clone(),
+        }),
     };
     let spec = SandboxSpec {
         provider: "sbx".into(),

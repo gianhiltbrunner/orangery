@@ -64,10 +64,13 @@ Settings (applied to the running app at once):
                     [--sandbox host|sbx] [--allow-host <h>] [--deny-host <h>]
                     [--unlist-host <h>]     (host flags repeat; they're this
                                             agent's own sandbox network rules)
-                    [--aws-profile <name>|off] [--aws-region <region>]
-                                           (AWS in its sandbox, signed on this
-                                            computer as that host profile; the
-                                            secret never enters the sandbox)
+                    [--aws <profile>:<region>] [--aws-default <profile>]
+                    [--no-aws]              (AWS in its sandbox, signed on this
+                                            computer as these host profiles;
+                                            --aws repeats and replaces the list,
+                                            up to 8; the agent picks one with
+                                            --profile, else the default; the
+                                            secrets never enter the sandbox)
                     [--folder <path>[:rw]] [--unlist-folder <path>]
                                            (more folders for its sandbox, read-
                                             only unless :rw; repeat to add more)

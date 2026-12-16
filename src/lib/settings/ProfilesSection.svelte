@@ -159,7 +159,13 @@
           {@const extra = run.sandbox.mcp ? ["<Orangery's MCP config>"] : []}
           {#if run.sandbox.aws}
             <dt>AWS</dt>
-            <dd>signed on this computer as <code>{run.sandbox.aws.profile}</code> ({run.sandbox.aws.region})</dd>
+            <dd>
+              signed on this computer as
+              {#each run.sandbox.aws.profiles as a, j (a.profile)}{j ? ", " : ""}<code>{a.profile}</code>
+                ({a.region}{a.profile === run.sandbox.aws.default && run.sandbox.aws.profiles.length > 1
+                  ? ", default"
+                  : ""}){/each}
+            </dd>
           {/if}
           {@const argv = (args: string[]) =>
             [

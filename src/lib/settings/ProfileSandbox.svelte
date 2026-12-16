@@ -2,13 +2,27 @@
   import { agentOfSandbox, LOGIN_AGENT } from "../agents";
   import Info from "../Info.svelte";
   import type { SessionProfile } from "../session-store.svelte";
-  import { validAwsRegion } from "../settings.svelte";
+  import { awsDefaultOf, MAX_AWS_PROFILES, validAwsRegion } from "../aws-profiles";
   import type { SettingsDialogState } from "./dialog-state.svelte";
 
   /** The shown profile's sandbox permissions: folders, hosts, AWS, Claude's login. */
   let { state, run }: { state: SettingsDialogState; run: SessionProfile } = $props();
   // Read through the state, not passed as a prop: the fields below edit it.
   const p = $derived(state.current!);
+  const awsNeedsFix = $derived(p.awsProfiles.some((a) => !validAwsRegion(a.region)));
+  /** What the collapsed Credentials show: what this profile's sandboxes are given. */
+  const credsSummary = $derived(
+    [
+      p.awsProfiles.length && `AWS: ${p.awsProfiles.map((a) => a.profile).join(", ")}`,
+      LOGIN_AGENT &&
+        run.sandbox &&
+        agentOfSandbox(run.sandbox.agent) === LOGIN_AGENT &&
+        state.claudeLogin &&
+        "Claude subscription",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "none",
+  );
 </script>
 
 <h4 class="perm">Permissions</h4>
@@ -83,62 +97,149 @@
   </div>
 {/each}
 {#if state.hostError}<p class="error small">{state.hostError}</p>{/if}
-<div class="field">
-  <span>
-    AWS
-    <Info label="About AWS in the sandbox">
-      Requests are signed again on this computer with the chosen profile's credentials (SSO and roles work); the sandbox
-      only gets a placeholder key. Calls that would hand it credentials of its own (<code>sts:AssumeRole</code>,
-      <code>iam:CreateAccessKey</code>, …) are refused. Everything else the profile allows works, so use a dedicated,
-      minimal role. Needs Orangery's MCP server (General).
-    </Info>
-  </span>
-  <div class="aws">
-    <select bind:value={p.awsProfile} aria-label="AWS profile" disabled={!state.draft.mcpServer}>
-      <option value="">Off</option>
-      {#each state.awsList ?? [] as name (name)}<option value={name}>{name}</option>{/each}
-      {#if p.awsProfile && !(state.awsList ?? []).includes(p.awsProfile)}
-        <option value={p.awsProfile}>{p.awsProfile}</option>
-      {/if}
-    </select>
-    {#if p.awsProfile}
-      <input
-        class="mono region"
-        bind:value={p.awsRegion}
-        placeholder="eu-central-1"
-        aria-label="AWS region"
-        spellcheck="false"
-        autocapitalize="off"
-        autocomplete="off"
-      />
-    {/if}
-    {#if !state.draft.mcpServer}
-      <span class="muted">needs Orangery's MCP server</span>
-    {:else if state.awsList === null}
-      <span class="muted">no AWS profiles on this computer</span>
-    {:else if p.awsProfile && !validAwsRegion(p.awsRegion)}
-      <span class="error">Set a region.</span>
+<!-- Credentials are collapsed unless something there needs fixing. -->
+<details class="creds" open={awsNeedsFix || undefined}>
+  <summary>
+    Credentials
+    <span class="muted">{credsSummary}</span>
+  </summary>
+  <div class="credsbody">
+    <div class="field top">
+      <span>
+        AWS
+        <Info label="About AWS in the sandbox">
+          Requests are signed again on this computer with the chosen profiles' credentials (SSO and roles work); the
+          sandbox only gets placeholder keys. The agent picks a profile by its name (<code>--profile</code>,
+          <code>AWS_PROFILE</code>), else it gets the default. Calls that would hand it credentials of its own (<code>
+            sts:AssumeRole
+          </code>, <code>iam:CreateAccessKey</code>, …) are refused. Everything else the profiles allow works, so use
+          dedicated, minimal roles. Needs Orangery's MCP server (General).
+        </Info>
+      </span>
+      <div class="awslist">
+        {#each p.awsProfiles as a, j (j)}
+          {@const isDefault = awsDefaultOf(p.awsProfiles, p.awsDefault) === a.profile}
+          <div class="awsrow">
+            <select
+              value={a.profile}
+              aria-label="AWS profile {j + 1}"
+              disabled={!state.draft.mcpServer}
+              onchange={(e) => state.renameAws(p, j, e.currentTarget.value)}
+            >
+              {#each state.awsList ?? [] as name (name)}
+                <option value={name} disabled={name !== a.profile && p.awsProfiles.some((o) => o.profile === name)}>
+                  {name}
+                </option>
+              {/each}
+              {#if !(state.awsList ?? []).includes(a.profile)}<option value={a.profile}>{a.profile}</option>{/if}
+            </select>
+            <button type="button" class="x" title="Remove {a.profile}" onclick={() => state.removeAws(p, j)}>×</button>
+            <input
+              class="mono region"
+              bind:value={a.region}
+              placeholder="eu-central-1"
+              aria-label="Region for {a.profile}"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              disabled={!state.draft.mcpServer}
+            />
+            <label class="def" title="Used when the agent names no profile">
+              <input
+                type="radio"
+                name="aws-default-{p.id}"
+                checked={isDefault}
+                aria-label="Default: {a.profile}"
+                disabled={!state.draft.mcpServer || p.awsProfiles.some((o) => o.profile === "default")}
+                onchange={() => (p.awsDefault = a.profile)}
+              />
+              default
+            </label>
+          </div>
+          {#if !validAwsRegion(a.region)}<span class="error small">Set a region for {a.profile}.</span>{/if}
+        {/each}
+        <div class="awsadd">
+          <button
+            type="button"
+            disabled={!state.draft.mcpServer ||
+              !state.awsList ||
+              p.awsProfiles.length >= MAX_AWS_PROFILES ||
+              state.awsList.every((n) => p.awsProfiles.some((a) => a.profile === n))}
+            onclick={() => state.addAws(p)}
+          >
+            Add AWS profile
+          </button>
+          {#if !state.draft.mcpServer}
+            <span class="muted">needs Orangery's MCP server</span>
+          {:else if state.awsList === null}
+            <span class="muted">no AWS profiles on this computer</span>
+          {/if}
+        </div>
+        {#if p.awsProfiles.length}
+          <p class="muted small">
+            Each profile you add widens what the sandboxed agent can do in AWS: it may use all of them.
+          </p>
+        {/if}
+      </div>
+    </div>
+    {#if LOGIN_AGENT && run.sandbox && agentOfSandbox(run.sandbox.agent) === LOGIN_AGENT}
+      <div class="field">
+        <span>
+          Claude login
+          <Info label="About Claude's login in sandboxes">
+            Each tab gets a fresh sandbox, so Claude would ask you to log in every time. Store a token for your
+            subscription once under Sandbox and every Claude sandbox starts signed in.
+          </Info>
+        </span>
+        {#if state.claudeLogin}
+          <span>Your subscription <span class="muted">(stored under Sandbox)</span></span>
+        {:else}
+          <a href="#sandbox" onclick={(e) => (e.preventDefault(), (state.section = "sandbox"))}>Set up under Sandbox</a>
+        {/if}
+      </div>
     {/if}
   </div>
-</div>
-{#if LOGIN_AGENT && run.sandbox && agentOfSandbox(run.sandbox.agent) === LOGIN_AGENT}
-  <div class="field">
-    <span>
-      Claude login
-      <Info label="About Claude's login in sandboxes">
-        Each tab gets a fresh sandbox, so Claude would ask you to log in every time. Store a token for your subscription
-        once under Sandbox and every Claude sandbox starts signed in.
-      </Info>
-    </span>
-    {#if state.claudeLogin}
-      <span>Your subscription <span class="muted">(stored under Sandbox)</span></span>
-    {:else}
-      <a href="#sandbox" onclick={(e) => (e.preventDefault(), (state.section = "sandbox"))}>Set up under Sandbox</a>
-    {/if}
-  </div>
-{/if}
+</details>
 
 <style>
+  .creds {
+    margin: 10px 0 0;
+    border-top: 1px solid var(--border);
+  }
+  .creds summary {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 10px 0 2px;
+    color: var(--muted);
+    font-size: calc(12px * var(--ui-scale));
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+  }
+  .creds summary::-webkit-details-marker {
+    display: none;
+  }
+  .creds summary::before {
+    content: "▸";
+    width: 0.8em;
+  }
+  .creds[open] summary::before {
+    content: "▾";
+  }
+  .creds summary .muted {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 400;
+  }
+  .credsbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+  }
   .mounts {
     display: grid;
     gap: 6px;
@@ -166,12 +267,54 @@
   .mount .x {
     padding: 0 6px;
   }
-  .aws {
-    display: flex;
+  .awslist {
+    display: grid;
     gap: 6px;
+    min-width: 0;
   }
-  .aws .region {
-    width: 130px;
+  /* A profile per two lines, so a long profile name has the full width:
+     the profile and its remove button, then its region and the default choice. */
+  .awsrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 6px;
+    align-items: center;
+    min-width: 0;
+  }
+  .awsrow + .awsrow,
+  .awsrow + .error + .awsrow {
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .awsadd {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .awsrow select {
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+  .awsrow .region {
+    min-width: 0;
+  }
+  .awsrow .def {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+  }
+  .awsrow .x {
+    padding: 0 6px;
+    justify-self: end;
+  }
+  /* The dialog indents .small under the label column; here it is already in the value column. */
+  .awslist .small {
+    margin: 0;
+  }
+  .awsadd button {
+    flex: none;
   }
   .hosts {
     display: flex;

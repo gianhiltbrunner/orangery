@@ -36,6 +36,26 @@ describe("sandboxAccess", () => {
     );
   });
 
+  it("lists the AWS profiles, the default marked when there are several", () => {
+    const aws = {
+      profiles: [
+        { profile: "dev", region: "eu-west-1" },
+        { profile: "prod", region: "us-east-1" },
+      ],
+      default: "prod",
+    };
+    const a = sandboxAccess(tab({ profile: { name: "x", command: "", resume: "", sandbox: { ...run, aws } } }))!;
+    expect(a.aws).toEqual([
+      { profile: "dev", region: "eu-west-1", default: false },
+      { profile: "prod", region: "us-east-1", default: true },
+    ]);
+    expect(accessLines(a).at(-1)).toBe("AWS: dev (eu-west-1), prod (us-east-1, default)");
+    expect(accessShort(a).endsWith(" · AWS dev, prod")).toBe(true);
+    const one = { profiles: [aws.profiles[0]], default: "dev" };
+    const b = sandboxAccess(tab({ profile: { name: "x", command: "", resume: "", sandbox: { ...run, aws: one } } }))!;
+    expect(accessLines(b).at(-1)).toBe("AWS: dev (eu-west-1)");
+  });
+
   it("keeps it short when there's nothing extra, and has nothing for host tabs", () => {
     const bare = sandboxAccess(
       tab({

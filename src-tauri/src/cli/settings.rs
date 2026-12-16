@@ -36,6 +36,10 @@ impl SettingsFile {
             Ok(Some(_)) => return failed("settings.json isn't a JSON object; fix or delete it"),
             Err(e) => return failed(format!("can't read settings.json: {e}")),
         };
+        let mut data = data;
+        if let Some(Value::Array(list)) = data.get_mut("profiles") {
+            list.iter_mut().for_each(super::profile::migrate_aws);
+        }
         Ok(Self { dir, data })
     }
 

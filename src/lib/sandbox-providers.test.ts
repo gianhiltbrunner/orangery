@@ -13,8 +13,8 @@ const profile = (extra: Partial<Profile> = {}): Profile => ({
   sandbox: "host",
   sandboxAllow: [],
   sandboxDeny: [],
-  awsProfile: "",
-  awsRegion: "",
+  awsProfiles: [],
+  awsDefault: "",
   sandboxMounts: [],
   ...extra,
 });

@@ -269,18 +269,67 @@ fn profile_aws_settings() {
     let tmp = tempfile::tempdir().unwrap();
     saved(tmp.path());
     let e = env(tmp.path());
+    let aws = || {
+        let p = read(tmp.path())["profiles"][0].clone();
+        (p["awsProfiles"].clone(), p["awsDefault"].clone())
+    };
+    let entry = |p: &str, r: &str| json!({ "profile": p, "region": r });
+    // Several profiles, one the default; --aws replaces the whole list.
+    let args =
+        ["profile", "edit", "claude", "--aws", "dev:eu-central-2", "--aws", "prod:us-east-1", "--aws-default", "prod"];
+    assert_eq!(cli(&e, &args).0, 0);
+    assert_eq!(aws(), (json!([entry("dev", "eu-central-2"), entry("prod", "us-east-1")]), json!("prod")));
+    assert_eq!(cli(&e, &["profile", "edit", "claude", "--aws", "ops:eu-west-1"]).0, 2, "the default would be gone");
+    assert_eq!(cli(&e, &["profile", "edit", "claude", "--aws", "ops:eu-west-1", "--aws-default", "ops"]).0, 0);
+    assert_eq!(aws(), (json!([entry("ops", "eu-west-1")]), json!("ops")));
+    assert_eq!(cli(&e, &["profile", "edit", "claude", "--no-aws"]).0, 0);
+    assert_eq!(aws(), (json!([]), json!("")));
+    // The single-profile flags from before still work.
     assert_eq!(
         cli(&e, &["profile", "edit", "claude", "--aws-profile", "bafu-agent-test", "--aws-region", "eu-central-2"]).0,
         0
     );
-    let p = read(tmp.path())["profiles"][0].clone();
-    assert_eq!((p["awsProfile"].clone(), p["awsRegion"].clone()), (json!("bafu-agent-test"), json!("eu-central-2")));
+    assert_eq!(aws(), (json!([entry("bafu-agent-test", "eu-central-2")]), json!("")));
     assert_eq!(cli(&e, &["profile", "edit", "claude", "--aws-profile", "off"]).0, 0);
-    assert_eq!(read(tmp.path())["profiles"][0]["awsProfile"], "");
+    assert_eq!(aws().0, json!([]));
+    let too_many: Vec<String> =
+        (0..=crate::aws::MAX_PROFILES).flat_map(|i| ["--aws".into(), format!("p{i}:eu-west-1")]).collect();
+    let mut args: Vec<&str> = vec!["profile", "edit", "claude"];
+    args.extend(too_many.iter().map(String::as_str));
     for args in [
-        &["profile", "edit", "claude", "--aws-profile", "--debug"][..],
+        &args[..],
+        &["profile", "edit", "claude", "--aws-profile", "--debug"],
         &["profile", "edit", "claude", "--aws-region", "EU Central"],
+        &["profile", "edit", "claude", "--aws-region", "eu-west-1"],
+        &["profile", "edit", "claude", "--aws", "dev"],
+        &["profile", "edit", "claude", "--aws", "a]b:eu-west-1"],
+        &["profile", "edit", "claude", "--aws", "dev:EU"],
+        &["profile", "edit", "claude", "--aws-default", "a b"],
     ] {
         assert_eq!(cli(&e, args).0, 2, "{args:?}");
     }
+    assert_eq!(aws().0, json!([]), "nothing saved from refused edits");
+}
+
+#[test]
+fn settings_from_before_several_aws_profiles_move_to_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = json!({ "profiles": [
+        { "id": "a", "name": "A", "command": "claude", "awsProfile": "dev-role", "awsRegion": "eu-west-1" },
+        { "id": "b", "name": "B", "command": "claude", "awsProfile": "--debug", "awsRegion": "x" },
+        { "id": "c", "name": "C", "command": "claude", "awsProfile": "", "awsRegion": "" },
+    ] });
+    crate::settings::save(tmp.path(), "settings", &data).unwrap();
+    let e = env(tmp.path());
+    let list: Value = serde_json::from_str(&cli(&e, &["profile", "list", "--json"]).1).unwrap();
+    assert_eq!(list[0]["awsProfiles"], json!([{ "profile": "dev-role", "region": "eu-west-1" }]));
+    assert_eq!(list[0]["awsDefault"], "");
+    assert!(list[0].get("awsProfile").is_none() && list[0].get("awsRegion").is_none());
+    assert_eq!((list[1]["awsProfiles"].clone(), list[2]["awsProfiles"].clone()), (json!([]), json!([])));
+    // Editing the region of a migrated profile keeps its name.
+    assert_eq!(cli(&e, &["profile", "edit", "a", "--aws-region", "eu-central-2"]).0, 0);
+    assert_eq!(
+        read(tmp.path())["profiles"][0]["awsProfiles"],
+        json!([{ "profile": "dev-role", "region": "eu-central-2" }])
+    );
 }

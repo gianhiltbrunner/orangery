@@ -16,6 +16,7 @@ import {
   sandboxPolicySet,
   sandboxStatus,
 } from "../ipc";
+import { awsDefaultOf, MAX_AWS_PROFILES } from "../aws-profiles";
 import { DEFAULT_PROVIDER, PROVIDERS } from "../sandbox-providers";
 import { rebaseDraft } from "./rebase";
 import { newId, validHost, validMountPath, type Profile, type Settings, type SettingsData } from "../settings.svelte";
@@ -153,8 +154,8 @@ export class SettingsDialogState {
       sandbox: "host",
       sandboxAllow: [],
       sandboxDeny: [],
-      awsProfile: "",
-      awsRegion: "",
+      awsProfiles: [],
+      awsDefault: "",
       sandboxMounts: [],
     });
   }
@@ -195,6 +196,29 @@ export class SettingsDialogState {
     if (!hosts.includes(host)) hosts.push(host);
     this.hostError = null;
     return true;
+  }
+
+  // ---- AWS profiles of a sandboxed profile ----
+
+  /** Adds the first host profile the list doesn't have yet (its region still to set). */
+  addAws(p: Profile) {
+    const free = (this.awsList ?? []).find((n) => !p.awsProfiles.some((a) => a.profile === n));
+    if (!free || p.awsProfiles.length >= MAX_AWS_PROFILES) return;
+    const region = p.awsProfiles.find((a) => a.region)?.region ?? "";
+    p.awsProfiles.push({ profile: free, region });
+  }
+
+  /** Points row `i` at another host profile; the default follows it. */
+  renameAws(p: Profile, i: number, name: string) {
+    const row = p.awsProfiles[i];
+    if (!row || p.awsProfiles.some((a, j) => j !== i && a.profile === name)) return;
+    if (awsDefaultOf(p.awsProfiles, p.awsDefault) === row.profile) p.awsDefault = name;
+    row.profile = name;
+  }
+
+  removeAws(p: Profile, i: number) {
+    const [gone] = p.awsProfiles.splice(i, 1);
+    if (gone && p.awsDefault === gone.profile) p.awsDefault = "";
   }
 
   // ---- Claude login for sandboxes (stored right away, outside Save) ----

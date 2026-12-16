@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { validAwsProfile, validAwsRegion, validHost, validMountPath } from "./settings.svelte";
+import { validAwsProfile, validAwsRegion } from "./aws-profiles";
+import { validHost, validMountPath } from "./settings.svelte";
 
 /**
  * The cases Rust checks too (sandbox::valid_host, aws::valid_profile,

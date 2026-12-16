@@ -65,7 +65,7 @@ fn help_and_version() {
     let (code, out, _) = cli(&env(tmp.path()), &["help"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("Usage: orangery"));
-    for cmd in ["open", "selection", "status", "settings set", "profile add"] {
+    for cmd in ["open", "selection", "status", "settings set", "profile add", "--aws <profile>:<region>", "--no-aws"] {
         assert!(out.contains(cmd), "{cmd}");
     }
     assert_eq!(cli(&env(tmp.path()), &["--help"]).1, out);
