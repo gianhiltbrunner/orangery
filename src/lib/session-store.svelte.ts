@@ -48,6 +48,8 @@ export interface Session {
   legacyConversation?: string;
   /** Its sandbox's name when that isn't `sandboxName(tabId)`: a tab from before the rename. */
   sandboxName?: string;
+  /** Hosts the user let this tab's sandbox reach on its agent's request, beyond its profile's. */
+  allowedHosts: string[];
 }
 
 export interface SavedSession {
@@ -62,6 +64,8 @@ export interface SavedSession {
   claudeSession?: string;
   /** A sandboxed tab's sandbox. Missing in files from before the rename: `pitwall-<tab id>`. */
   sandboxName?: string;
+  /** See `Session.allowedHosts`; the rules live on in the tab's sandbox. */
+  allowedHosts?: string[];
 }
 
 export interface SavedState {
@@ -138,6 +142,7 @@ export class SessionStore {
     const s: Session = {
       key: this.nextKey++,
       profile: {
+        ...(profile.id && { id: profile.id }),
         name: profile.name,
         command: profile.command,
         resume: profile.resume,
@@ -157,6 +162,7 @@ export class SessionStore {
       started: true,
       resume: false,
       tabId: crypto.randomUUID(),
+      allowedHosts: [],
       ...opts,
     };
     this.list.push(s);
@@ -316,6 +322,7 @@ export class SessionStore {
         tabId: s.tabId,
         ...(s.legacyConversation && { claudeSession: s.legacyConversation }),
         ...(s.profile.sandbox && { sandboxName: sandboxOf(s) }),
+        ...(s.allowedHosts.length && { allowedHosts: [...s.allowedHosts] }),
       })),
       active,
     };
@@ -343,6 +350,7 @@ export class SessionStore {
       if (saved.claudeSession) opts.legacyConversation = saved.claudeSession;
       if (saved.sandboxName && saved.tabId && saved.sandboxName !== sandboxName(saved.tabId))
         opts.sandboxName = saved.sandboxName;
+      if (saved.allowedHosts?.length) opts.allowedHosts = [...saved.allowedHosts];
       this.add(saved.profile, saved.folder, opts);
     }
     for (const [k, i] of Object.entries(state.active)) {
@@ -354,6 +362,9 @@ export class SessionStore {
 
 /** Whether a resume command reopens the tab's own conversation (see `resumesTab`). */
 export const usesTabId = resumesTab;
+
+/** Profile ids: `newId()`'s or `orangery profile add`'s (a slug of the name). */
+const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -401,6 +412,7 @@ export function parseSaved(raw: unknown): SavedState | null {
     .filter((s) => s && s.profile && typeof s.profile.command === "string")
     .map((s) => ({
       profile: {
+        ...(typeof s.profile.id === "string" && PROFILE_ID.test(s.profile.id) && { id: s.profile.id }),
         name: str(s.profile.name) || "Session",
         command: s.profile.command,
         resume: str(s.profile.resume),
@@ -427,6 +439,10 @@ export function parseSaved(raw: unknown): SavedState | null {
         : validSandbox(s.profile.sandbox) && typeof s.tabId === "string" && TAB_ID.test(s.tabId)
           ? { sandboxName: `pitwall-${s.tabId.toLowerCase()}` }
           : {}),
+      ...(Array.isArray(s.allowedHosts) &&
+        validSandbox(s.profile.sandbox) && {
+          allowedHosts: [...new Set(s.allowedHosts.filter((h) => typeof h === "string" && validHost(h)))],
+        }),
     }));
   const active: Record<string, number> = {};
   for (const [k, v] of Object.entries(d.active ?? {})) if (Number.isInteger(v)) active[k] = v as number;

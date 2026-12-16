@@ -483,11 +483,18 @@ describe("terminal theme", () => {
     const plain = store.add(profile("shell"), "/r");
     await tick();
     const [tabA, tabB] = tabs();
-    expect(tabA.querySelector(".boxed")?.textContent).toBe("sandbox");
-    expect(tabB.querySelector(".boxed")).toBeNull();
+    expect(tabA.classList.contains("sandboxed")).toBe(true);
+    expect(tabA.title).toContain("Runs in Docker Sandbox orangery-");
+    expect(tabB.classList.contains("sandboxed")).toBe(false);
+    boxed.allowedHosts.push("registry.opentofu.org");
+    await tick();
+    expect(tabA.querySelector(".extra-hosts")?.textContent).toBe("+1");
+    expect(tabA.title).toContain("Hosts: registry.opentofu.org (this tab)");
     const paneOf = (key: number) => screen.getByTestId(`terminal-${key}`).parentElement!;
     expect(paneOf(boxed.key).classList.contains("sandboxed")).toBe(true);
-    expect(paneOf(boxed.key).querySelector(".sandbox-label")!.textContent!.trim()).toBe("Docker Sandbox");
+    expect(paneOf(boxed.key).querySelector(".sandbox-label")!.textContent!.trim()).toBe(
+      "Docker Sandbox · registry.opentofu.org (tab)",
+    );
     expect(paneOf(plain.key).classList.contains("sandboxed")).toBe(false);
     expect(mounted.get(boxed.key)!.sandbox).toEqual({
       provider: "sbx",
