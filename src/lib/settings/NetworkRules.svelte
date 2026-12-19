@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chevron from "../Chevron.svelte";
   import Info from "../Info.svelte";
   import { shortHost } from "../sbx-rules";
   import type { SettingsDialogState } from "./dialog-state.svelte";
@@ -71,6 +72,7 @@
     {#each state.rules.groups as g (g.id)}
       <details class:inactive={!g.active}>
         <summary>
+          <span class="arrow"><Chevron /></span>
           <span class="decision" class:deny={!g.allow}>{g.allow ? "Allowed" : "Blocked"}</span>
           {g.title}
           <span class="muted">
@@ -159,18 +161,17 @@
   .groups summary::-webkit-details-marker {
     display: none;
   }
-  .groups summary::before {
-    content: "▸";
-    width: 0.8em;
+  .groups .arrow {
+    display: grid;
     margin-right: -4px;
     color: var(--muted);
   }
-  .groups details[open] summary::before {
-    content: "▾";
+  .groups details[open] > summary :global(.chevron) {
+    transform: rotate(90deg);
   }
   .groups .fallback::before {
     content: "";
-    width: 0.8em;
+    width: 14px;
     margin-right: -4px;
   }
   .groups summary .muted {
