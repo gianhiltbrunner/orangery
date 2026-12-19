@@ -51,15 +51,37 @@ fn parse(raw: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     Some((args, strings.skip_while(|s| s.is_empty()).take_while(|s| !s.is_empty()).collect()))
 }
 
-/// Whether a command line runs one of `programs`: as itself, or as a script
-/// given to its interpreter (`node /opt/homebrew/bin/codex`).
-pub fn runs(args: &[String], programs: &[String]) -> bool {
-    // A program that renamed itself has its whole title in the first argument.
-    let title = args.first().and_then(|a| a.split_whitespace().next());
-    let names = args.iter().take(3).map(String::as_str).filter(|a| !a.starts_with("--")).chain(title);
+/// Shells, when they wait for commands themselves.
+const SHELLS: [&str; 9] = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "nu", "pwsh"];
+/// Programs people type into themselves in a tab, next to its agent.
+const OTHERS: [&str; 17] = [
+    "ssh",
+    "mosh",
+    "mosh-client",
+    "tmux",
+    "screen",
+    "sudo",
+    "su",
+    "vim",
+    "nvim",
+    "vi",
+    "view",
+    "nano",
+    "pico",
+    "emacs",
+    "hx",
+    "less",
+    "fzf",
+];
+
+/// Whether a command line is a shell's prompt or one of [`OTHERS`]. A shell
+/// with a script or `-c` runs something (an agent's wrapper, say).
+pub fn is_shell_or_editor(args: &[String]) -> bool {
+    let Some((program, rest)) = args.split_first() else { return false };
     // `-zsh`: a login shell's name.
-    let base = |a: &str| a.rsplit('/').next().unwrap_or(a).trim_start_matches(['-', '.']).to_owned();
-    names.map(base).any(|name| programs.contains(&name))
+    let name = program.rsplit('/').next().unwrap_or(program).trim_start_matches('-');
+    let runs = |a: &String| !a.starts_with('-') || (!a.starts_with("--") && a.contains('c'));
+    OTHERS.contains(&name) || (SHELLS.contains(&name) && !rest.iter().filter(|a| !a.is_empty()).any(runs))
 }
 
 #[cfg(test)]
@@ -71,22 +93,23 @@ mod tests {
     }
 
     #[test]
-    fn recognises_a_program_however_its_started() {
-        let claude = ["claude".to_string(), "my-claude".to_string()];
-        for yes in [
+    fn tells_prompts_and_editors_from_whatever_runs_an_agent() {
+        for yes in ["-zsh", "/bin/zsh -l", "bash", "fish -i", "ssh claude", "vim claude", "/usr/bin/nano x", "sudo -s"]
+        {
+            assert!(is_shell_or_editor(&to_args(yes)), "{yes}");
+        }
+        for no in [
             "claude",
-            "/opt/homebrew/bin/claude --resume x",
-            "node /opt/homebrew/bin/claude --resume",
-            "node --no-warnings /x/claude",
-            "/bin/sh /Users/x/bin/my-claude",
+            "node --no-warnings --enable-source-maps /x/my-claude",
+            "node /x/@openai/codex/bin/codex.js",
+            "npm exec @anthropic-ai/claude-code",
+            "/bin/sh /Users/x/bin/.claude-work",
+            "zsh -ic claude",
+            "bash -lc claude",
         ] {
-            assert!(runs(&to_args(yes), &claude), "{yes}");
+            assert!(!is_shell_or_editor(&to_args(no)), "{no}");
         }
-        assert!(runs(&["claude resume".to_string(), String::new()], &claude));
-        for no in ["-zsh -l", "bash", "ssh host", "vim CLAUDE.md", "node server.js", "grep -r x claude.txt"] {
-            assert!(!runs(&to_args(no), &claude), "{no}");
-        }
-        assert!(!runs(&[], &claude));
+        assert!(!is_shell_or_editor(&[]));
     }
 
     #[cfg(unix)]

@@ -71,7 +71,7 @@
     /** `command` without what Orangery added: run if the agent refuses one of Orangery's options. */
     plain?: string | null;
     /** What Shift+Enter sends (see `newlineFor`); null: the same as Enter. */
-    newline?: { data: string; programs: string[] } | null;
+    newline?: string | null;
     /** Key combos the app handles; xterm ignores them. */
     isShortcut?: (e: KeyboardEvent) => boolean;
     onoutput?: () => void;
@@ -449,8 +449,8 @@
       if (id === null) return;
       if (newlineKey && data === "\r" && newline) {
         newlineKey = false;
-        // Enter once the agent has ended. A sandbox runs nothing else.
-        void ptyWrite(id, newline.data, spec ? undefined : { programs: newline.programs, data });
+        // Enter once the agent has ended. A sandbox runs only that.
+        void ptyWrite(id, newline, spec ? undefined : data);
       } else void ptyWrite(id, data);
     });
     t.onResize(() => {

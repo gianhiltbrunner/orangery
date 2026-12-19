@@ -499,30 +499,36 @@ fn perf_echo_under_flood_in_the_pty_layer() {
 
 #[cfg(unix)]
 #[test]
-fn knows_whether_the_agent_has_the_terminal() {
+fn knows_whether_the_agent_is_away() {
     let mgr = PtyManager::default();
-    let agent = ["my-agent".to_string()];
-    assert!(!mgr.other_in_front(42, &agent));
+    assert!(!mgr.agent_away(42));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my-agent");
-    std::fs::write(&path, "printf agent; read y; printf over; read y\n").unwrap();
-    // `set -m` gives each command its own process group, as interactive shells do.
-    let script = format!("set -m; printf ready; read x; sh {0}; printf back; read z; exec sh {0}; :", path.display());
-    let mut p = Probe::spawn(&mgr, &script, &[]);
-    p.expect("ready");
-    assert!(mgr.other_in_front(p.id, &agent));
-    mgr.write(p.id, b"\r").unwrap();
-    p.expect("agent");
-    assert!(!mgr.other_in_front(p.id, &agent));
-    mgr.write(p.id, b"\r").unwrap();
-    p.expect("over");
-    mgr.write(p.id, b"\r").unwrap();
-    p.expect("back");
-    assert!(mgr.other_in_front(p.id, &agent));
+    std::fs::write(&path, "printf agent; read y; printf done\n").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut p = Probe { id: 0, out: rx, exited: mpsc::channel().1, exits: Default::default(), seen: Vec::new() };
+    // An interactive shell, which gives each command its own process group.
+    let shell = ["/bin/bash", "--norc", "--noprofile", "-i"].map(String::from);
+    p.id = mgr.spawn(&shell, Path::new("/"), &[], 200, 24, move |b| drop(tx.send(b)), || {}).unwrap();
+    let mut run = |line: &str, wait_for: &str, away: bool| {
+        p.seen.clear();
+        mgr.write(p.id, format!("{line}\r").as_bytes()).unwrap();
+        p.expect(wait_for);
+        let deadline = Instant::now() + WAIT;
+        while mgr.agent_away(p.id) != away {
+            assert!(Instant::now() < deadline, "{line}: expected away = {away}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let agent = path.display();
+    run("echo re''ady", "ready", true);
+    run(&format!("sh {agent}"), "agent", false);
+    run("", "done", true);
+    run(&format!("(cd / && sh {agent} || true)"), "agent", false);
+    run("", "done", true);
+    run("sh -i", "", true);
+    run("exit", "", true);
     // An agent that replaces the shell has its pid.
-    p.seen.clear();
-    mgr.write(p.id, b"\r").unwrap();
-    p.expect("agent");
-    assert!(!mgr.other_in_front(p.id, &agent));
+    run(&format!("exec sh {agent}"), "agent", false);
     mgr.kill(p.id);
 }

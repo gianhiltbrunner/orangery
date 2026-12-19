@@ -338,19 +338,25 @@ impl PtyManager {
         s.input.send(data.to_vec()).map_err(|_| anyhow::anyhow!("pty {id} is closed"))
     }
 
-    /// Whether something else than `programs` (a tab's agent) has session
-    /// `id`'s terminal: its shell once the agent has ended, or what was
-    /// started there since. False where that can't be told (Windows).
-    pub fn other_in_front(&self, id: u32, programs: &[String]) -> bool {
+    /// Whether session `id`'s terminal is at a shell's prompt, or an editor or
+    /// the like has it, rather than the tab's agent. False on Windows, which
+    /// doesn't say who has it.
+    pub fn agent_away(&self, id: u32) -> bool {
         #[cfg(unix)]
         {
-            let master = self.sessions.lock().unwrap().get(&id).map(|s| s.master.clone());
-            let front = master.and_then(|m| m.lock().unwrap().process_group_leader());
-            front.and_then(crate::procs::args).is_some_and(|args| !crate::procs::runs(&args, programs))
+            let session = self.sessions.lock().unwrap().get(&id).map(|s| (s.master.clone(), s.child.process_id()));
+            let Some((master, shell)) = session else { return false };
+            let Some(front) = master.lock().unwrap().process_group_leader() else { return false };
+            // Not readable: another user's (`sudo`), or a pipeline whose first program has ended.
+            let Some(args) = crate::procs::args(front) else { return true };
+            // A copy of the tab's shell runs a subshell: `(cd x && claude)`.
+            let shell = shell.map(|p| p as libc::pid_t).filter(|p| *p != front);
+            let subshell = shell.and_then(crate::procs::args).is_some_and(|a| a == args);
+            !subshell && crate::procs::is_shell_or_editor(&args)
         }
         #[cfg(not(unix))]
         {
-            let _ = (id, programs);
+            let _ = id;
             false
         }
     }
