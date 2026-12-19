@@ -284,6 +284,36 @@ pub fn create_args(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -
     Ok(create)
 }
 
+/// Removals that haven't started `sbx rm` yet.
+#[cfg(target_os = "macos")]
+static REMOVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "macos")]
+struct Removing;
+
+#[cfg(target_os = "macos")]
+impl Removing {
+    fn new() -> Self {
+        REMOVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Removing {
+    fn drop(&mut self) {
+        REMOVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn wait_for_removals(timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while REMOVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Removes a tab's sandbox (`sbx rm --force <name>`) in the background, when
 /// its tab is closed for good.
 pub fn remove(name: &str) -> Result<(), String> {
@@ -291,7 +321,9 @@ pub fn remove(name: &str) -> Result<(), String> {
         return Err(format!("bad sandbox name {name:?}"));
     }
     let sbx = find_sbx(std::env::var_os("PATH")).ok_or("sbx isn't installed")?;
-    // Before returning, so quitting right after doesn't lose it.
+    // Quitting waits for this: starting the service can take a while.
+    #[cfg(target_os = "macos")]
+    let _removing = Removing::new();
     #[cfg(target_os = "macos")]
     daemon::ensure(&sbx);
     let mut child = Command::new(sbx)

@@ -31,6 +31,13 @@ fn default_provider() -> String {
     Provider::DEFAULT.id().into()
 }
 
+/// Waits (at most `timeout`) until removals asked for have started their
+/// provider's command, which then outlives Orangery.
+#[cfg(target_os = "macos")]
+pub fn wait_for_removals(timeout: std::time::Duration) {
+    sbx::wait_for_removals(timeout);
+}
+
 /// Whether a command line is a provider's background service, which is meant
 /// to outlive the tab that started it.
 #[cfg(target_os = "macos")]

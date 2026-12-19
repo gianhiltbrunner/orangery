@@ -210,4 +210,20 @@ mod folders_and_env_files {
         assert!(!is_service(&args("npm daemon")));
         assert!(!is_service(&[]));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quitting_waits_for_removals_but_not_forever() {
+        let started = std::time::Instant::now();
+        let removing = Removing::new();
+        wait_for_removals(Duration::from_millis(60));
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(removing);
+        });
+        wait_for_removals(Duration::from_secs(20));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        done.join().unwrap();
+    }
 }

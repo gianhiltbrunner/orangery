@@ -19,6 +19,8 @@ use crate::state::{AppState, end_all};
 pub const APP_VAR: &str = "ORANGERY_APP_PID";
 /// How long programs get to end by themselves once their tabs have.
 const GRACE: Duration = Duration::from_millis(1500);
+/// How long quitting waits for a closed tab's sandbox to start being removed.
+const REMOVALS: Duration = Duration::from_secs(15);
 /// How many the question names.
 const SHOWN: usize = 5;
 
@@ -49,6 +51,7 @@ pub fn quit(app: tauri::AppHandle) {
         let exit = Exit(app);
         let app = &exit.0;
         let id = std::process::id();
+        crate::sandbox::wait_for_removals(REMOVALS);
         if !running(id).is_empty() {
             for w in app.webview_windows().values() {
                 let _ = w.hide();
@@ -182,9 +185,10 @@ fn independent(mut pid: i32, app: u32) -> bool {
     false
 }
 
-/// Whether a command line is an app bundle's own program.
+/// Whether a command line is a program in an app's bundle (the app itself, or
+/// a helper it detached). Python's framework runs scripts through one of its own.
 fn is_app(args: &[String]) -> bool {
-    args.first().is_some_and(|p| p.contains(".app/Contents/MacOS/"))
+    args.first().is_some_and(|p| p.contains(".app/Contents/") && !p.contains("/Python.app/"))
 }
 
 /// One short line for the dialog, whatever the program calls itself; of a path
@@ -263,6 +267,11 @@ mod tests {
 
         // Apps opened from a tab run on their own.
         assert!(is_app(&["/Applications/Spotify.app/Contents/MacOS/Spotify".into()]));
+        let helper = "/Applications/Code.app/Contents/Frameworks/E.framework/Helpers/chrome_crashpad_handler";
+        assert!(is_app(&[helper.into()]));
+        let python =
+            "/opt/homebrew/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python";
+        assert!(!is_app(&[python.into(), "-m".into(), "http.server".into()]));
         assert!(!is_app(&["node".into(), "/x/Y.app/Contents/MacOS/y.js".into()]));
 
         // A pid that was reused since isn't touched.

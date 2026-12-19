@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// The service was running this recently: don't ask again.
 const FRESH: Duration = Duration::from_secs(10);
+/// How long a single command may take.
+const CALL: Duration = Duration::from_secs(5);
 /// How long a start may take before `sbx` is left to do it itself.
 const START: Duration = Duration::from_secs(10);
 
@@ -49,23 +51,24 @@ fn wanted(name: &str) -> bool {
 
 /// Whether sbx says its service is stopped (anything unclear is a no).
 fn stopped(sbx: &Path) -> bool {
-    let child = Command::new(sbx)
-        .args(["--no-input", "daemon", "status"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else { return false };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    output(Command::new(sbx).args(["--no-input", "daemon", "status"]))
+        .is_ok_and(|o| says_stopped(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// Runs `cmd` for at most [`CALL`]: other sandbox calls wait for `ensure`.
+fn output(cmd: &mut Command) -> Result<std::process::Output, String> {
+    let mut child =
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + CALL;
     while matches!(child.try_wait(), Ok(None)) {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return false;
+            return Err("took too long".into());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(10));
     }
-    child.wait_with_output().is_ok_and(|o| says_stopped(&String::from_utf8_lossy(&o.stdout)))
+    child.wait_with_output().map_err(|e| e.to_string())
 }
 
 /// `sbx daemon status` has a line `Status:  stopped` (or `● running`).
@@ -147,11 +150,7 @@ fn escape(s: &str) -> String {
 }
 
 fn launchctl(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("/bin/launchctl")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("launchctl: {e}"))?;
+    let out = output(Command::new("/bin/launchctl").args(args)).map_err(|e| format!("launchctl: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
