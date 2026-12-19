@@ -201,4 +201,13 @@ mod folders_and_env_files {
         let argv = sbx_argv_full(Path::new("/bin/sbx"), &spec(vec![]), &w("/w"), None, None).unwrap();
         assert!(!argv.contains(&"--env-file".to_string()));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn knows_its_background_service() {
+        let args = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(is_service(&args("/opt/homebrew/bin/sbx daemon start")));
+        assert!(!is_service(&args("sbx run --name x")));
+        assert!(!is_service(&args("npm daemon")));
+        assert!(!is_service(&[]));
+    }
 }

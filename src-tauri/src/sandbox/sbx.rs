@@ -8,9 +8,20 @@ use std::time::Duration;
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod daemon;
+
+/// Whether a command line is `sbx`'s background service.
+#[cfg(target_os = "macos")]
+pub fn is_service(args: &[String]) -> bool {
+    matches!(args, [p, rest @ ..] if Path::new(p).file_name().is_some_and(|n| n == EXE) && rest.iter().any(|a| a == "daemon"))
+}
+
 /// Runs `sbx --no-input <args>` (never prompting) with a timeout; its output.
 fn run_sbx(args: &[&str], timeout: Duration) -> Result<String, String> {
     let sbx = find_sbx(std::env::var_os("PATH")).ok_or("Docker Sandboxes (sbx) isn't installed")?;
+    #[cfg(target_os = "macos")]
+    daemon::ensure(&sbx);
     let mut child = Command::new(sbx)
         .arg("--no-input")
         .args(args)

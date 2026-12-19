@@ -6,6 +6,8 @@ mod commands;
 mod error;
 mod fs;
 mod git;
+#[cfg(target_os = "macos")]
+mod leftovers;
 mod mcp;
 mod perf;
 mod protocol;
@@ -29,7 +31,7 @@ use commands::{
     window as window_cmd,
 };
 use state::{AppHost, AppState, config_dir, end_all, end_window};
-use window::{closing_finishes_quit, main_window, open_window_numbered};
+use window::{closing_finishes_quit, finish_quit, main_window, open_window_numbered};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -184,7 +186,7 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 end_window(&state, &label, true);
                 if closing_finishes_quit(&state, &label) {
-                    app.exit(0);
+                    finish_quit(app);
                 }
             }
             _ => {}

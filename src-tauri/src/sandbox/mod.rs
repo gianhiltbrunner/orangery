@@ -31,6 +31,15 @@ fn default_provider() -> String {
     Provider::DEFAULT.id().into()
 }
 
+/// Whether a command line is a provider's background service, which is meant
+/// to outlive the tab that started it.
+#[cfg(target_os = "macos")]
+pub fn is_service(args: &[String]) -> bool {
+    Provider::ALL.iter().any(|p| match p {
+        Provider::Sbx => sbx::is_service(args),
+    })
+}
+
 impl Provider {
     pub const ALL: [Provider; 1] = [Provider::Sbx];
     pub const DEFAULT: Provider = Provider::Sbx;
