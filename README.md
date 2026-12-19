@@ -79,6 +79,8 @@ orangery sandbox allow 192.168.1.10      # sbx's global network rules: allow, bl
 - Rust (stable) via [rustup](https://rustup.rs)
 - Platform prerequisites: <https://v2.tauri.app/start/prerequisites/>
 
+With [mise](https://mise.jdx.dev), `mise install` in the repo gets Node and Rust in the versions CI uses (`mise.toml`).
+
 ### Develop
 
 ```sh
