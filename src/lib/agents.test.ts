@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { ORANGERY_FLAGS } from "./agent-flags";
-import { AGENT_KINDS, detectAgent, programName, rejectedFlag, SANDBOX_AGENTS, validAgentField } from "./agents";
+import {
+  AGENT_KINDS,
+  detectAgent,
+  newlineFor,
+  withMcp,
+  programName,
+  rejectedFlag,
+  SANDBOX_AGENTS,
+  validAgentField,
+} from "./agents";
 import { BUILTIN_PROFILES, isAgent, sessionProfile, type Profile } from "./settings.svelte";
 
 const MCP = '--mcp-config "$ORANGERY_MCP_CONFIG"';
@@ -51,6 +60,28 @@ describe("detecting the agent a profile runs", () => {
   });
 });
 
+describe("newlineFor", () => {
+  it("is the agent's own, on the host and in a sandbox", () => {
+    expect(newlineFor({ command: "claude --model opus" })).toBe("\x1b\r");
+    expect(newlineFor({ command: "pi" })).toBe("\n");
+    expect(newlineFor({ command: "", sandbox: { agent: "codex" } })).toBe("\x1b\r");
+    // Launch commands can start with something else (opencode's config on Windows).
+    expect(newlineFor({ command: "$env:X=1; opencode", plain: { command: "opencode" } })).toBe("\x1b\r");
+    // Restored tabs may have nothing but that.
+    expect(newlineFor({ command: withMcp("opencode", "opencode") })).toBe("\x1b\r");
+  });
+  it("knows wrappers by the profile's field or their launch command", () => {
+    expect(newlineFor({ command: "my-claude", agent: "claude" })).toBe("\x1b\r");
+    // A tab saved before the field was kept.
+    expect(newlineFor({ command: `my-claude ${MCP} --x`, plain: { command: "my-claude --x" } })).toBe("\x1b\r");
+  });
+  it("is nothing for shells and other programs", () => {
+    for (const command of ["", "bash", "aider"]) expect(newlineFor({ command }), command).toBeNull();
+    expect(newlineFor({ command: "claude", agent: "none" })).toBeNull();
+    expect(newlineFor({ command: "", sandbox: { agent: "shell" } })).toBeNull();
+  });
+});
+
 describe("agent handling follows the program, not the profile id", () => {
   it("gives a user's own Claude profile a per-tab conversation and MCP", () => {
     const run = sessionProfile(profile("my-opus", "claude --model opus", "claude --resume"));
@@ -72,6 +103,8 @@ describe("agent handling follows the program, not the profile id", () => {
   it("takes the explicit agent field over the command", () => {
     // A wrapper the user says is Claude gets Claude's flags.
     const wrapped = sessionProfile(profile("w", "my-claude --x", "", { agent: "claude" }));
+    // The tab keeps the field: later edits of its profile don't change it.
+    expect(wrapped.agent).toBe("claude");
     expect(wrapped.command).toBe(`my-claude ${MCP} ${HOOK} --session-id ${TAB} --x`);
     // `none`: Claude run as a plain command.
     expect(sessionProfile(profile("plain", "claude", "", { agent: "none" })).command).toBe("claude");

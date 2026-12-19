@@ -82,6 +82,14 @@ export const isCopyKey = (e: KeyboardEvent, mac = isMacPlatform()) =>
   !e.altKey &&
   (mac ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey);
 
+/**
+ * Shift+Enter in a terminal: a new line in an agent's prompt (what it sends
+ * is in agents.ts). Only counts if xterm then sends an Enter: it doesn't for
+ * one that picks an input method's suggestion.
+ */
+export const isNewlineKey = (e: KeyboardEvent) =>
+  e.type === "keydown" && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+
 /** The modifier prefix shown before a key: `⌘` or `Ctrl+Shift+`. */
 export const modLabel = (mac = isMacPlatform()) => (mac ? "⌘" : "Ctrl+Shift+");
 
@@ -107,6 +115,7 @@ export function shortcutGroups(mac = isMacPlatform()): { group: string; keys: [s
       keys: [
         ...app("Sessions"),
         [mac ? "⌘C" : "Ctrl+Shift+C", "Copy the terminal's selection"],
+        [mac ? "⇧↩" : "Shift+Enter", "New line in the prompt of a built-in agent"],
         ["Double-click a tab", "Rename it"],
       ],
     },

@@ -10,6 +10,7 @@ mod git;
 mod leftovers;
 mod mcp;
 mod perf;
+mod procs;
 mod protocol;
 mod pty;
 mod sandbox;

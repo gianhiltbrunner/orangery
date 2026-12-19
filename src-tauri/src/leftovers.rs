@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use tauri::Manager;
 
+use crate::procs;
 use crate::state::{AppState, end_all};
 
 /// Which Orangery (its pid) a tab belongs to: another one running at the same
@@ -22,7 +23,7 @@ const GRACE: Duration = Duration::from_millis(1500);
 const SHOWN: usize = 5;
 
 /// A program started in a tab. `started` tells a reused pid apart.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leftover {
     pub pid: i32,
     started: (u64, u64),
@@ -37,7 +38,16 @@ pub fn quit(app: tauri::AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return; // already asking
     }
+    /// Quits even if asking fails: the windows are hidden by then.
+    struct Exit(tauri::AppHandle);
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            self.0.exit(0);
+        }
+    }
     std::thread::spawn(move || {
+        let exit = Exit(app);
+        let app = &exit.0;
         let id = std::process::id();
         if !running(id).is_empty() {
             for w in app.webview_windows().values() {
@@ -45,23 +55,46 @@ pub fn quit(app: tauri::AppHandle) {
             }
             end_all(&app.state::<AppState>());
             let left = wait_until_gone(id, GRACE);
-            if !left.is_empty() && ask(&app, &left) {
+            if !left.is_empty() && ask(&left) {
                 stop(id, &left);
             }
         }
-        app.exit(0);
     });
 }
 
 /// True to stop them. The app's own alert, not the dialog plugin's: that one
 /// is the system's, which the app's windows and other users' sessions can hide.
-fn ask(app: &tauri::AppHandle, left: &[Leftover]) -> bool {
+fn ask(left: &[Leftover]) -> bool {
     let (answer, answered) = std::sync::mpsc::channel();
     let text = question(left);
-    let asked = app.run_on_main_thread(move || {
+    on_main_queue(move || {
         let _ = answer.send(alert(&text));
     });
-    asked.is_ok() && answered.recv().unwrap_or(false)
+    answered.recv().unwrap_or(false)
+}
+
+/// Runs `f` on the main thread, outside Tauri's event handling:
+/// `run_on_main_thread` would hold its lock while the alert is open, and a
+/// click on the Dock icon then waits for that lock forever.
+fn on_main_queue(f: impl FnOnce() + Send + 'static) {
+    use std::ffi::c_void;
+    type Job = Box<dyn FnOnce() + Send>;
+    #[repr(C)]
+    struct Queue {
+        _private: [u8; 0],
+    }
+    unsafe extern "C" {
+        static _dispatch_main_q: Queue;
+        fn dispatch_async_f(queue: *const Queue, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+    extern "C" fn run(job: *mut c_void) {
+        // SAFETY: the box leaked below, and the queue runs it once.
+        let job = unsafe { Box::from_raw(job.cast::<Job>()) };
+        // A panic must not unwind into the queue.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+    let job: *mut Job = Box::into_raw(Box::new(Box::new(f)));
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, job.cast(), run) };
 }
 
 /// Blocks the app until it's answered. Return, the first button, leaves them running.
@@ -71,7 +104,9 @@ fn alert(text: &str) -> bool {
     use objc2_foundation::NSString;
 
     let Some(mtm) = MainThreadMarker::new() else { return false };
-    NSApplication::sharedApplication(mtm).activate();
+    // `activate` needs macOS 14.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("Programs from your tabs are still running"));
     alert.setInformativeText(&NSString::from_str(text));
@@ -101,14 +136,15 @@ fn wait_until_gone(id: u32, grace: Duration) -> Vec<Leftover> {
 
 /// Asks `left` to end (SIGTERM), except what has ended since: its pid may be another program's now.
 fn stop(id: u32, left: &[Leftover]) {
-    let now: HashSet<Leftover> = running(id).into_iter().collect();
-    for l in left.iter().filter(|l| now.contains(l)) {
+    // Not by command: programs change their titles.
+    let now: HashSet<_> = running(id).into_iter().map(|l| (l.pid, l.started)).collect();
+    for l in left.iter().filter(|l| now.contains(&(l.pid, l.started))) {
         unsafe { libc::kill(l.pid, libc::SIGTERM) };
     }
 }
 
 /// This user's programs that were started in a tab of the Orangery with pid
-/// `id`. Not a sandbox provider's service, nor what that runs: it's meant to stay.
+/// `id`. Not what runs on its own (see `independent`).
 pub fn running(id: u32) -> Vec<Leftover> {
     let marker = format!("{APP_VAR}={id}");
     let uid = unsafe { libc::getuid() };
@@ -119,8 +155,8 @@ pub fn running(id: u32) -> Vec<Leftover> {
             if info.pbi_uid != uid || pid as u32 == id {
                 return None;
             }
-            let (args, env) = parse_args(&raw_args(pid)?)?;
-            if !env.contains(&marker) || in_service(pid) {
+            let (args, env) = procs::args_and_env(pid)?;
+            if !env.contains(&marker) || independent(pid, id) {
                 return None;
             }
             Some(Leftover { pid, started: (info.pbi_start_tvsec, info.pbi_start_tvusec), command: shown(&args) })
@@ -128,20 +164,27 @@ pub fn running(id: u32) -> Vec<Leftover> {
         .collect()
 }
 
-/// Whether `pid` or one of its ancestors is a sandbox provider's service.
-fn in_service(mut pid: i32) -> bool {
+/// Whether `pid` or one of its ancestors isn't Orangery's to stop: a sandbox
+/// provider's service, or an app opened from a tab (`open -a …` passes the
+/// environment on), which runs on its own and doesn't keep the Dock icon.
+fn independent(mut pid: i32, app: u32) -> bool {
     // Bounded: processes come and go while this looks.
     for _ in 0..32 {
-        if pid <= 1 {
+        if pid <= 1 || pid as u32 == app {
             return false;
         }
-        if raw_args(pid).and_then(|r| parse_args(&r)).is_some_and(|(args, _)| crate::sandbox::is_service(&args)) {
+        let Some(parent) = bsd_info(pid).map(|i| i.pbi_ppid as i32) else { return false };
+        if procs::args(pid).is_some_and(|a| crate::sandbox::is_service(&a) || (parent == 1 && is_app(&a))) {
             return true;
         }
-        let Some(info) = bsd_info(pid) else { return false };
-        pid = info.pbi_ppid as i32;
+        pid = parent;
     }
     false
+}
+
+/// Whether a command line is an app bundle's own program.
+fn is_app(args: &[String]) -> bool {
+    args.first().is_some_and(|p| p.contains(".app/Contents/MacOS/"))
 }
 
 /// One short line for the dialog, whatever the program calls itself; of a path
@@ -176,36 +219,6 @@ fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
         let n = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
         (n == size).then_some(info)
     }
-}
-
-/// `KERN_PROCARGS2`: argc, the executable's path, the arguments, then the environment.
-fn raw_args(pid: i32) -> Option<Vec<u8>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut len: libc::size_t = 0;
-    unsafe {
-        let null = std::ptr::null_mut();
-        if libc::sysctl(mib.as_mut_ptr(), 3, null, &mut len, null, 0) != 0 {
-            return None;
-        }
-        let mut buf = vec![0u8; len];
-        if libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, null, 0) != 0 {
-            return None;
-        }
-        buf.truncate(len);
-        Some(buf)
-    }
-}
-
-fn parse_args(raw: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
-    let (argc, rest) = raw.split_at_checked(4)?;
-    let argc = usize::try_from(i32::from_ne_bytes(argc.try_into().ok()?)).ok()?;
-    // The path is padded with NULs.
-    let path_end = rest.iter().position(|b| *b == 0)?;
-    let args_at = path_end + rest[path_end..].iter().position(|b| *b != 0)?;
-    let mut strings = rest[args_at..].split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
-    let args = strings.by_ref().take(argc).collect();
-    // A program that renamed itself (Node's process.title) leaves NULs in between.
-    Some((args, strings.skip_while(|s| s.is_empty()).take_while(|s| !s.is_empty()).collect()))
 }
 
 #[cfg(test)]
@@ -248,32 +261,22 @@ mod tests {
         assert_eq!(found.iter().map(|l| l.pid).collect::<Vec<_>>(), [a.id() as i32]);
         assert!(found[0].command.contains("leftovers::tests::sleeper"));
 
+        // Apps opened from a tab run on their own.
+        assert!(is_app(&["/Applications/Spotify.app/Contents/MacOS/Spotify".into()]));
+        assert!(!is_app(&["node".into(), "/x/Y.app/Contents/MacOS/y.js".into()]));
+
         // A pid that was reused since isn't touched.
         let reused = Leftover { started: (1, 1), ..found[0].clone() };
         stop(ours, &[reused]);
         assert_eq!(wait_until_gone(ours, Duration::from_millis(200)), found);
 
-        stop(ours, &found);
+        // A changed title doesn't matter.
+        stop(ours, &[Leftover { command: "other".into(), ..found[0].clone() }]);
         a.wait().unwrap();
         assert!(wait_until_gone(ours, Duration::from_secs(5)).is_empty());
         assert_eq!(running(others).len(), 1);
         b.kill().unwrap();
         b.wait().unwrap();
-    }
-
-    #[test]
-    fn reads_arguments_and_environment() {
-        let mut raw = 2i32.to_ne_bytes().to_vec();
-        raw.extend(b"/bin/x\0\0\0\0x\0\0A=1\0B=2\0\0junk\0");
-        // An empty argument is one too.
-        assert_eq!(parse_args(&raw), Some((vec!["x".into(), "".into()], vec!["A=1".into(), "B=2".into()])));
-        // Renamed (Node's process.title): the rest of its arguments is NULs.
-        let mut raw2 = 3i32.to_ne_bytes().to_vec();
-        raw2.extend(b"/bin/x\0\0npm run dev\0\0\0\0\0\0\0\0A=1\0\0");
-        let (args, env) = parse_args(&raw2).unwrap();
-        assert_eq!((shown(&args).as_str(), env), ("npm run dev", vec!["A=1".to_string()]));
-        assert_eq!(parse_args(&raw[..3]), None);
-        assert_eq!(parse_args(&raw[..8]), None);
     }
 
     #[test]

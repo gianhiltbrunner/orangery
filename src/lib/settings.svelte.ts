@@ -338,7 +338,13 @@ export function sessionProfile(p: Profile, opts: { requireSandbox?: boolean; mcp
   const mcp = p.mcp && kind !== null && opts.mcp !== false;
   const run = launch(kind, p.command, p.resume, mcp, kind !== null && p.agent === kind);
   const added = run.command !== p.command || run.resume !== p.resume;
-  return { id: p.id, name: p.name, ...run, ...(added && { plain: { command: p.command, resume: p.resume } }) };
+  return {
+    id: p.id,
+    name: p.name,
+    ...run,
+    ...(p.agent && { agent: p.agent }),
+    ...(added && { plain: { command: p.command, resume: p.resume } }),
+  };
 }
 
 /** A tab's copy of what its profile runs. */
@@ -348,6 +354,8 @@ export interface SessionProfile {
   name: string;
   command: string;
   resume: string;
+  /** The profile's own `agent` field, if it had one. */
+  agent?: AgentField;
   sandbox?: SandboxRun;
   /**
    * The profile's own commands, without what Orangery adds (see `launch`):

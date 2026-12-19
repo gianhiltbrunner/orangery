@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isCopyKey,
+  isNewlineKey,
   isShortcut,
   isTreeDelete,
   matchShortcut,
@@ -86,5 +87,17 @@ describe("isCopyKey", () => {
     expect(isCopyKey(key({ ctrlKey: true, shiftKey: true }), false)).toBe(true);
     expect(isCopyKey(key({ ctrlKey: true }), false)).toBe(false);
     expect(isCopyKey(key({ metaKey: true }), false)).toBe(false);
+  });
+});
+
+describe("isNewlineKey", () => {
+  const key = (init: KeyboardEventInit, type = "keydown") => new KeyboardEvent(type, { key: "Enter", ...init });
+  it("is Shift+Enter alone, also when an input method was composing (xterm sends its text first)", () => {
+    expect(isNewlineKey(key({ shiftKey: true }))).toBe(true);
+    expect(isNewlineKey(key({}))).toBe(false);
+    expect(isNewlineKey(key({ shiftKey: true }, "keyup"))).toBe(false);
+    expect(isNewlineKey(key({ shiftKey: true, isComposing: true }))).toBe(true);
+    for (const mod of ["ctrlKey", "altKey", "metaKey"])
+      expect(isNewlineKey(key({ shiftKey: true, [mod]: true }))).toBe(false);
   });
 });

@@ -341,6 +341,29 @@ impl PtyManager {
         s.input.send(data.to_vec()).map_err(|_| anyhow::anyhow!("pty {id} is closed"))
     }
 
+    /// Whether session `id`'s terminal is at a shell's prompt, or an editor or
+    /// the like has it, rather than the tab's agent. False on Windows, which
+    /// doesn't say who has it.
+    pub fn agent_away(&self, id: u32) -> bool {
+        #[cfg(unix)]
+        {
+            let session = self.sessions.lock().unwrap().get(&id).map(|s| (s.master.clone(), s.child.process_id()));
+            let Some((master, shell)) = session else { return false };
+            let Some(front) = master.lock().unwrap().process_group_leader() else { return false };
+            // Not readable: another user's (`sudo`), or a pipeline whose first program has ended.
+            let Some(args) = crate::procs::args(front) else { return true };
+            // A copy of the tab's shell runs a subshell: `(cd x && claude)`.
+            let shell = shell.map(|p| p as libc::pid_t).filter(|p| *p != front);
+            let subshell = shell.and_then(crate::procs::args).is_some_and(|a| a == args);
+            !subshell && crate::procs::is_shell_or_editor(&args)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> anyhow::Result<()> {
         let master = {
             let sessions = self.sessions.lock().unwrap();

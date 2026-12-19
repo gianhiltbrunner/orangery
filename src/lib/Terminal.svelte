@@ -9,7 +9,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { openLink, ptyAck, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
   import { stripControls } from "./selection";
-  import { isCopyKey } from "./shortcuts";
+  import { isCopyKey, isNewlineKey } from "./shortcuts";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
@@ -29,6 +29,7 @@
     sandbox = null,
     command = null,
     plain = null,
+    newline = null,
     isShortcut = () => false,
     onoutput,
     onsignal,
@@ -69,6 +70,8 @@
     command?: string | null;
     /** `command` without what Orangery added: run if the agent refuses one of Orangery's options. */
     plain?: string | null;
+    /** What Shift+Enter sends (see `newlineFor`); null: the same as Enter. */
+    newline?: string | null;
     /** Key combos the app handles; xterm ignores them. */
     isShortcut?: (e: KeyboardEvent) => boolean;
     onoutput?: () => void;
@@ -239,12 +242,16 @@
     // Plain addresses in the output (e.g. what `gh pr create` prints).
     t.loadAddon(new WebLinksAddon(links.activate, { hover: links.hover, leave: links.leave }));
     t.open(host);
+    // Shift+Enter goes through xterm, which first sends what an input method
+    // still has pending; only the Enter it then sends is replaced, in onData.
+    let newlineKey = false;
     t.attachCustomKeyEventHandler((e) => {
       if (isCopyKey(e) && t.hasSelection()) {
         void navigator.clipboard.writeText(t.getSelection()).catch(() => {});
         e.preventDefault();
         return false;
       }
+      newlineKey = isNewlineKey(e);
       return !isShortcut(e);
     });
     if (active) attachWebgl(t);
@@ -438,7 +445,14 @@
     // xterm refits every frame of a drag; the pty (and the program redrawing
     // for it) gets only the final size.
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    t.onData((data) => id !== null && ptyWrite(id, data));
+    t.onData((data) => {
+      if (id === null) return;
+      if (newlineKey && data === "\r" && newline) {
+        newlineKey = false;
+        // Enter once the agent has ended. A sandbox runs only that.
+        void ptyWrite(id, newline, spec ? undefined : data);
+      } else void ptyWrite(id, data);
+    });
     t.onResize(() => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => id !== null && ptyResize(id, t.cols, t.rows), RESIZE_DELAY);

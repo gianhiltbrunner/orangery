@@ -44,8 +44,7 @@ fn wanted(name: &str) -> bool {
     const PROXY: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
     NAMES.contains(&name)
         || PROXY.iter().any(|p| p.eq_ignore_ascii_case(name))
-        || name.starts_with("SBX_")
-        || name.starts_with("DOCKER_")
+        || ["SBX_", "DOCKER_", "XDG_", "SSL_CERT_"].iter().any(|p| name.starts_with(p))
 }
 
 /// Whether sbx says its service is stopped (anything unclear is a no).
@@ -174,7 +173,7 @@ mod tests {
 
     #[test]
     fn passes_on_only_what_sbx_reads() {
-        for k in ["HOME", "PATH", "https_proxy", "NO_PROXY", "SBX_NO_TELEMETRY", "DOCKER_HOST"] {
+        for k in ["HOME", "PATH", "https_proxy", "NO_PROXY", "SBX_NO_TELEMETRY", "XDG_CONFIG_HOME"] {
             assert!(wanted(k), "{k}");
         }
         for k in ["ORANGERY_MCP_TOKEN", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY"] {

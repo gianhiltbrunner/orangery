@@ -1,4 +1,4 @@
-import { resumesTab } from "./agents";
+import { resumesTab, validAgentField } from "./agents";
 import { DEFAULT_PROVIDER, providerOf } from "./sandbox-providers";
 import { savedAwsRun } from "./aws-profiles";
 import { validHost, validMountPath, type SandboxRun } from "./settings.svelte";
@@ -147,6 +147,7 @@ export class SessionStore {
         name: profile.name,
         command: profile.command,
         resume: profile.resume,
+        ...(profile.agent && { agent: profile.agent }),
         ...(sandbox && { sandbox }),
         ...(profile.plain && { plain: { ...profile.plain } }),
       },
@@ -415,6 +416,7 @@ export function parseSaved(raw: unknown): SavedState | null {
         name: str(s.profile.name) || "Session",
         command: s.profile.command,
         resume: str(s.profile.resume),
+        ...(validAgentField(s.profile.agent) && { agent: s.profile.agent }),
         ...(s.profile.plain &&
           typeof s.profile.plain === "object" && {
             plain: { command: str(s.profile.plain.command), resume: str(s.profile.plain.resume) },
