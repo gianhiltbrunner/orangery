@@ -9,7 +9,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { openLink, ptyAck, ptyKill, ptyResize, ptySpawn, ptyWrite, sandboxPrepare, webLink } from "./ipc";
   import { stripControls } from "./selection";
-  import { isCopyKey } from "./shortcuts";
+  import { isCopyKey, isNewlineKey } from "./shortcuts";
   import { parseOsc777, parseOsc9, parseOsc99, type Signal } from "./osc";
   import type { TerminalColors } from "./themes";
   import { sandboxName } from "./session-store.svelte";
@@ -243,6 +243,12 @@
       if (isCopyKey(e) && t.hasSelection()) {
         void navigator.clipboard.writeText(t.getSelection()).catch(() => {});
         e.preventDefault();
+        return false;
+      }
+      if (isNewlineKey(e)) {
+        // Without this the keypress that follows would send Enter as well.
+        e.preventDefault();
+        t.input("\n");
         return false;
       }
       return !isShortcut(e);

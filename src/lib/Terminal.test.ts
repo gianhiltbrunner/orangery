@@ -70,6 +70,10 @@ const xterm = vi.hoisted(() => {
     onData(f: (d: string) => void) {
       this.data = f;
     }
+    /** Input as if typed: xterm passes it on to onData. */
+    input(d: string) {
+      this.data?.(d);
+    }
     onResize(f: (s: { cols: number; rows: number }) => void) {
       this.resize = f;
     }
@@ -382,6 +386,18 @@ describe("Terminal session", () => {
     term.resizeTo(100, 30);
     expect(ipc.calls).toContainEqual(["write", 7, "ls\r"]);
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]));
+  });
+
+  it("sends Shift+Enter as a line feed, and leaves Enter to xterm", async () => {
+    const { term } = await setup();
+    const enter = (shiftKey: boolean) => new KeyboardEvent("keydown", { key: "Enter", shiftKey, cancelable: true });
+    expect(term.keys!(enter(false))).toBe(true);
+    expect(ipc.calls.filter((c) => c[0] === "write")).toEqual([]);
+    const e = enter(true);
+    expect(term.keys!(e)).toBe(false);
+    // The browser then fires no keypress, which xterm would send as Enter.
+    expect(e.defaultPrevented).toBe(true);
+    expect(ipc.calls.filter((c) => c[0] === "write")).toEqual([["write", 7, "\n"]]);
   });
 
   it("gives the pty only the final size of a resize storm", async () => {

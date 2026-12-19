@@ -14,7 +14,7 @@ A small, snappy, open-source desktop app for one workflow: browse a folder, prev
 
 - **Agents:** built-in profiles for Claude Code, Codex, opencode and pi connect each to Orangery's small MCP server (via flags/env in their command, no config edits), so the agent can read your preview selection (`get_selection`) and show you files (`open_file`). Your own profiles get the same when they run one of these programs (e.g. `claude --model opus`); a profile's `agent` setting overrides the guess, `none` turns it off. If an agent ever refuses one of Orangery's options (it changed, or Orangery is out of date), the tab offers to start your profile's own command instead. Select lines and press **L** to type an `@path#L10-20` mention into the active session; right-click a file for the same.
 
-Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **N** new file, **B** show/hide files, **L** send selection to session, **E** edit the shown file, **T** new session from the first profile, **1–9** switch session, **,** settings. **⌘⌫** (elsewhere Delete) moves the selected tree item to the Trash; **Esc** in the preview closes it. Settings › Shortcuts lists them all.
+Shortcuts (macOS ⌘ / elsewhere Ctrl+Shift): **O** open folder, **N** new file, **B** show/hide files, **L** send selection to session, **E** edit the shown file, **T** new session from the first profile, **1–9** switch session, **,** settings. **⌘⌫** (elsewhere Delete) moves the selected tree item to the Trash; **Esc** in the preview closes it. **Shift+Enter** in a terminal starts a new line in an agent's prompt instead of sending it. Settings › Shortcuts lists them all.
 
 Built with Tauri 2 (Rust) and Svelte 5 + TypeScript + Vite. macOS and Windows first; Linux works but WebKitGTK is slower.
 
