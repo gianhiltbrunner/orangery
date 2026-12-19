@@ -145,8 +145,10 @@ pub fn pty_spawn(
 }
 
 /// Sync on purpose (keystrokes stay in order); it only queues the data.
+/// `at_prompt` replaces it while the tab's shell waits for a command.
 #[tauri::command]
-pub fn pty_write(state: State<AppState>, id: u32, data: String) -> Result<()> {
+pub fn pty_write(state: State<AppState>, id: u32, data: String, at_prompt: Option<String>) -> Result<()> {
+    let data = at_prompt.filter(|_| state.ptys.at_prompt(id)).unwrap_or(data);
     Ok(state.ptys.write(id, data.as_bytes())?)
 }
 

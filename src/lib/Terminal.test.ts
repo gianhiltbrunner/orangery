@@ -149,7 +149,8 @@ vi.mock("./ipc", () => ({
     ipc.onData = onData;
     return ipc.spawn.result;
   },
-  ptyWrite: (id: number, data: string) => ipc.calls.push(["write", id, data]),
+  ptyWrite: (id: number, data: string, atPrompt?: string) =>
+    ipc.calls.push(atPrompt === undefined ? ["write", id, data] : ["write", id, data, atPrompt]),
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
   ptyAck: (id: number, bytes: number) => ipc.calls.push(["ack", id, bytes]),
@@ -397,6 +398,8 @@ describe("Terminal session", () => {
     expect(term.keys!(enter(false))).toBe(true);
     term.data!("\r");
     expect(writes()).toEqual(["요", "\x1b\r", "\r"]);
+    // Once the agent has ended, its shell gets a plain Enter.
+    expect(ipc.calls).toContainEqual(["write", 7, "\x1b\r", "\r"]);
   });
 
   it("leaves Shift+Enter as Enter where no agent runs", async () => {

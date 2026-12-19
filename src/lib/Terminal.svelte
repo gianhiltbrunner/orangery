@@ -446,11 +446,12 @@
     // for it) gets only the final size.
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     t.onData((data) => {
-      if (newlineKey && data === "\r") {
+      if (id === null) return;
+      if (newlineKey && data === "\r" && newline) {
         newlineKey = false;
-        data = newline ?? data;
-      }
-      if (id !== null) void ptyWrite(id, data);
+        // A sandbox runs the agent itself, without a shell to fall back to.
+        void (spec ? ptyWrite(id, newline) : ptyWrite(id, newline, data));
+      } else void ptyWrite(id, data);
     });
     t.onResize(() => {
       clearTimeout(resizeTimer);

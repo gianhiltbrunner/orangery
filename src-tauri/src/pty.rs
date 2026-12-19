@@ -338,6 +338,23 @@ impl PtyManager {
         s.input.send(data.to_vec()).map_err(|_| anyhow::anyhow!("pty {id} is closed"))
     }
 
+    /// Whether the shell of session `id` waits for a command: nothing it
+    /// started has the terminal. Unknown on Windows (false).
+    pub fn at_prompt(&self, id: u32) -> bool {
+        #[cfg(unix)]
+        {
+            let sessions = self.sessions.lock().unwrap();
+            let Some(s) = sessions.get(&id) else { return false };
+            let front = s.master.lock().unwrap().process_group_leader();
+            front.is_some() && front == s.child.process_id().map(|p| p as libc::pid_t)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> anyhow::Result<()> {
         let master = {
             let sessions = self.sessions.lock().unwrap();

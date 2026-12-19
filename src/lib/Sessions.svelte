@@ -322,7 +322,7 @@
                   error: s.profile.sandbox.error,
                 }
               : null}
-            newline={newlineFor(s.profile, settings.profiles.find((p) => p.id === s.profile.id)?.agent)}
+            newline={newlineFor(s.profile)}
             {isShortcut}
             onoutput={() => store.output(s.key, performance.now())}
             onsignal={(sig) => signal(s.key, sig)}

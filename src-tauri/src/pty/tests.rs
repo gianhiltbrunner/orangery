@@ -496,3 +496,22 @@ fn perf_echo_under_flood_in_the_pty_layer() {
     }
     mgr.kill(echo.id);
 }
+
+#[cfg(unix)]
+#[test]
+fn knows_when_the_shell_waits_for_a_command() {
+    let mgr = PtyManager::default();
+    assert!(!mgr.at_prompt(42));
+    // `set -m` gives each command its own process group, as interactive shells do.
+    let script = "set -m; printf ready; read x; sh -c 'printf agent; read y'; printf back; read z";
+    let mut p = Probe::spawn(&mgr, script, &[]);
+    p.expect("ready");
+    assert!(mgr.at_prompt(p.id));
+    mgr.write(p.id, b"\r").unwrap();
+    p.expect("agent");
+    assert!(!mgr.at_prompt(p.id));
+    mgr.write(p.id, b"\r").unwrap();
+    p.expect("back");
+    assert!(mgr.at_prompt(p.id));
+    mgr.kill(p.id);
+}

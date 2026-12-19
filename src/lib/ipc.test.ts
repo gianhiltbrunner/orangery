@@ -52,6 +52,7 @@ describe("ipc wrappers", () => {
     await ipc.saveState("settings", { a: 1 });
     await ipc.setSelection({ path: "/r/a", start: 1, end: 2, text: "x" });
     await ipc.setSelection(null);
+    await ipc.ptyWrite(3, "\n", "\r");
     await ipc.ptyWrite(3, "ls\r");
     await ipc.ptyResize(3, 80, 24);
     await ipc.ptyKill(3);
@@ -67,6 +68,7 @@ describe("ipc wrappers", () => {
       ["save_state", { name: "settings", value: { a: 1 } }],
       ["set_selection", { selection: { path: "/r/a", start: 1, end: 2, text: "x" } }],
       ["set_selection", { selection: null }],
+      ["pty_write", { id: 3, data: "\n", atPrompt: "\r" }],
       ["pty_write", { id: 3, data: "ls\r" }],
       ["pty_resize", { id: 3, cols: 80, rows: 24 }],
       ["pty_kill", { id: 3 }],
