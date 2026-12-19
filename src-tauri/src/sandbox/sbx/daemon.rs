@@ -30,9 +30,22 @@ pub fn ensure(sbx: &Path) {
     *seen = Some(Instant::now());
 }
 
-/// What the service gets from Orangery's environment (launchd's own PATH is minimal).
+/// What the service gets from Orangery's environment: what sbx reads, as if
+/// it had started the service itself. Nothing else goes into the job's file.
 fn env() -> Vec<(String, String)> {
-    ["HOME", "PATH"].into_iter().filter_map(|k| Some((k.to_owned(), std::env::var(k).ok()?))).collect()
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| wanted(k))
+        .collect()
+}
+
+fn wanted(name: &str) -> bool {
+    const NAMES: [&str; 5] = ["HOME", "PATH", "LANG", "TMPDIR", "SSH_AUTH_SOCK"];
+    const PROXY: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
+    NAMES.contains(&name)
+        || PROXY.iter().any(|p| p.eq_ignore_ascii_case(name))
+        || name.starts_with("SBX_")
+        || name.starts_with("DOCKER_")
 }
 
 /// Whether sbx says its service is stopped (anything unclear is a no).
@@ -107,6 +120,7 @@ fn job_file(label: &str, plist: &str) -> Result<PathBuf, String> {
 }
 
 /// The launchd job. `AbandonProcessGroup`: what it started outlives it.
+/// `ProcessType`: sandboxes aren't throttled like background jobs.
 pub(super) fn plist(label: &str, sbx: &Path, env: &[(String, String)]) -> String {
     let args: String = [&*sbx.to_string_lossy(), "--no-input", "daemon", "start", "--detach"]
         .map(|a| format!("<string>{}</string>", escape(a)))
@@ -122,6 +136,7 @@ pub(super) fn plist(label: &str, sbx: &Path, env: &[(String, String)]) -> String
 <key>EnvironmentVariables</key><dict>{env}</dict>
 <key>RunAtLoad</key><true/>
 <key>AbandonProcessGroup</key><true/>
+<key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 "#,
         escape(label)
@@ -155,6 +170,16 @@ mod tests {
         assert!(!says_stopped("  Status:  ● running\n  Logs: /stopped\n"));
         assert!(!says_stopped(""));
         assert!(!says_stopped("unknown command \"daemon\""));
+    }
+
+    #[test]
+    fn passes_on_only_what_sbx_reads() {
+        for k in ["HOME", "PATH", "https_proxy", "NO_PROXY", "SBX_NO_TELEMETRY", "DOCKER_HOST"] {
+            assert!(wanted(k), "{k}");
+        }
+        for k in ["ORANGERY_MCP_TOKEN", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY"] {
+            assert!(!wanted(k), "{k}");
+        }
     }
 
     #[test]

@@ -291,15 +291,18 @@ pub fn remove(name: &str) -> Result<(), String> {
         return Err(format!("bad sandbox name {name:?}"));
     }
     let sbx = find_sbx(std::env::var_os("PATH")).ok_or("sbx isn't installed")?;
-    let mut child = Command::new(sbx)
-        .args(["rm", "--force", name])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    // Reaped when it's done, so it doesn't linger as a zombie.
-    std::thread::spawn(move || drop(child.wait()));
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        daemon::ensure(&sbx);
+        // Waits for it, so it doesn't linger as a zombie.
+        let _ = Command::new(sbx)
+            .args(["rm", "--force", &name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
     Ok(())
 }
 

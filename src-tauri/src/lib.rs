@@ -181,6 +181,12 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::Exit => end_all(&app.state::<AppState>()),
+            // The last window closed: quits the same way as the menu does.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                api.prevent_exit();
+                finish_quit(app);
+            }
             // A closed window's terminals, edits and folder go with it.
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                 let state = app.state::<AppState>();

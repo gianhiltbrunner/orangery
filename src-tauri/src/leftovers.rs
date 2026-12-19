@@ -21,7 +21,7 @@ const GRACE: Duration = Duration::from_millis(1500);
 /// How many the question names.
 const SHOWN: usize = 5;
 
-/// A running program without a terminal. `started` tells a reused pid apart.
+/// A program started in a tab. `started` tells a reused pid apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Leftover {
     pub pid: i32,
@@ -29,8 +29,8 @@ pub struct Leftover {
     pub command: String,
 }
 
-/// Quits, every window having agreed. If tabs started programs that detached
-/// themselves, ends the tabs first and asks about what's still there.
+/// Quits, every window having agreed: ends the tabs and asks about what's
+/// still there. The windows go first, so nothing new starts meanwhile.
 pub fn quit(app: tauri::AppHandle) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -40,6 +40,9 @@ pub fn quit(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let id = std::process::id();
         if !running(id).is_empty() {
+            for w in app.webview_windows().values() {
+                let _ = w.hide();
+            }
             end_all(&app.state::<AppState>());
             let left = wait_until_gone(id, GRACE);
             if !left.is_empty() && ask(&app, &left) {
@@ -50,17 +53,31 @@ pub fn quit(app: tauri::AppHandle) {
     });
 }
 
-/// True to stop them. Closing the dialog any other way leaves them alone.
+/// True to stop them. The app's own alert, not the dialog plugin's: that one
+/// is the system's, which the app's windows and other users' sessions can hide.
 fn ask(app: &tauri::AppHandle, left: &[Leftover]) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
-    const STOP: &str = "Stop Them";
-    let answer = app
-        .dialog()
-        .message(question(left))
-        .title("Programs from your tabs are still running")
-        .buttons(MessageDialogButtons::OkCancelCustom("Leave Running".into(), STOP.into()))
-        .blocking_show_with_result();
-    matches!(answer, MessageDialogResult::Custom(label) if label == STOP)
+    let (answer, answered) = std::sync::mpsc::channel();
+    let text = question(left);
+    let asked = app.run_on_main_thread(move || {
+        let _ = answer.send(alert(&text));
+    });
+    asked.is_ok() && answered.recv().unwrap_or(false)
+}
+
+/// Blocks the app until it's answered. Return, the first button, leaves them running.
+fn alert(text: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSApplication};
+    use objc2_foundation::NSString;
+
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).activate();
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Programs from your tabs are still running"));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str("Leave Running"));
+    alert.addButtonWithTitle(&NSString::from_str("Stop Them"));
+    alert.runModal() == NSAlertSecondButtonReturn
 }
 
 fn question(left: &[Leftover]) -> String {
@@ -90,8 +107,8 @@ fn stop(id: u32, left: &[Leftover]) {
     }
 }
 
-/// This user's programs without a terminal that were started in a tab of the
-/// Orangery with pid `id`. Not a sandbox provider's service, which is meant to stay.
+/// This user's programs that were started in a tab of the Orangery with pid
+/// `id`. Not a sandbox provider's service, nor what that runs: it's meant to stay.
 pub fn running(id: u32) -> Vec<Leftover> {
     let marker = format!("{APP_VAR}={id}");
     let uid = unsafe { libc::getuid() };
@@ -99,12 +116,11 @@ pub fn running(id: u32) -> Vec<Leftover> {
         .into_iter()
         .filter_map(|pid| {
             let info = bsd_info(pid)?;
-            // `e_tdev` is -1 (NODEV) without a terminal; tabs' own programs end with theirs.
-            if info.pbi_uid != uid || info.e_tdev != u32::MAX || pid as u32 == id {
+            if info.pbi_uid != uid || pid as u32 == id {
                 return None;
             }
             let (args, env) = parse_args(&raw_args(pid)?)?;
-            if !env.contains(&marker) || crate::sandbox::is_service(&args) {
+            if !env.contains(&marker) || in_service(pid) {
                 return None;
             }
             Some(Leftover { pid, started: (info.pbi_start_tvsec, info.pbi_start_tvusec), command: shown(&args) })
@@ -112,11 +128,30 @@ pub fn running(id: u32) -> Vec<Leftover> {
         .collect()
 }
 
+/// Whether `pid` or one of its ancestors is a sandbox provider's service.
+fn in_service(mut pid: i32) -> bool {
+    // Bounded: processes come and go while this looks.
+    for _ in 0..32 {
+        if pid <= 1 {
+            return false;
+        }
+        if raw_args(pid).and_then(|r| parse_args(&r)).is_some_and(|(args, _)| crate::sandbox::is_service(&args)) {
+            return true;
+        }
+        let Some(info) = bsd_info(pid) else { return false };
+        pid = info.pbi_ppid as i32;
+    }
+    false
+}
+
 /// One short line for the dialog, whatever the program calls itself; of a path
 /// only its last part, so `node /long/path/vite --port 1` shows what it is.
 fn shown(args: &[String]) -> String {
-    let words: Vec<&str> =
-        args.iter().map(|a| if a.starts_with('/') { a.rsplit('/').next().unwrap_or(a) } else { a }).collect();
+    let words: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.is_empty())
+        .map(|a| if a.starts_with('/') { a.rsplit('/').next().unwrap_or(a) } else { a })
+        .collect();
     let clean: String = words.join(" ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let clean = clean.trim();
     if clean.chars().count() <= 80 { clean.to_owned() } else { clean.chars().take(79).chain(['…']).collect() }
@@ -169,7 +204,8 @@ fn parse_args(raw: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     let args_at = path_end + rest[path_end..].iter().position(|b| *b != 0)?;
     let mut strings = rest[args_at..].split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
     let args = strings.by_ref().take(argc).collect();
-    Some((args, strings.take_while(|s| !s.is_empty()).collect()))
+    // A program that renamed itself (Node's process.title) leaves NULs in between.
+    Some((args, strings.skip_while(|s| s.is_empty()).take_while(|s| !s.is_empty()).collect()))
 }
 
 #[cfg(test)]
@@ -231,6 +267,11 @@ mod tests {
         raw.extend(b"/bin/x\0\0\0\0x\0\0A=1\0B=2\0\0junk\0");
         // An empty argument is one too.
         assert_eq!(parse_args(&raw), Some((vec!["x".into(), "".into()], vec!["A=1".into(), "B=2".into()])));
+        // Renamed (Node's process.title): the rest of its arguments is NULs.
+        let mut raw2 = 3i32.to_ne_bytes().to_vec();
+        raw2.extend(b"/bin/x\0\0npm run dev\0\0\0\0\0\0\0\0A=1\0\0");
+        let (args, env) = parse_args(&raw2).unwrap();
+        assert_eq!((shown(&args).as_str(), env), ("npm run dev", vec!["A=1".to_string()]));
         assert_eq!(parse_args(&raw[..3]), None);
         assert_eq!(parse_args(&raw[..8]), None);
     }
