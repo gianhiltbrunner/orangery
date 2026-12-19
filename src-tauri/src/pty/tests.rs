@@ -528,6 +528,12 @@ fn knows_whether_the_agent_is_away() {
     run("", "done", true);
     run(&format!("(cd / && sh {agent} || true)"), "agent", false);
     run("", "done", true);
+    #[cfg(target_os = "macos")]
+    {
+        // The first program of a pipeline leads the group, and is gone by then.
+        run(&format!("true | sh -c 'sleep 0.2; sh {agent} </dev/tty'"), "agent", false);
+        run("", "done", true);
+    }
     run("sh -i", "", true);
     run("exit", "", true);
     // An agent that replaces the shell has its pid.

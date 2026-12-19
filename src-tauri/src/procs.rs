@@ -51,10 +51,30 @@ fn parse(raw: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     Some((args, strings.skip_while(|s| s.is_empty()).take_while(|s| !s.is_empty()).collect()))
 }
 
+/// The arguments of the programs in process group `group` this user may see.
+/// Its leader can be gone: `cat notes | claude`.
+#[cfg(unix)]
+pub fn group_args(group: i32) -> Vec<Vec<String>> {
+    if let Some(args) = args(group) {
+        return vec![args];
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut pids = [0i32; 64];
+        let n = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32) };
+        let n = usize::try_from(n).unwrap_or(0).min(pids.len());
+        pids[..n].iter().filter(|p| **p > 0).filter_map(|p| args(*p)).collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    vec![]
+}
+
 /// Shells, when they wait for commands themselves.
 const SHELLS: [&str; 9] = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "nu", "pwsh"];
+/// Interpreters: without a script they're a prompt too.
+const REPLS: [&str; 6] = ["python", "python3", "Python", "node", "irb", "sqlite3"];
 /// Programs people type into themselves in a tab, next to its agent.
-const OTHERS: [&str; 17] = [
+const OTHERS: [&str; 21] = [
     "ssh",
     "mosh",
     "mosh-client",
@@ -71,6 +91,10 @@ const OTHERS: [&str; 17] = [
     "emacs",
     "hx",
     "less",
+    "micro",
+    "psql",
+    "lazygit",
+    "tig",
     "fzf",
 ];
 
@@ -81,7 +105,9 @@ pub fn is_shell_or_editor(args: &[String]) -> bool {
     // `-zsh`: a login shell's name.
     let name = program.rsplit('/').next().unwrap_or(program).trim_start_matches('-');
     let runs = |a: &String| !a.starts_with('-') || (!a.starts_with("--") && a.contains('c'));
-    OTHERS.contains(&name) || (SHELLS.contains(&name) && !rest.iter().filter(|a| !a.is_empty()).any(runs))
+    OTHERS.contains(&name)
+        || (REPLS.contains(&name) && rest.iter().all(|a| a.is_empty()))
+        || (SHELLS.contains(&name) && !rest.iter().filter(|a| !a.is_empty()).any(runs))
 }
 
 #[cfg(test)]
@@ -94,8 +120,17 @@ mod tests {
 
     #[test]
     fn tells_prompts_and_editors_from_whatever_runs_an_agent() {
-        for yes in ["-zsh", "/bin/zsh -l", "bash", "fish -i", "ssh claude", "vim claude", "/usr/bin/nano x", "sudo -s"]
-        {
+        for yes in [
+            "-zsh",
+            "/bin/zsh -l",
+            "bash",
+            "fish -i",
+            "ssh claude",
+            "vim claude",
+            "/usr/bin/nano x",
+            "sudo -s",
+            "python3",
+        ] {
             assert!(is_shell_or_editor(&to_args(yes)), "{yes}");
         }
         for no in [

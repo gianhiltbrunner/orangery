@@ -350,12 +350,12 @@ impl PtyManager {
             let session = self.sessions.lock().unwrap().get(&id).map(|s| (s.master.clone(), s.child.process_id()));
             let Some((master, shell)) = session else { return false };
             let Some(front) = master.lock().unwrap().process_group_leader() else { return false };
-            // Not readable: another user's (`sudo`), or a pipeline whose first program has ended.
-            let Some(args) = crate::procs::args(front) else { return true };
+            let running = crate::procs::group_args(front);
             // A copy of the tab's shell runs a subshell: `(cd x && claude)`.
             let shell = shell.map(|p| p as libc::pid_t).filter(|p| *p != front);
-            let subshell = shell.and_then(crate::procs::args).is_some_and(|a| a == args);
-            !subshell && crate::procs::is_shell_or_editor(&args)
+            let shell = shell.and_then(crate::procs::args);
+            // Nothing readable is another user's (`sudo`): not the agent.
+            running.iter().all(|args| shell.as_ref() != Some(args) && crate::procs::is_shell_or_editor(args))
         }
         #[cfg(not(unix))]
         {
