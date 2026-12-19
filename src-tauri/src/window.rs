@@ -27,6 +27,15 @@ pub fn closing_finishes_quit(state: &AppState, window: &str) -> bool {
     was_waiting && agree_to_quit(state, window)
 }
 
+/// Every window has agreed: quits. On macOS programs that outlive their tabs
+/// are asked about first (see leftovers.rs).
+pub fn finish_quit(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::leftovers::quit(app.clone());
+    #[cfg(not(target_os = "macos"))]
+    app.exit(0);
+}
+
 /// Asks every window whether it may quit (see `commands::window::quit_app`).
 #[cfg(target_os = "macos")]
 pub fn request_quit(app: &tauri::AppHandle) {

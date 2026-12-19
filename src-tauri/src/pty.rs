@@ -202,6 +202,9 @@ fn build_command(argv: &[String], cwd: &Path, env: &[(String, String)]) -> anyho
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "orangery");
+    // Finds what a tab's programs leave behind when quitting.
+    #[cfg(target_os = "macos")]
+    cmd.env(crate::leftovers::APP_VAR, std::process::id().to_string());
     // Apps launched from Finder get no locale, which breaks Unicode in TUIs.
     if std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");

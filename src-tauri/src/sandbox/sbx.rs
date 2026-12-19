@@ -8,9 +8,20 @@ use std::time::Duration;
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod daemon;
+
+/// Whether a command line is `sbx`'s background service.
+#[cfg(target_os = "macos")]
+pub fn is_service(args: &[String]) -> bool {
+    matches!(args, [p, rest @ ..] if Path::new(p).file_name().is_some_and(|n| n == EXE) && rest.iter().any(|a| a == "daemon"))
+}
+
 /// Runs `sbx --no-input <args>` (never prompting) with a timeout; its output.
 fn run_sbx(args: &[&str], timeout: Duration) -> Result<String, String> {
     let sbx = find_sbx(std::env::var_os("PATH")).ok_or("Docker Sandboxes (sbx) isn't installed")?;
+    #[cfg(target_os = "macos")]
+    daemon::ensure(&sbx);
     let mut child = Command::new(sbx)
         .arg("--no-input")
         .args(args)
@@ -273,6 +284,36 @@ pub fn create_args(spec: &SandboxSpec, folder: &Path, inj: Option<&Injection>) -
     Ok(create)
 }
 
+/// Removals that haven't started `sbx rm` yet.
+#[cfg(target_os = "macos")]
+static REMOVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "macos")]
+struct Removing;
+
+#[cfg(target_os = "macos")]
+impl Removing {
+    fn new() -> Self {
+        REMOVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Removing {
+    fn drop(&mut self) {
+        REMOVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn wait_for_removals(timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while REMOVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Removes a tab's sandbox (`sbx rm --force <name>`) in the background, when
 /// its tab is closed for good.
 pub fn remove(name: &str) -> Result<(), String> {
@@ -280,6 +321,11 @@ pub fn remove(name: &str) -> Result<(), String> {
         return Err(format!("bad sandbox name {name:?}"));
     }
     let sbx = find_sbx(std::env::var_os("PATH")).ok_or("sbx isn't installed")?;
+    // Quitting waits for this: starting the service can take a while.
+    #[cfg(target_os = "macos")]
+    let _removing = Removing::new();
+    #[cfg(target_os = "macos")]
+    daemon::ensure(&sbx);
     let mut child = Command::new(sbx)
         .args(["rm", "--force", name])
         .stdin(std::process::Stdio::null())

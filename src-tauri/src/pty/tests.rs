@@ -173,6 +173,8 @@ fn builds_commands_with_session_env_and_terminal_vars() {
     assert_eq!(cmd.get_env("COLORTERM").unwrap(), "truecolor");
     assert_eq!(cmd.get_env("TERM_PROGRAM").unwrap(), "orangery");
     assert!(cmd.get_env("LANG").is_some());
+    #[cfg(target_os = "macos")]
+    assert_eq!(cmd.get_env(crate::leftovers::APP_VAR).unwrap(), std::process::id().to_string().as_str());
     assert!(build_command(&[], Path::new("/"), &[]).is_err());
 }
 

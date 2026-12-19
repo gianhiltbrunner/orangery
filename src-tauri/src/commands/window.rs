@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::error::Result;
 use crate::state::{AppState, config_dir};
-use crate::window::{agree_to_quit, cancel_quit, open_window};
+use crate::window::{agree_to_quit, cancel_quit, finish_quit, open_window};
 use crate::{app_icon, mcp, perf, settings};
 
 /// A window agrees to quit (nothing unsaved, or the user said discard). The
@@ -14,7 +14,7 @@ use crate::{app_icon, mcp, perf, settings};
 #[tauri::command]
 pub fn quit_app(app: tauri::AppHandle, window: tauri::Window, state: State<AppState>) {
     if agree_to_quit(&state, window.label()) {
-        app.exit(0);
+        finish_quit(&app);
     }
 }
 
