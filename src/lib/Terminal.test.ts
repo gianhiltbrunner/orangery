@@ -149,7 +149,8 @@ vi.mock("./ipc", () => ({
     ipc.onData = onData;
     return ipc.spawn.result;
   },
-  ptyWrite: (id: number, data: string) => ipc.calls.push(["write", id, data]),
+  ptyWrite: (id: number, data: string, agentAway?: string) =>
+    ipc.calls.push(agentAway === undefined ? ["write", id, data] : ["write", id, data, agentAway]),
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
   ptyAck: (id: number, bytes: number) => ipc.calls.push(["ack", id, bytes]),
@@ -209,6 +210,7 @@ type Props = {
   fontSize?: number;
   command?: string | null;
   plain?: string | null;
+  newline?: string | null;
   onsignal?: (s: unknown) => void;
   ontitle?: (t: string) => void;
   onexit?: () => void;
@@ -382,6 +384,29 @@ describe("Terminal session", () => {
     term.resizeTo(100, 30);
     expect(ipc.calls).toContainEqual(["write", 7, "ls\r"]);
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]));
+  });
+
+  const enter = (shiftKey = true) => new KeyboardEvent("keydown", { key: "Enter", shiftKey });
+  const writes = () => ipc.calls.filter((c) => c[0] === "write").map((c) => c[2]);
+
+  it("sends the agent's new line for Shift+Enter, after text an input method had pending", async () => {
+    const { term } = await setup({ newline: "\x1b\r" });
+    expect(term.keys!(enter())).toBe(true);
+    term.data!("요");
+    term.data!("\r");
+    // Only that one key: a plain Enter, or pasted text, stays as it is.
+    expect(term.keys!(enter(false))).toBe(true);
+    term.data!("\r");
+    expect(writes()).toEqual(["요", "\x1b\r", "\r"]);
+    // Once the agent has ended, its shell gets a plain Enter.
+    expect(ipc.calls).toContainEqual(["write", 7, "\x1b\r", "\r"]);
+  });
+
+  it("leaves Shift+Enter as Enter where no agent runs", async () => {
+    const { term } = await setup();
+    term.keys!(enter());
+    term.data!("\r");
+    expect(writes()).toEqual(["\r"]);
   });
 
   it("gives the pty only the final size of a resize storm", async () => {

@@ -131,6 +131,15 @@ describe("SessionStore", () => {
     expect(next.list[1].started).toBe(false);
   });
 
+  it("keeps the agent a tab's profile named, if it's a known one", () => {
+    const store = new SessionStore();
+    store.add({ name: "Mine", command: "my-claude", resume: "", agent: "claude" }, "/a");
+    const saved = parseSaved(JSON.parse(JSON.stringify(store.serialize())))!;
+    expect(saved.sessions[0].profile.agent).toBe("claude");
+    const odd = parseSaved({ sessions: [{ profile: { name: "x", command: "x", agent: "rm" } }] })!;
+    expect(odd.sessions[0].profile.agent).toBeUndefined();
+  });
+
   it("keeps the sandbox of a tab saved before the rename, and names new ones orangery-", () => {
     const tabId = "0c07269b-e130-4f68-a77d-5d7e022b324f";
     const run = { provider: "sbx" as const, agent: "claude", args: [], resumeArgs: ["--continue"] };

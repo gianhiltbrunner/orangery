@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ask } from "@tauri-apps/plugin-dialog";
+  import { newlineFor } from "./agents";
   import type { Signal } from "./osc";
   import { sandboxOf, sessionLabel, type Session, type SessionStore, type Status } from "./session-store.svelte";
   import { sessionProfile, type Profile, type Settings } from "./settings.svelte";
@@ -321,6 +322,7 @@
                   error: s.profile.sandbox.error,
                 }
               : null}
+            newline={newlineFor(s.profile)}
             {isShortcut}
             onoutput={() => store.output(s.key, performance.now())}
             onsignal={(sig) => signal(s.key, sig)}

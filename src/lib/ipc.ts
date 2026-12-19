@@ -168,7 +168,9 @@ export const setSelection = (selection: Selection | null) => call<void>("set_sel
 
 /** URL for a file in the open folder, served by the app's `pwfile://` handler. */
 export const fileUrl = (path: string) => convertFileSrc(path, "pwfile");
-export const ptyWrite = (id: number, data: string) => call<void>("pty_write", { id, data });
+/** `agentAway`: written instead while the tab's agent doesn't have the terminal (its shell does, say). */
+export const ptyWrite = (id: number, data: string, agentAway?: string) =>
+  call<void>("pty_write", { id, data, ...(agentAway !== undefined && { agentAway }) });
 export const ptyResize = (id: number, cols: number, rows: number) => call<void>("pty_resize", { id, cols, rows });
 export const ptyKill = (id: number) => call<void>("pty_kill", { id });
 /**

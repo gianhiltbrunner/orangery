@@ -145,8 +145,10 @@ pub fn pty_spawn(
 }
 
 /// Sync on purpose (keystrokes stay in order); it only queues the data.
+/// `agent_away` is written instead while the tab's agent doesn't have the terminal.
 #[tauri::command]
-pub fn pty_write(state: State<AppState>, id: u32, data: String) -> Result<()> {
+pub fn pty_write(state: State<AppState>, id: u32, data: String, agent_away: Option<String>) -> Result<()> {
+    let data = agent_away.filter(|_| state.ptys.agent_away(id)).unwrap_or(data);
     Ok(state.ptys.write(id, data.as_bytes())?)
 }
 

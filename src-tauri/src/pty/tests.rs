@@ -496,3 +496,48 @@ fn perf_echo_under_flood_in_the_pty_layer() {
     }
     mgr.kill(echo.id);
 }
+
+#[cfg(unix)]
+#[test]
+fn knows_whether_the_agent_is_away() {
+    let mgr = PtyManager::default();
+    assert!(!mgr.agent_away(42));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my-agent");
+    std::fs::write(&path, "printf agent; read y; printf done\n").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut p = Probe { id: 0, out: rx, exited: mpsc::channel().1, exits: Default::default(), seen: Vec::new() };
+    // An interactive shell, which gives each command its own process group.
+    let shell = ["/bin/bash", "--norc", "--noprofile", "-i"].map(String::from);
+    p.id = mgr.spawn(&shell, Path::new("/"), &[], 200, 24, move |b| drop(tx.send(b)), || {}).unwrap();
+    // Each step waits for the prompt: a shell drops what is typed before it.
+    const PROMPT: &str = "bash-";
+    p.expect(PROMPT);
+    let mut run = |line: &str, wait_for: &str, away: bool| {
+        p.seen.clear();
+        mgr.write(p.id, format!("{line}\r").as_bytes()).unwrap();
+        p.expect(wait_for);
+        let deadline = Instant::now() + WAIT;
+        while mgr.agent_away(p.id) != away {
+            assert!(Instant::now() < deadline, "{line}: expected away = {away}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let agent = path.display();
+    run("echo", PROMPT, true);
+    run(&format!("sh {agent}"), "agent", false);
+    run("", PROMPT, true);
+    run(&format!("(cd / && sh {agent} || true)"), "agent", false);
+    run("", PROMPT, true);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        // The first program of a pipeline leads the group, and is gone by then.
+        run(&format!("true | sh -c 'sleep 0.2; sh {agent} </dev/tty'"), "agent", false);
+        run("", PROMPT, true);
+    }
+    run("PS1=nes''ted sh -i", "nested", true);
+    run("exit", PROMPT, true);
+    // An agent that replaces the shell has its pid.
+    run(&format!("exec sh {agent}"), "agent", false);
+    mgr.kill(p.id);
+}
