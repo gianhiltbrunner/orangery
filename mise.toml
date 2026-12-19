@@ -1,0 +1,5 @@
+# Tool versions for development: `mise install` gets them all. Same as CI
+# (.github/workflows/ci.yml); change both together.
+[tools]
+node = "26"
+rust = { version = "stable", components = "clippy,rustfmt" }

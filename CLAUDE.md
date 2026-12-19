@@ -18,6 +18,7 @@ Tauri 2 desktop app: file tree + read-only preview + tabbed terminals for runnin
 
 ## Commands
 
+- `mise install` — Node and Rust as in CI (`mise.toml`; change it together with `ci.yml`)
 - `npm run tauri dev` — run the app
 - `npm run check` — svelte-check / TS
 - `npm test` — Vitest unit tests
