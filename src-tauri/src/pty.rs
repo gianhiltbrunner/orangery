@@ -338,19 +338,19 @@ impl PtyManager {
         s.input.send(data.to_vec()).map_err(|_| anyhow::anyhow!("pty {id} is closed"))
     }
 
-    /// Whether the shell of session `id` waits for a command: nothing it
-    /// started has the terminal. Unknown on Windows (false).
-    pub fn at_prompt(&self, id: u32) -> bool {
+    /// Whether something else than `programs` (a tab's agent) has session
+    /// `id`'s terminal: its shell once the agent has ended, or what was
+    /// started there since. False where that can't be told (Windows).
+    pub fn other_in_front(&self, id: u32, programs: &[String]) -> bool {
         #[cfg(unix)]
         {
-            let sessions = self.sessions.lock().unwrap();
-            let Some(s) = sessions.get(&id) else { return false };
-            let front = s.master.lock().unwrap().process_group_leader();
-            front.is_some() && front == s.child.process_id().map(|p| p as libc::pid_t)
+            let master = self.sessions.lock().unwrap().get(&id).map(|s| s.master.clone());
+            let front = master.and_then(|m| m.lock().unwrap().process_group_leader());
+            front.and_then(crate::procs::args).is_some_and(|args| !crate::procs::runs(&args, programs))
         }
         #[cfg(not(unix))]
         {
-            let _ = id;
+            let _ = (id, programs);
             false
         }
     }

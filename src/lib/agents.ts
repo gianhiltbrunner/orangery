@@ -198,22 +198,25 @@ export const agentOfSandbox = (name: string) => AGENT_KINDS.find((k) => ADAPTERS
 export const LOGIN_AGENT: AgentKind | null = AGENT_KINDS.find((k) => ADAPTERS[k].sandboxLogin) ?? null;
 
 /**
- * What Shift+Enter sends in a tab (its snapshot), or null where it stays a
- * plain Enter: shells and other programs give these bytes other meanings.
+ * What Shift+Enter sends in a tab (its snapshot) while one of `programs` runs
+ * there, or null where it stays a plain Enter: shells and other programs give
+ * these bytes other meanings.
  */
 export function newlineFor(tab: {
   command: string;
   agent?: AgentField;
   plain?: { command: string };
   sandbox?: { agent: string };
-}) {
-  if (tab.sandbox) return newlineOf(agentOfSandbox(tab.sandbox.agent));
-  if (tab.plain || tab.agent) return newlineOf(detectAgent({ ...tab, command: tab.plain?.command ?? tab.command }));
-  // Restored tabs may have only the launch command, which can start with MCP setup.
-  return newlineOf(detectAgent(tab) ?? AGENT_KINDS.find((k) => stripMcp(k, tab.command).found) ?? null);
+}): { data: string; programs: string[] } | null {
+  const command = tab.plain?.command ?? tab.command;
+  const kind = tab.sandbox
+    ? agentOfSandbox(tab.sandbox.agent)
+    : (detectAgent({ command, agent: tab.agent }) ??
+      // Restored tabs may say it only in their launch command (MCP setup).
+      (tab.agent ? null : (AGENT_KINDS.find((k) => stripMcp(k, tab.command).found) ?? null)));
+  if (!kind) return null;
+  return { data: ADAPTERS[kind].newline, programs: [...new Set([kind, programName(command) ?? kind])] };
 }
-
-const newlineOf = (kind: AgentKind | null) => kind && ADAPTERS[kind].newline;
 
 /** `command` with the agent's MCP flags added to each run of it. */
 export function withMcp(kind: AgentKind | null, command: string, wrapper = false) {

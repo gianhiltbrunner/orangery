@@ -84,18 +84,11 @@ export const isCopyKey = (e: KeyboardEvent, mac = isMacPlatform()) =>
 
 /**
  * Shift+Enter in a terminal: a new line in an agent's prompt (what it sends
- * is in agents.ts). Not while an input method is composing: there Enter picks
- * its suggestion.
+ * is in agents.ts). Only counts if xterm then sends an Enter: it doesn't for
+ * one that picks an input method's suggestion.
  */
 export const isNewlineKey = (e: KeyboardEvent) =>
-  e.type === "keydown" &&
-  e.key === "Enter" &&
-  e.shiftKey &&
-  !e.ctrlKey &&
-  !e.altKey &&
-  !e.metaKey &&
-  !e.isComposing &&
-  e.keyCode !== 229;
+  e.type === "keydown" && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
 
 /** The modifier prefix shown before a key: `⌘` or `Ctrl+Shift+`. */
 export const modLabel = (mac = isMacPlatform()) => (mac ? "⌘" : "Ctrl+Shift+");

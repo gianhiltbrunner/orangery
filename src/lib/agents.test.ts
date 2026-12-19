@@ -62,14 +62,21 @@ describe("detecting the agent a profile runs", () => {
 
 describe("newlineFor", () => {
   it("is the agent's own, on the host and in a sandbox", () => {
-    expect(newlineFor({ command: "claude --model opus" })).toBe("\x1b\r");
-    expect(newlineFor({ command: "pi" })).toBe("\n");
-    expect(newlineFor({ command: "my-claude", agent: "claude" })).toBe("\x1b\r");
-    expect(newlineFor({ command: "", sandbox: { agent: "codex" } })).toBe("\x1b\r");
+    const data = (tab: Parameters<typeof newlineFor>[0]) => newlineFor(tab)?.data;
+    expect(data({ command: "claude --model opus" })).toBe("\x1b\r");
+    expect(data({ command: "pi" })).toBe("\n");
+    expect(data({ command: "", sandbox: { agent: "codex" } })).toBe("\x1b\r");
     // Launch commands can start with something else (opencode's config on Windows).
-    expect(newlineFor({ command: "$env:X=1; opencode", plain: { command: "opencode" } })).toBe("\x1b\r");
+    expect(data({ command: "$env:X=1; opencode", plain: { command: "opencode" } })).toBe("\x1b\r");
     // Restored tabs may have nothing but that.
-    expect(newlineFor({ command: withMcp("opencode", "opencode") })).toBe("\x1b\r");
+    expect(data({ command: withMcp("opencode", "opencode") })).toBe("\x1b\r");
+  });
+  it("names the programs it's for: the agent and the profile's own", () => {
+    expect(newlineFor({ command: "/opt/bin/claude -c" })?.programs).toEqual(["claude"]);
+    const own = { data: "\x1b\r", programs: ["claude", "my-claude"] };
+    expect(newlineFor({ command: "my-claude", agent: "claude" })).toEqual(own);
+    // A tab saved before the field was kept: its launch command still says so.
+    expect(newlineFor({ command: `my-claude ${MCP} --x`, plain: { command: "my-claude --x" } })).toEqual(own);
   });
   it("is nothing for shells and other programs", () => {
     for (const command of ["", "bash", "aider"]) expect(newlineFor({ command }), command).toBeNull();

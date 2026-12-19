@@ -499,19 +499,30 @@ fn perf_echo_under_flood_in_the_pty_layer() {
 
 #[cfg(unix)]
 #[test]
-fn knows_when_the_shell_waits_for_a_command() {
+fn knows_whether_the_agent_has_the_terminal() {
     let mgr = PtyManager::default();
-    assert!(!mgr.at_prompt(42));
+    let agent = ["my-agent".to_string()];
+    assert!(!mgr.other_in_front(42, &agent));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my-agent");
+    std::fs::write(&path, "printf agent; read y; printf over; read y\n").unwrap();
     // `set -m` gives each command its own process group, as interactive shells do.
-    let script = "set -m; printf ready; read x; sh -c 'printf agent; read y'; printf back; read z";
-    let mut p = Probe::spawn(&mgr, script, &[]);
+    let script = format!("set -m; printf ready; read x; sh {0}; printf back; read z; exec sh {0}; :", path.display());
+    let mut p = Probe::spawn(&mgr, &script, &[]);
     p.expect("ready");
-    assert!(mgr.at_prompt(p.id));
+    assert!(mgr.other_in_front(p.id, &agent));
     mgr.write(p.id, b"\r").unwrap();
     p.expect("agent");
-    assert!(!mgr.at_prompt(p.id));
+    assert!(!mgr.other_in_front(p.id, &agent));
+    mgr.write(p.id, b"\r").unwrap();
+    p.expect("over");
     mgr.write(p.id, b"\r").unwrap();
     p.expect("back");
-    assert!(mgr.at_prompt(p.id));
+    assert!(mgr.other_in_front(p.id, &agent));
+    // An agent that replaces the shell has its pid.
+    p.seen.clear();
+    mgr.write(p.id, b"\r").unwrap();
+    p.expect("agent");
+    assert!(!mgr.other_in_front(p.id, &agent));
     mgr.kill(p.id);
 }

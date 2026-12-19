@@ -168,9 +168,9 @@ export const setSelection = (selection: Selection | null) => call<void>("set_sel
 
 /** URL for a file in the open folder, served by the app's `pwfile://` handler. */
 export const fileUrl = (path: string) => convertFileSrc(path, "pwfile");
-/** `atPrompt`: written instead while the tab's shell waits for a command (its agent has ended). */
-export const ptyWrite = (id: number, data: string, atPrompt?: string) =>
-  call<void>("pty_write", { id, data, ...(atPrompt !== undefined && { atPrompt }) });
+/** `unless`: its `data` is written instead when none of its `programs` has the terminal. */
+export const ptyWrite = (id: number, data: string, unless?: { programs: string[]; data: string }) =>
+  call<void>("pty_write", { id, data, ...(unless && { unless }) });
 export const ptyResize = (id: number, cols: number, rows: number) => call<void>("pty_resize", { id, cols, rows });
 export const ptyKill = (id: number) => call<void>("pty_kill", { id });
 /**

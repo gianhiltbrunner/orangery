@@ -149,8 +149,8 @@ vi.mock("./ipc", () => ({
     ipc.onData = onData;
     return ipc.spawn.result;
   },
-  ptyWrite: (id: number, data: string, atPrompt?: string) =>
-    ipc.calls.push(atPrompt === undefined ? ["write", id, data] : ["write", id, data, atPrompt]),
+  ptyWrite: (id: number, data: string, unless?: unknown) =>
+    ipc.calls.push(unless === undefined ? ["write", id, data] : ["write", id, data, unless]),
   ptyResize: (id: number, cols: number, rows: number) => ipc.calls.push(["resize", id, cols, rows]),
   ptyKill: (id: number) => ipc.calls.push(["kill", id]),
   ptyAck: (id: number, bytes: number) => ipc.calls.push(["ack", id, bytes]),
@@ -210,7 +210,7 @@ type Props = {
   fontSize?: number;
   command?: string | null;
   plain?: string | null;
-  newline?: string | null;
+  newline?: { data: string; programs: string[] } | null;
   onsignal?: (s: unknown) => void;
   ontitle?: (t: string) => void;
   onexit?: () => void;
@@ -390,7 +390,7 @@ describe("Terminal session", () => {
   const writes = () => ipc.calls.filter((c) => c[0] === "write").map((c) => c[2]);
 
   it("sends the agent's new line for Shift+Enter, after text an input method had pending", async () => {
-    const { term } = await setup({ newline: "\x1b\r" });
+    const { term } = await setup({ newline: { data: "\x1b\r", programs: ["claude"] } });
     expect(term.keys!(enter())).toBe(true);
     term.data!("요");
     term.data!("\r");
@@ -399,7 +399,7 @@ describe("Terminal session", () => {
     term.data!("\r");
     expect(writes()).toEqual(["요", "\x1b\r", "\r"]);
     // Once the agent has ended, its shell gets a plain Enter.
-    expect(ipc.calls).toContainEqual(["write", 7, "\x1b\r", "\r"]);
+    expect(ipc.calls).toContainEqual(["write", 7, "\x1b\r", { programs: ["claude"], data: "\r" }]);
   });
 
   it("leaves Shift+Enter as Enter where no agent runs", async () => {

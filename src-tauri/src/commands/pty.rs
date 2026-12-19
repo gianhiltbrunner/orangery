@@ -145,11 +145,20 @@ pub fn pty_spawn(
 }
 
 /// Sync on purpose (keystrokes stay in order); it only queues the data.
-/// `at_prompt` replaces it while the tab's shell waits for a command.
 #[tauri::command]
-pub fn pty_write(state: State<AppState>, id: u32, data: String, at_prompt: Option<String>) -> Result<()> {
-    let data = at_prompt.filter(|_| state.ptys.at_prompt(id)).unwrap_or(data);
+pub fn pty_write(state: State<AppState>, id: u32, data: String, unless: Option<Unless>) -> Result<()> {
+    let data = match unless {
+        Some(u) if state.ptys.other_in_front(id, &u.programs) => u.data,
+        _ => data,
+    };
     Ok(state.ptys.write(id, data.as_bytes())?)
+}
+
+/// What to write instead when none of `programs` has the terminal.
+#[derive(serde::Deserialize)]
+pub struct Unless {
+    programs: Vec<String>,
+    data: String,
 }
 
 /// The terminal has parsed `bytes` more of PTY `id`'s output (flow control,
