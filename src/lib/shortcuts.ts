@@ -83,10 +83,9 @@ export const isCopyKey = (e: KeyboardEvent, mac = isMacPlatform()) =>
   (mac ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey);
 
 /**
- * Shift+Enter in a terminal: a new line in the agent's prompt. Terminals send
- * the same byte for it as for Enter, so the terminal sends a line feed
- * (Ctrl+J) instead: agents take it as a new line, shells still as Enter.
- * Not while an input method is composing: there Enter picks its suggestion.
+ * Shift+Enter in a terminal: a new line in an agent's prompt (what it sends
+ * is in agents.ts). Not while an input method is composing: there Enter picks
+ * its suggestion.
  */
 export const isNewlineKey = (e: KeyboardEvent) =>
   e.type === "keydown" &&
@@ -123,7 +122,7 @@ export function shortcutGroups(mac = isMacPlatform()): { group: string; keys: [s
       keys: [
         ...app("Sessions"),
         [mac ? "⌘C" : "Ctrl+Shift+C", "Copy the terminal's selection"],
-        [mac ? "⇧↩" : "Shift+Enter", "New line in an agent's prompt"],
+        [mac ? "⇧↩" : "Shift+Enter", "New line in the prompt of a built-in agent"],
         ["Double-click a tab", "Rename it"],
       ],
     },

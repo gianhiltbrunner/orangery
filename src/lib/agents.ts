@@ -98,7 +98,15 @@ type Program = (command: string) => string;
 export const orElse = (resume: string, fresh: string) =>
   isWindows ? `${resume}; if (-not $?) { ${fresh} }` : `${resume} || ${fresh}`;
 
+/** Alt+Enter, as a terminal sends it. */
+const ALT_ENTER = "\x1b\r";
+
 interface Adapter {
+  /**
+   * What Shift+Enter sends for a new line in its prompt: terminals have no
+   * byte of their own for it, and the agents differ (Alt+Enter sends in pi).
+   */
+  newline: string;
   /**
    * `program` with the flags that connect it to Orangery's MCP server,
    * through variables Orangery sets in every session (see agents.rs).
@@ -147,6 +155,7 @@ export const resumesTab = (resume: string) => /^[^|;]*ORANGERY_(TAB_ID|CLAUDE_SE
 
 export const ADAPTERS: Record<AgentKind, Adapter> = {
   claude: {
+    newline: ALT_ENTER,
     mcp: (p) => `${p} --mcp-config ${q("ORANGERY_MCP_CONFIG")}`,
     sandbox: "claude",
     // Claude's bare --resume opens a picker; in a tab's own sandbox, --continue is its conversation.
@@ -163,18 +172,20 @@ export const ADAPTERS: Record<AgentKind, Adapter> = {
   },
   // Codex parses `-c` values as TOML and falls back to a plain string, so no quoting needed.
   codex: {
+    newline: ALT_ENTER,
     mcp: (p) =>
       `${p} -c mcp_servers.orangery.url=${v("ORANGERY_MCP_URL")} -c mcp_servers.orangery.bearer_token_env_var=ORANGERY_MCP_TOKEN`,
     sandbox: "codex",
   },
   opencode: {
+    newline: ALT_ENTER,
     mcp: (p) =>
       isWindows
         ? `$env:OPENCODE_CONFIG_CONTENT=${v("ORANGERY_OPENCODE_CONFIG")}; ${p}`
         : `OPENCODE_CONFIG_CONTENT=${q("ORANGERY_OPENCODE_CONFIG")} ${p}`,
     sandbox: "opencode",
   },
-  pi: { mcp: (p) => `${p} -e ${q("ORANGERY_PI_EXTENSION")}` },
+  pi: { newline: "\n", mcp: (p) => `${p} -e ${q("ORANGERY_PI_EXTENSION")}` },
 };
 
 /** Agents sandbox providers can run, by their sandbox names. */
@@ -185,6 +196,21 @@ export const agentOfSandbox = (name: string) => AGENT_KINDS.find((k) => ADAPTERS
 
 /** The agent whose sandbox login the settings offer (only one has one so far). */
 export const LOGIN_AGENT: AgentKind | null = AGENT_KINDS.find((k) => ADAPTERS[k].sandboxLogin) ?? null;
+
+/**
+ * What Shift+Enter sends in a tab, or null where it stays a plain Enter:
+ * shells and other programs give these bytes meanings of their own.
+ * `agent`: the `agent` field of the tab's profile, if it still exists.
+ */
+export function newlineFor(
+  tab: { command: string; plain?: { command: string }; sandbox?: { agent: string } },
+  agent?: string | null,
+) {
+  const kind = tab.sandbox
+    ? agentOfSandbox(tab.sandbox.agent)
+    : detectAgent({ command: tab.plain?.command ?? tab.command, agent });
+  return kind && ADAPTERS[kind].newline;
+}
 
 /** `command` with the agent's MCP flags added to each run of it. */
 export function withMcp(kind: AgentKind | null, command: string, wrapper = false) {

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { ORANGERY_FLAGS } from "./agent-flags";
-import { AGENT_KINDS, detectAgent, programName, rejectedFlag, SANDBOX_AGENTS, validAgentField } from "./agents";
+import {
+  AGENT_KINDS,
+  detectAgent,
+  newlineFor,
+  programName,
+  rejectedFlag,
+  SANDBOX_AGENTS,
+  validAgentField,
+} from "./agents";
 import { BUILTIN_PROFILES, isAgent, sessionProfile, type Profile } from "./settings.svelte";
 
 const MCP = '--mcp-config "$ORANGERY_MCP_CONFIG"';
@@ -48,6 +56,22 @@ describe("detecting the agent a profile runs", () => {
     for (const p of BUILTIN_PROFILES) expect(detectAgent(p), p.id).toBe(p.id === "shell" ? null : p.id);
     expect(AGENT_KINDS).toEqual(["claude", "codex", "opencode", "pi"]);
     expect(SANDBOX_AGENTS).toEqual(["claude", "codex", "opencode"]);
+  });
+});
+
+describe("newlineFor", () => {
+  it("is the agent's own, on the host and in a sandbox", () => {
+    expect(newlineFor({ command: "claude --model opus" })).toBe("\x1b\r");
+    expect(newlineFor({ command: "pi" })).toBe("\n");
+    expect(newlineFor({ command: "my-claude" }, "claude")).toBe("\x1b\r");
+    expect(newlineFor({ command: "", sandbox: { agent: "codex" } })).toBe("\x1b\r");
+    // Launch commands can start with something else (opencode's config on Windows).
+    expect(newlineFor({ command: "$env:X=1; opencode", plain: { command: "opencode" } })).toBe("\x1b\r");
+  });
+  it("is nothing for shells and other programs", () => {
+    for (const command of ["", "bash", "aider"]) expect(newlineFor({ command }), command).toBeNull();
+    expect(newlineFor({ command: "claude" }, "none")).toBeNull();
+    expect(newlineFor({ command: "", sandbox: { agent: "shell" } })).toBeNull();
   });
 });
 

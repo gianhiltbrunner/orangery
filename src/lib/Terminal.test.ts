@@ -70,10 +70,6 @@ const xterm = vi.hoisted(() => {
     onData(f: (d: string) => void) {
       this.data = f;
     }
-    /** Input as if typed: xterm passes it on to onData. */
-    input(d: string) {
-      this.data?.(d);
-    }
     onResize(f: (s: { cols: number; rows: number }) => void) {
       this.resize = f;
     }
@@ -213,6 +209,7 @@ type Props = {
   fontSize?: number;
   command?: string | null;
   plain?: string | null;
+  newline?: string | null;
   onsignal?: (s: unknown) => void;
   ontitle?: (t: string) => void;
   onexit?: () => void;
@@ -388,16 +385,25 @@ describe("Terminal session", () => {
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["resize", 7, 100, 30]));
   });
 
-  it("sends Shift+Enter as a line feed, and leaves Enter to xterm", async () => {
-    const { term } = await setup();
-    const enter = (shiftKey: boolean) => new KeyboardEvent("keydown", { key: "Enter", shiftKey, cancelable: true });
+  const enter = (shiftKey = true) => new KeyboardEvent("keydown", { key: "Enter", shiftKey });
+  const writes = () => ipc.calls.filter((c) => c[0] === "write").map((c) => c[2]);
+
+  it("sends the agent's new line for Shift+Enter, after text an input method had pending", async () => {
+    const { term } = await setup({ newline: "\x1b\r" });
+    expect(term.keys!(enter())).toBe(true);
+    term.data!("요");
+    term.data!("\r");
+    // Only that one key: a plain Enter, or pasted text, stays as it is.
     expect(term.keys!(enter(false))).toBe(true);
-    expect(ipc.calls.filter((c) => c[0] === "write")).toEqual([]);
-    const e = enter(true);
-    expect(term.keys!(e)).toBe(false);
-    // The browser then fires no keypress, which xterm would send as Enter.
-    expect(e.defaultPrevented).toBe(true);
-    expect(ipc.calls.filter((c) => c[0] === "write")).toEqual([["write", 7, "\n"]]);
+    term.data!("\r");
+    expect(writes()).toEqual(["요", "\x1b\r", "\r"]);
+  });
+
+  it("leaves Shift+Enter as Enter where no agent runs", async () => {
+    const { term } = await setup();
+    term.keys!(enter());
+    term.data!("\r");
+    expect(writes()).toEqual(["\r"]);
   });
 
   it("gives the pty only the final size of a resize storm", async () => {
