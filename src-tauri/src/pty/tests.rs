@@ -510,6 +510,9 @@ fn knows_whether_the_agent_is_away() {
     // An interactive shell, which gives each command its own process group.
     let shell = ["/bin/bash", "--norc", "--noprofile", "-i"].map(String::from);
     p.id = mgr.spawn(&shell, Path::new("/"), &[], 200, 24, move |b| drop(tx.send(b)), || {}).unwrap();
+    // Each step waits for the prompt: a shell drops what is typed before it.
+    const PROMPT: &str = "bash-";
+    p.expect(PROMPT);
     let mut run = |line: &str, wait_for: &str, away: bool| {
         p.seen.clear();
         mgr.write(p.id, format!("{line}\r").as_bytes()).unwrap();
@@ -521,19 +524,19 @@ fn knows_whether_the_agent_is_away() {
         }
     };
     let agent = path.display();
-    run("echo re''ady", "ready", true);
+    run("echo", PROMPT, true);
     run(&format!("sh {agent}"), "agent", false);
-    run("", "done", true);
+    run("", PROMPT, true);
     run(&format!("(cd / && sh {agent} || true)"), "agent", false);
-    run("", "done", true);
-    #[cfg(target_os = "macos")]
+    run("", PROMPT, true);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // The first program of a pipeline leads the group, and is gone by then.
         run(&format!("true | sh -c 'sleep 0.2; sh {agent} </dev/tty'"), "agent", false);
-        run("", "done", true);
+        run("", PROMPT, true);
     }
-    run("sh -i", "", true);
-    run("exit", "", true);
+    run("PS1=nes''ted sh -i", "nested", true);
+    run("exit", PROMPT, true);
     // An agent that replaces the shell has its pid.
     run(&format!("exec sh {agent}"), "agent", false);
     mgr.kill(p.id);

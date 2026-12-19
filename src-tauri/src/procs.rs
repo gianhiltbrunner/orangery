@@ -5,7 +5,11 @@ pub fn args(pid: i32) -> Option<Vec<String>> {
     #[cfg(target_os = "macos")]
     return Some(args_and_env(pid)?.0);
     #[cfg(target_os = "linux")]
-    return Some(strings(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?).collect());
+    {
+        // Empty for a program that has ended but isn't reaped yet.
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        raw.strip_suffix(b"\0").map(|raw| strings(raw).collect())
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
@@ -65,8 +69,22 @@ pub fn group_args(group: i32) -> Vec<Vec<String>> {
         let n = usize::try_from(n).unwrap_or(0).min(pids.len());
         pids[..n].iter().filter(|p| **p > 0).filter_map(|p| args(*p)).collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let pids = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        let pids = pids.filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok());
+        pids.filter(|p| linux_group(*p) == Some(group)).filter_map(args).collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     vec![]
+}
+
+/// The process group in `/proc/<pid>/stat`: `pid (name) state ppid pgrp …`,
+/// where the name can contain anything.
+#[cfg(target_os = "linux")]
+fn linux_group(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(2)?.parse().ok()
 }
 
 /// Shells, when they wait for commands themselves.
@@ -151,7 +169,13 @@ mod tests {
     #[test]
     fn reads_a_processs_arguments() {
         let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().unwrap();
-        assert_eq!(args(child.id() as i32).unwrap()[..2], ["/bin/sleep", "20"]);
+        let pid = child.id() as i32;
+        // Right after the start it may not have its arguments yet.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while args(pid).is_none_or(|a| a.len() < 2) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(args(pid).unwrap()[..2], ["/bin/sleep", "20"]);
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(args(-5), None);
